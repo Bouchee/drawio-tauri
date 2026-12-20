@@ -6,7 +6,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprot
 import pako from "pako";
 import { routeXml } from "./libavoid-pass.js";
 import { layoutXml } from "./elk-pass.js";
-import { assertPagePath, assertCanCreate, createDiagramFile, expandPages, listPageMeta, readPageXml, writePageXml } from "./pages.js";
+import { assertPagePath, assertWritablePagePath, assertCanCreate, createDiagramFile, expandPages, listPageMeta, readDiagramFile, readPageXml, writePageXml } from "./pages.js";
 import { SHAPE_INDEX } from "./cdn-cache.js";
 import { loadShapeIndex } from "./shape-index.js";
 import { createLiveEditor, embedUrlFor, isLiveEditorEnabled, parseLiveEditorPort, DEFAULT_EMBED_URL } from "./live-editor.js";
@@ -223,8 +223,9 @@ function loadNormalize()
 }
 
 // shared/label-perimeter.js (labelPerimeter=1 on vertices with a label
-// outside the shape, so edges end at the label as in the editor, and the
-// edge label gap and lift of fitEdgeLabels), copied
+// outside the shape, so edges end at the label as in the editor, the room
+// makeRoomForEdgeLabels opens for edge labels between shapes, and the edge
+// label gap and lift of fitEdgeLabels), copied
 // into src/ by copy-shared - same import. Memoized.
 let labelPerimeterPromise = null;
 
@@ -576,11 +577,19 @@ async function prepareXml(content, args, notes, saved)
     const mod = await loadNormalize();
 
     content = mod.normalizeDiagram(content).xml;
+    const labels = await loadLabelPerimeter();
+
+    // Room for edge labels: where the label of a straight edge has no room
+    // between its shapes (a grid's columns 180 px apart leave 20 to 40 px),
+    // the gap opens and everything beyond it moves. Only for shapes the
+    // model placed: ELK places them itself, with the sizes they were given.
+    if (xmlOptions.postLayout !== "elk")
+    {
+      content = labels.makeRoomForEdgeLabels(content).xml;
+    }
     const waypoints = await loadEdgeWaypoints();
 
     content = waypoints.snapWaypoints(content).xml;
-    const labels = await loadLabelPerimeter();
-
     content = labels.fitEdgeLabels(labels.addLabelPerimeters(content).xml).xml;
   }
   catch (error)
@@ -799,6 +808,7 @@ const tools =
     name: "list_pages",
     description:
       "Lists the pages (diagrams) in a local .drawio file without loading full page content. " +
+      "Also reads the diagram draw.io stores in an image exported with it (.drawio.png, .drawio.svg). " +
       "Returns each page's index, id, name, and approximate stored size in bytes. " +
       "Call this first on large multi-page files before get_page/set_page, so only the " +
       "page you actually need gets loaded into context.",
@@ -810,7 +820,7 @@ const tools =
         path:
         {
           type: "string",
-          description: "Absolute or relative path to the local file. Must end in .drawio or .xml.",
+          description: "Absolute or relative path to the local file. Must end in .drawio, .xml, .drawio.png or .drawio.svg.",
         },
       },
       required: ["path"],
@@ -819,7 +829,8 @@ const tools =
   {
     name: "get_page",
     description:
-      "Reads one page (diagram) from a local .drawio file and returns its raw mxGraphModel " +
+      "Reads one page (diagram) from a local .drawio file, or from the diagram stored in a " +
+      ".drawio.png or .drawio.svg, and returns its raw mxGraphModel " +
       "XML, decompressing it first if the file stores that page compressed. " +
       "Use list_pages first to find the index, name, or id of the page you need.",
     inputSchema:
@@ -830,7 +841,7 @@ const tools =
         path:
         {
           type: "string",
-          description: "Absolute or relative path to the local file. Must end in .drawio or .xml.",
+          description: "Absolute or relative path to the local file. Must end in .drawio, .xml, .drawio.png or .drawio.svg.",
         },
         page:
         {
@@ -1077,10 +1088,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
     {
       const query = args?.query;
 
-      if (!query)
+      if (!query || typeof query !== "string")
       {
         return {
-          content: [{ type: "text", text: "Error: query parameter is required" }],
+          content: [{ type: "text", text: "Error: query parameter must be the search words as a string" }],
           isError: true,
         };
       }
@@ -1099,7 +1110,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
         };
       }
 
-      const limit = Math.min(args?.limit || 10, 50);
+      // A limit that isn't a positive number (a string, an object) would
+      // find nothing; it gets the default.
+      const limit = (typeof args?.limit === "number" && args.limit >= 1) ? Math.min(Math.floor(args.limit), 50) : 10;
       const iconSearch = await loadIconSearch();
       const results = iconSearch
         ? await iconSearch.searchShapesAndIcons(shapeSearch.shapeIndex,
@@ -1166,7 +1179,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
     {
       const filePath = args?.path;
 
-      if (!filePath)
+      if (!filePath || typeof filePath !== "string")
       {
         return {
           content: [{ type: "text", text: "Error: path parameter is required" }],
@@ -1178,6 +1191,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
       // existence, so arbitrary paths aren't probed at all.
       assertPagePath(filePath);
 
+      if (name === "set_page")
+      {
+        assertWritablePagePath(filePath);
+      }
+
       if (!existsSync(filePath))
       {
         return {
@@ -1188,8 +1206,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
 
       if (name === "list_pages")
       {
-        const fileText = readFileSync(filePath, "utf8");
-        const meta = listPageMeta(fileText);
+        const meta = listPageMeta(readDiagramFile(filePath));
 
         return {
           content: [{ type: "text", text: JSON.stringify(meta, null, 2) }],
@@ -1217,10 +1234,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
 
       const newContent = args?.content;
 
-      if (!newContent)
+      if (!newContent || typeof newContent !== "string")
       {
         return {
-          content: [{ type: "text", text: "Error: content parameter is required" }],
+          content: [{ type: "text", text: "Error: content parameter must be the page XML as a string" }],
           isError: true,
         };
       }

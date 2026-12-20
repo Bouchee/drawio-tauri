@@ -10,6 +10,7 @@
 
 import { syntaxError, plainLabel, listText, shorten } from "./common.js";
 import { blockWidth } from "../semantic/text-width.js";
+import { xmlChars } from "../semantic/xml-writer.js";
 
 const ERR = "CSV";
 
@@ -111,7 +112,8 @@ function attributeName(key)
  */
 function readCsv(text, partial)
 {
-  const lines = String(text || "").split("\n").map(function(l) { return l.replace(/\r$/, ""); });
+  // a byte order mark (files saved as "CSV UTF-8") would hide the first `#` line
+  const lines = String(text || "").replace(/^\uFEFF/, "").split("\n").map(function(l) { return l.replace(/\r$/, ""); });
   const config = {};
   const connects = [];
   const lists = [];
@@ -777,7 +779,7 @@ export function convertCsv(text, options)
         }
       });
 
-      if (link != null && item.data[link] != null && item.data[link] !== "" && !/^\s*javascript:/i.test(item.data[link]))
+      if (link != null && item.data[link] != null && item.data[link] !== "" && !isScriptLink(item.data[link]))
       {
         data += ' link="' + escapeXml(item.data[link]) + '"';
       }
@@ -959,6 +961,16 @@ function longest(text)
 }
 
 /**
+ * Whether a link runs script when followed. Browsers drop tabs and line
+ * breaks anywhere in a URL and control characters before it, so
+ * `java\tscript:` is one too.
+ */
+function isScriptLink(value)
+{
+  return /^javascript:/i.test(String(value).replace(/[\u0000-\u0020]/g, ""));
+}
+
+/**
  * A label template as draw.io keeps it: no scripts, event handlers or
  * `javascript:` links (Graph.sanitizeHtml does more in the editor).
  */
@@ -970,7 +982,7 @@ function sanitizeHtml(html)
 
 function escapeXml(s)
 {
-  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+  return xmlChars(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
     .replace(/\n/g, "&#10;");
 }
 

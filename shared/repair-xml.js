@@ -83,22 +83,28 @@ function trimToDiagram(xml)
   if (file !== -1 && (model === -1 || file < model))
   {
     start = file;
-    endTag = "</mxfile>";
+    endTag = /<\/mxfile\s*>/g;
   }
   else if (model !== -1)
   {
     start = model;
-    endTag = "</mxGraphModel>";
+    endTag = /<\/mxGraphModel\s*>/g;
   }
 
-  var end = (start === -1) ? -1 : xml.indexOf(endTag, start);
+  var found = null;
 
-  if (end === -1)
+  if (start !== -1)
+  {
+    endTag.lastIndex = start;
+    found = endTag.exec(xml);
+  }
+
+  if (found == null)
   {
     return { xml: xml, trailing: "" };
   }
 
-  end += endTag.length;
+  var end = found.index + found[0].length;
 
   var prefix = xml.substring(0, start);
   var suffix = xml.substring(end);
@@ -306,12 +312,23 @@ function repairAttributes(xml, repairs)
     repairs.push("attribute values escaped");
   }
 
-  for (var e = edits.length - 1; e >= 0; e--)
+  // In one pass from the front: splicing each edit into the whole text would
+  // copy it once per edit, which a diagram with thousands of labels makes slow.
+  // A layer's parent can come before a value of its tag that was escaped.
+  edits.sort(function(x, y) { return x.start - y.start; });
+
+  var parts = [];
+  var at = 0;
+
+  for (var e = 0; e < edits.length; e++)
   {
-    xml = xml.substring(0, edits[e].start) + edits[e].text + xml.substring(edits[e].end);
+    parts.push(xml.substring(at, edits[e].start), edits[e].text);
+    at = edits[e].end;
   }
 
-  return xml;
+  parts.push(xml.substring(at));
+
+  return parts.join("");
 }
 
 /**
