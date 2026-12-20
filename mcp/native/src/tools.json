@@ -141,13 +141,13 @@
   },
   {
     "name": "list_pages",
-    "description": "Lists the pages (diagrams) in a local .drawio file without loading full page content. Returns each page's index, id, name, and approximate stored size in bytes. Call this first on large multi-page files before get_page/set_page, so only the page you actually need gets loaded into context.",
+    "description": "Lists the pages (diagrams) in a local .drawio or .xml file or a read-only embedded diagram (.drawio.png or .drawio.svg). Returns each page's index, id, name, and approximate stored size in bytes. Call this first on large multi-page files before get_page/set_page, so only the page you actually need gets loaded into context.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "Absolute or relative path to the local file. Must end in .drawio or .xml."
+          "description": "Absolute or relative path to the local file. Must end in .drawio, .xml, .drawio.png or .drawio.svg."
         }
       },
       "required": [
@@ -157,13 +157,13 @@
   },
   {
     "name": "get_page",
-    "description": "Reads one page (diagram) from a local .drawio file and returns its raw mxGraphModel XML, decompressing it first if the file stores that page compressed. Use list_pages first to find the index, name, or id of the page you need.",
+    "description": "Reads one page (diagram) from a local .drawio or .xml file or a read-only embedded diagram (.drawio.png or .drawio.svg) and returns its raw mxGraphModel XML, decompressing it first if the file stores that page compressed. Use list_pages first to find the index, name, or id of the page you need.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "Absolute or relative path to the local file. Must end in .drawio or .xml."
+          "description": "Absolute or relative path to the local file. Must end in .drawio, .xml, .drawio.png or .drawio.svg."
         },
         "page": {
           "type": "string",

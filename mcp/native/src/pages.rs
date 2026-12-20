@@ -1,5 +1,5 @@
 //! Native page operations preserve every byte outside the targeted diagram body.
-use crate::{codec, document, Result};
+use crate::{codec, document, embedded, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use roxmltree::Document;
 use serde_json::{json, Value};
@@ -223,12 +223,48 @@ pub fn wrap(xml: &str) -> Result<String> {
     ))
 }
 
+fn read_image(format: embedded::Format, bytes: &[u8], name: &str, args: &Value) -> Result<String> {
+    let text = embedded::extract(format, bytes)?;
+    let drawing = Drawing::parse(&text)?;
+    let selected = match name {
+        "list_pages" => None,
+        "get_page" => Some(drawing.resolve(&args["page"])?),
+        _ => return Err("Embedded diagrams are read-only".into()),
+    };
+    let mut result = None;
+    for (index, page) in drawing.pages.iter().enumerate() {
+        let model = page
+            .model(&text)
+            .map_err(|e| format!("Page {index}: {e}"))?;
+        if model.is_empty() {
+            return Err(format!("Page {index}: missing diagram data").into());
+        }
+        if Some(index) == selected {
+            result = Some(model.into_owned());
+        }
+    }
+    match result {
+        Some(xml) => Ok(xml),
+        None => Ok(serde_json::to_string_pretty(&drawing.list())?),
+    }
+}
+
 impl Reads {
     pub fn forget(&mut self, path: &Path) {
         self.0.remove(path);
     }
-    pub fn run(&mut self, name: &str, path: PathBuf, args: &Value) -> Result<String> {
+    pub fn run(
+        &mut self,
+        name: &str,
+        path: PathBuf,
+        args: &Value,
+        image: Option<embedded::Format>,
+    ) -> Result<String> {
         let bytes = document::snapshot(&path)?.1.ok_or("Missing diagram")?;
+        if let Some(format) = image {
+            return read_image(format, &bytes, name, args)
+                .map_err(|e| format!("{}: {e}", path.display()).into());
+        }
         let drawing = Drawing::parse(std::str::from_utf8(&bytes)?)?;
         if name == "list_pages" {
             return Ok(serde_json::to_string_pretty(&drawing.list())?);

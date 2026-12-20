@@ -7,7 +7,7 @@ import { buildTagMap, searchShapes } from "../../shared/shape-search.js";
 import { repairDiagramXml, leakedArguments } from "../../shared/repair-xml.js";
 import { normalizeDiagram } from "../../shared/normalize-model.js";
 import { snapWaypoints } from "../../shared/edge-waypoints.js";
-import { fitEdgeLabels, addLabelPerimeters } from "../../shared/label-perimeter.js";
+import { fitEdgeLabels, addLabelPerimeters, makeRoomForEdgeLabels } from "../../shared/label-perimeter.js";
 import * as mermaidElk from "../../shared/mermaid-elk.js";
 
 // Only these drawing options may be recovered from stray model output.
@@ -111,6 +111,10 @@ export async function prepareXml(content, args, notes)
   try
   {
     content = normalizeDiagram(content).xml;
+    if (xmlOptions.postLayout !== "elk")
+    {
+      content = makeRoomForEdgeLabels(content).xml;
+    }
     content = snapWaypoints(content).xml;
     content = fitEdgeLabels(addLabelPerimeters(content).xml).xml;
   }

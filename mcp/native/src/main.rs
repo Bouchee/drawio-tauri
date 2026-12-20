@@ -1,6 +1,7 @@
 use rmcp::{model::*, service::RequestContext, ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
 mod codec;
+mod embedded;
 mod pages;
 mod tools;
 use std::{env, io::Write, path::PathBuf, process::Stdio};
@@ -63,7 +64,12 @@ impl Host {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if ext != "drawio" && (create || ext != "xml") {
+            let image = embedded::format(&path);
+            if image.is_some() {
+                if !matches!(name.as_str(), "list_pages" | "get_page") {
+                    return Err("Embedded diagrams are read-only. Save as .drawio to edit.".into());
+                }
+            } else if ext != "drawio" && (create || ext != "xml") {
                 return Err("Unsupported diagram extension".into());
             }
             let path = path
@@ -72,7 +78,7 @@ impl Host {
                 .canonicalize()?
                 .join(path.file_name().ok_or("Missing filename")?);
             if !create {
-                let reply = session.seen.run(&name, path, &args)?;
+                let reply = session.seen.run(&name, path, &args, image)?;
                 return Ok(CallToolResult::success(vec![ContentBlock::text(reply)]));
             }
             if document::stamp(&path)?.is_some() {

@@ -107,6 +107,69 @@ fn bytes(p: &Path) -> Vec<u8> {
     fs::read(p).unwrap()
 }
 fn pages(host: &Path) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::new(host, dir.path());
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mcp-tool-server/test/fixtures");
+    let mut expected = None;
+    for ext in ["png", "svg"] {
+        let p = dir.path().join(format!("sample.drawio.{ext}"));
+        let source = bytes(&fixtures.join(p.file_name().unwrap()));
+        fs::write(&p, &source).unwrap();
+        let pages = client.data("list_pages", json!({"path":p}));
+        assert_eq!(pages[0]["name"], "Overview");
+        assert_eq!(pages[1]["name"], "Details");
+        let models = [client.get(&p, "Overview"), client.get(&p, "1")];
+        assert_ne!(models[0], models[1]);
+        assert_eq!(&models, expected.get_or_insert_with(|| models.clone()));
+        client.bad("set_page", json!({"path":p,"page":"0","content":XML}));
+        assert_eq!(bytes(&p), source);
+        let new = dir.path().join(format!("new.drawio.{ext}"));
+        client.bad("create_drawio_file", json!({"path":new,"content":XML}));
+        assert!(!new.exists());
+        for bad in ["broken", "no-diagram"] {
+            let file = fixtures.join(format!("{bad}.drawio.{ext}"));
+            client.bad("list_pages", json!({"path":file}));
+            client.bad("get_page", json!({"path":file,"page":"0"}));
+        }
+        let plain = dir.path().join(format!("sample.{ext}"));
+        fs::write(&plain, &source).unwrap();
+        client.bad("list_pages", json!({"path":plain}));
+        assert_eq!(client.get(&p, "0"), models[0]);
+    }
+    let file = dir.path().join("ordinary.xml");
+    let damaged = dir.path().join("damaged.drawio.png");
+    let mut compressor = DeflateEncoder::new(Vec::new(), Compression::fast());
+    std::io::copy(
+        &mut std::io::repeat(0).take(64 * 1024 * 1024 + 1),
+        &mut compressor,
+    )
+    .unwrap();
+    let compressed = compressor.finish().unwrap();
+    let size = (compressed.len() as u32 + 8).to_be_bytes();
+    let png = [
+        b"\x89PNG\r\n\x1a\n".as_slice(),
+        &size,
+        b"zTXtmxfile\0\0",
+        &compressed,
+        &[0; 4],
+    ]
+    .concat();
+    fs::write(&damaged, &png).unwrap();
+    assert!(client
+        .bad("list_pages", json!({"path":damaged}))
+        .contains("size limit"));
+    fs::write(&damaged, &png[..png.len() - 5]).unwrap();
+    assert!(client
+        .bad("list_pages", json!({"path":damaged}))
+        .contains("Truncated"));
+    fs::write(&damaged, XML).unwrap();
+    assert!(client
+        .bad("list_pages", json!({"path":damaged}))
+        .contains("signature"));
+    fs::write(&file,format!("<mxfile><diagram name='A &amp; &#66; > C'>{XML}</diagram><diagram>{XML}</diagram></mxfile>")).unwrap();
+    client.get(&file, "A & B > C");
+    client.set(&file, "0", &model("updated"));
+    assert_eq!(client.get(&file, "1"), XML.trim());
     for case in [
         "numeric_selectors_and_string_contract",
         "page_declaration_never_embedded",
@@ -271,7 +334,7 @@ fn pages(host: &Path) {
             _ => unreachable!(),
         }
     }
-    println!("10 page cases passed");
+    println!("Embedded image checks, XML checks and 10 page cases passed");
 }
 fn flag(s: &str) -> bool {
     env::args().skip(2).any(|a| a == s)
