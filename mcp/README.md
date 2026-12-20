@@ -114,3 +114,8 @@ The standalone JS MCP server, its package manifests and the browser editor
 are excluded. The pinned shape index in
 `native/examples/bundle.rs` is updated separately. A direct subtree pull of the full upstream would import unrelated apps.
 The editor in drawio/ remains a separate submodule.
+
+## Embedded diagrams
+
+Use `list_pages` and `get_page` on a .drawio.png or .drawio.svg exported with a copy of the diagram.
+Both formats are read-only. Save the diagram as .drawio before editing its pages.

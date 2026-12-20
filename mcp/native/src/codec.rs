@@ -34,17 +34,32 @@ pub fn encode(xml: &str) -> Result<String> {
 }
 
 pub fn decode(body: &str) -> Result<String> {
+    inflate(&unbase64(body)?, LIMIT)
+}
+
+pub fn unbase64(body: &str) -> Result<Vec<u8>> {
     let b64 = body.split_ascii_whitespace().collect::<String>();
     let bytes = if b64.ends_with('=') {
         STANDARD.decode(b64)?
     } else {
         STANDARD_NO_PAD.decode(b64)?
     };
-    inflate(&bytes, LIMIT)
+    Ok(bytes)
 }
 
 fn inflate(bytes: &[u8], limit: usize) -> Result<String> {
-    let mut decoder = Decompress::new(false);
+    decode_uri(&decompress(bytes, false, limit)?)
+}
+
+pub fn png_inflate(bytes: &[u8]) -> Result<Vec<u8>> {
+    let zlib = bytes.len() >= 2
+        && bytes[0] & 15 == 8
+        && u16::from_be_bytes([bytes[0], bytes[1]]).is_multiple_of(31);
+    decompress(bytes, zlib, LIMIT)
+}
+
+fn decompress(bytes: &[u8], zlib: bool, limit: usize) -> Result<Vec<u8>> {
+    let mut decoder = Decompress::new(zlib);
     let mut out = Vec::new();
     let mut chunk = [0; 16384];
     loop {
@@ -66,6 +81,10 @@ fn inflate(bytes: &[u8], limit: usize) -> Result<String> {
             return Err("Truncated compressed page".into());
         }
     }
+    Ok(out)
+}
+
+pub fn decode_uri(out: &[u8]) -> Result<String> {
     // percent_decode tolerates invalid escapes, whereas decodeURIComponent rejects them.
     for (i, c) in out.iter().enumerate() {
         if *c == b'%'
@@ -76,7 +95,7 @@ fn inflate(bytes: &[u8], limit: usize) -> Result<String> {
             return Err("Invalid percent escape in compressed page".into());
         }
     }
-    Ok(percent_decode(&out).decode_utf8()?.into_owned())
+    Ok(percent_decode(out).decode_utf8()?.into_owned())
 }
 
 #[cfg(test)]

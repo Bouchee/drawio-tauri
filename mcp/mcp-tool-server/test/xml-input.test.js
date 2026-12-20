@@ -179,9 +179,6 @@ test("an icon name in a single-quoted style is resolved, and a style inside a la
   assert.match(cell, /resIcon=mxgraph\.aws4\.lambda/);
 });
 
-// ─── Characters XML doesn't allow ───────────────────────────────
-
-
 // ─── End tags with white space ──────────────────────────────────
 
 // XML allows white space between an end tag's name and its `>`

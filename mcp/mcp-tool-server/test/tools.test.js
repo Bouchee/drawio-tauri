@@ -1,7 +1,8 @@
+import { convertSource } from "../../shared/convert/index.js";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { prepareDiagram, prepareXml } from "../src/index.js";
+import { prepareDiagram, prepareXml, search } from "../src/index.js";
 
 test("CSV and Mermaid transformations", async function()
 {
@@ -48,4 +49,25 @@ test("open_drawio_xml leaves room for the labels between shapes the model placed
   process.env.DRAWIO_ELK_PATH = fileURLToPath(new URL("../../../drawio/src/main/webapp/js/elk/drawio-elk.min.js", import.meta.url));
   const elk = await prepareXml(xml, {postLayout:"elk"}, []);
   assert.match(elk, /id="cancel"[^>]*><mxGeometry [^>]*width="140"/);
+  const bars = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
+    cell("a", "rounded=1;whiteSpace=wrap;html=1;", 40, 40, 140, 60) +
+    cell("b", "rounded=1;whiteSpace=wrap;html=1;", 200, 40, 140, 60) +
+    cell("bar", "rounded=1;whiteSpace=wrap;html=1;", 40, 160, 300, 40) +
+    '<mxCell id="declined" value="Abgelehnt" style="html=1;" edge="1" parent="1" ' +
+    'source="a" target="b"><mxGeometry relative="1" as="geometry"/></mxCell></root></mxGraphModel>';
+  assert.match(await prepareXml(bars, {}, []), /id="bar"[^>]*><mxGeometry [^>]*width="360"/);
+  assert.match(await prepareXml(bars, {postLayout:"elk"}, []), /id="bar"[^>]*><mxGeometry [^>]*width="300"/);
+});
+
+test("shared converters preserve diagram families, link ids and CSV headers", async function()
+{
+  const usecase = await convertSource("plantuml", "@startuml\n:User:-->(Login: Account)\n@enduml");
+  assert.equal(usecase.type, "usecase");
+  const flow = await convertSource("mermaid", "flowchart LR\n A e1@-->|go| B\n B e2@~~~ C\n e1@{ animate: true }\n e2@{ curve: linear }");
+  assert.equal(flow.stats.nodes, 3);
+  assert.doesNotMatch(flow.xml, /value="e[12]"/);
+  const csv = "name\nAlpha\nBeta";
+  assert.equal((await convertSource("csv", "\uFEFF" + csv)).xml, (await convertSource("csv", csv)).xml);
+  await assert.rejects(search({}, 1), /query/);
+  await assert.rejects(search("arrow", -1), /limit/);
 });
