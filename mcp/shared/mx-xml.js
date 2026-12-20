@@ -20,19 +20,70 @@ import { MxCell, MxGeometry, MxPoint, MxGraphModel, MxGraph } from "./mx-model.j
 
 // ─── Parsing ─────────────────────────────────────────────────────
 
-// Parse double-quoted attributes from a tag's attribute string into a map.
+// The attributes of a start tag, up to its end: a quoted value is taken
+// whole, since it may hold a raw `>` (`value="Retries > 3?"`, or
+// `&lt;b>API&lt;/b>` once the repair has escaped the `<`), which XML allows.
+var TAG_ATTRS = "(?:\"[^\"]*\"|'[^']*'|[^>\"'])*?";
+
+// The attributes of a tag's attribute string, by name, as written.
 export function parseAttrs(s)
 {
   var attrs = {};
-  var re = /([\w:.-]+)\s*=\s*"([^"]*)"/g;
-  var m;
+  var spans = attrSpans(s);
 
-  while ((m = re.exec(s)) !== null)
+  for (var i = 0; i < spans.length; i++)
   {
-    attrs[m[1]] = m[2];
+    attrs[spans[i].name] = spans[i].value;
   }
 
   return attrs;
+}
+
+// parseAttrs reads one attribute after the other, from where the last one
+// ended, so a quote or a `name="…"` inside another value is never read as an
+// attribute of its own, and it reads values in either quotes, as XML allows.
+var ATTR_TOKEN = /(\s*)([^\s=\/>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+var ATTR_SKIP = /\s*[^\s]+/y;
+
+// The attributes of a start tag in order, with where each one is written
+// (from its name to its closing quote). A value is kept as written, as if it
+// were in double quotes: a `"` in a single-quoted one becomes `&quot;`, which
+// decodes to the same text. What isn't an attribute is skipped up to the next
+// white space.
+function attrSpans(s)
+{
+  var spans = [];
+  var at = 0;
+
+  while (at < s.length)
+  {
+    ATTR_TOKEN.lastIndex = at;
+
+    var m = ATTR_TOKEN.exec(s);
+
+    if (m == null)
+    {
+      ATTR_SKIP.lastIndex = at;
+
+      if (ATTR_SKIP.exec(s) == null)
+      {
+        break;
+      }
+
+      at = ATTR_SKIP.lastIndex;
+      continue;
+    }
+
+    spans.push({
+      name: m[2],
+      value: (m[3] != null) ? m[3] : m[4].replace(/"/g, "&quot;"),
+      start: at + m[1].length,
+      end: ATTR_TOKEN.lastIndex,
+    });
+    at = ATTR_TOKEN.lastIndex;
+  }
+
+  return spans;
 }
 
 var XML_ENTITIES = { lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&" };
@@ -57,9 +108,12 @@ function unescapeXml(s)
   });
 }
 
+// A line break or tab written as such in a value is read as one space, as
+// every XML parser reads it (a CR LF pair is one line break); written as a
+// character reference it stays.
 function decoded(v)
 {
-  return (v != null) ? unescapeXml(v) : null;
+  return (v != null) ? unescapeXml(String(v).replace(/\r\n|[\r\n\t]/g, " ")) : null;
 }
 
 // Line breaks and tabs are written as character references: a literal one in
@@ -94,14 +148,14 @@ function fmt(n)
 function parseModelBlocks(xml)
 {
   var blocks = [];
-  var re = /<mxGraphModel\b[^>]*>([\s\S]*?)<\/mxGraphModel>/g;
+  var re = new RegExp("<mxGraphModel\\b" + TAG_ATTRS + ">([\\s\\S]*?)(<\\/mxGraphModel\\s*>)", "g");
   var m;
 
   while ((m = re.exec(xml)) !== null)
   {
     // Offset of the inner text: past the opening tag, before the closing one.
     blocks.push({
-      start: m.index + m[0].length - m[1].length - "</mxGraphModel>".length,
+      start: m.index + m[0].length - m[1].length - m[2].length,
       text: m[1],
     });
   }
@@ -119,7 +173,7 @@ function parseModelBlocks(xml)
 function parseWrappers(text)
 {
   var wrappers = [];
-  var re = /<(object|UserObject)\b([^>]*?)>([\s\S]*?)<\/\1>/g;
+  var re = new RegExp("<(object|UserObject)\\b(" + TAG_ATTRS + ")>([\\s\\S]*?)<\\/\\1\\s*>", "g");
   var m;
 
   while ((m = re.exec(text)) !== null)
@@ -140,7 +194,7 @@ function parseCells(text)
 {
   var wrappers = parseWrappers(text);
   var cells = [];
-  var re = /<mxCell\b([^>]*?)(\/>|>([\s\S]*?)<\/mxCell>)/g;
+  var re = new RegExp("<mxCell\\b(" + TAG_ATTRS + ")(\\/>|>([\\s\\S]*?)<\\/mxCell\\s*>)", "g");
   var m;
 
   while ((m = re.exec(text)) !== null)
@@ -185,7 +239,7 @@ function parseCells(text)
 // attributes and child elements ride along so the write-back restores them.
 function parseGeometry(body)
 {
-  var m = /<mxGeometry\b([^>]*?)(\/>|>([\s\S]*?)<\/mxGeometry>)/.exec(body);
+  var m = new RegExp("<mxGeometry\\b(" + TAG_ATTRS + ")(\\/>|>([\\s\\S]*?)<\\/mxGeometry\\s*>)").exec(body);
 
   if (m == null) return null;
 
@@ -211,7 +265,7 @@ function parseGeometry(body)
     else if (pa.as === "offset") geo.offset = point;
   }
 
-  var am = /<Array\b[^>]*as="points"[^>]*>([\s\S]*?)<\/Array>/.exec(inner);
+  var am = /<Array\b[^>]*as\s*=\s*["']points["'][^>]*>([\s\S]*?)<\/Array\s*>/.exec(inner);
 
   if (am != null)
   {
@@ -229,7 +283,7 @@ function parseGeometry(body)
   // Anything else inside the geometry (alternateBounds, …) is preserved
   // verbatim - no pass has an opinion on it.
   geo.extraXml = inner
-    .replace(/<Array\b[^>]*as="points"[\s\S]*?<\/Array>/g, "")
+    .replace(/<Array\b[^>]*as\s*=\s*["']points["'][\s\S]*?<\/Array\s*>/g, "")
     .replace(/<mxPoint\b[^>]*?\/?>/g, "")
     .trim();
 
@@ -287,11 +341,17 @@ export function buildModel(cells)
 
   if (root == null) return null;
 
+  // A cell whose parent is itself or one of its own children (a ring) has no
+  // way up to the root, and draw.io doesn't open such a page. The cell that
+  // closes the ring moves to the default layer below, and its new parent is
+  // written back.
+  var rehung = findRings(cellList, byId, root);
+
   for (i = 0; i < cellList.length; i++)
   {
     var child = cellList[i];
 
-    if (child === root) continue;
+    if (child === root || rehung.has(child)) continue;
 
     var parent = byId.get(child.parent_);
 
@@ -341,7 +401,52 @@ export function buildModel(cells)
 
   if (layer == null) return null;
 
-  return new MxGraph(new MxGraphModel(root), layer);
+  var model = new MxGraphModel(root);
+
+  rehung.forEach(function(cell)
+  {
+    cell.parent = layer;
+    layer.children.push(cell);
+    model.changedParent.add(cell);
+  });
+
+  return new MxGraph(model, layer);
+}
+
+// The cells that close a ring of parents, found in one walk up from each
+// cell: a walk that comes back to a cell it passed is in a ring, and the
+// last cell before it is the one to move.
+function findRings(cellList, byId, root)
+{
+  var IN_WALK = 1;
+  var REACHES_ROOT = 2;
+  var state = new Map([[root, REACHES_ROOT]]);
+  var rehung = new Set();
+
+  for (var i = 0; i < cellList.length; i++)
+  {
+    var walk = [];
+    var cell = cellList[i];
+
+    while (!state.has(cell))
+    {
+      state.set(cell, IN_WALK);
+      walk.push(cell);
+      cell = byId.get(cell.parent_) || root;
+    }
+
+    if (state.get(cell) === IN_WALK)
+    {
+      rehung.add(walk[walk.length - 1]);
+    }
+
+    for (var j = 0; j < walk.length; j++)
+    {
+      state.set(walk[j], REACHES_ROOT);
+    }
+  }
+
+  return rehung;
 }
 
 // ─── Write-back ──────────────────────────────────────────────────
@@ -413,22 +518,24 @@ function serializeGeometry(geo)
     : "<mxGeometry " + attrs.join(" ") + ">" + inner + "</mxGeometry>";
 }
 
-// Replace an attribute in a raw attribute string (or append it).
+// Replace an attribute in a raw attribute string (or append it). The
+// attribute is found as parseAttrs reads it, in either quotes, and rewritten
+// where it is, so it is never written twice.
 function withAttr(rawAttrs, name, value)
 {
-  var escaped = escapeXml(value);
-  var re = new RegExp("\\b" + name + '\\s*=\\s*"[^"]*"');
+  var written = name + '="' + escapeXml(value) + '"';
+  var spans = attrSpans(rawAttrs);
 
-  // A function replacement, so a `$&` in the value is taken literally.
-  if (re.test(rawAttrs))
+  for (var i = 0; i < spans.length; i++)
   {
-    return rawAttrs.replace(re, function()
+    if (spans[i].name === name)
     {
-      return name + '="' + escaped + '"';
-    });
+      return rawAttrs.substring(0, spans[i].start) + written +
+        rawAttrs.substring(spans[i].end);
+    }
   }
 
-  return rawAttrs + " " + name + '="' + escaped + '"';
+  return rawAttrs + " " + written;
 }
 
 // Rebuild one <mxCell> block from the model cell, preserving everything no
@@ -460,7 +567,7 @@ function buildCellBlock(cell, geometryChanged)
 
   var body = block.body
     .replace(/<mxGeometry\b[^>]*?\/>/g, "")
-    .replace(/<mxGeometry\b[\s\S]*?<\/mxGeometry>/g, "");
+    .replace(/<mxGeometry\b[\s\S]*?<\/mxGeometry\s*>/g, "");
 
   return "<mxCell" + rawAttrs + ">" + body + serializeGeometry(cell.geometry) +
     "</mxCell>";
@@ -526,23 +633,27 @@ function transformPage(text, transform)
 
     if (changed.size === 0) return null;
 
-    // Splice back to front so the recorded offsets stay valid.
+    // In one pass from the front: splicing each cell into the whole page
+    // would copy it once per cell, which thousands of cells make slow.
     var dirty = Array.from(changed)
       .filter(function(cell) { return cell.block != null; })
-      .sort(function(a, b) { return b.block.start - a.block.start; });
+      .sort(function(a, b) { return a.block.start - b.block.start; });
 
-    var out = text;
+    var parts = [];
+    var at = 0;
 
     for (var i = 0; i < dirty.length; i++)
     {
       var block = dirty[i].block;
 
-      out = out.substring(0, block.start) +
-        buildCellBlock(dirty[i], model.changedGeometry.has(dirty[i])) +
-        out.substring(block.end);
+      parts.push(text.substring(at, block.start),
+        buildCellBlock(dirty[i], model.changedGeometry.has(dirty[i])));
+      at = block.end;
     }
 
-    return { text: out, changed: dirty.length };
+    parts.push(text.substring(at));
+
+    return { text: parts.join(""), changed: dirty.length };
   }
   catch (e)
   {
