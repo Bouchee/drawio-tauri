@@ -861,6 +861,10 @@ export function parseFlowchart(head)
   // ids written before links (`A e1@--> B`): `e1@{ … }` sets a link's
   // properties, not a node's
   const linkIds = new Set();
+  // what has a Font Awesome icon in its label (`fa:fa-car Car`), and what
+  // has only icons in it (`fa:fa-car`), which keeps them as text
+  const iconLabels = [];
+  const iconOnlyLabels = [];
   const clicks = [];
   const stack = [];
   let invisible = 0;
@@ -991,6 +995,35 @@ export function parseFlowchart(head)
     return { id: r.id, end: j };
   }
 
+  // A label without its Font Awesome icons: Mermaid draws `fa:fa-car` as
+  // an icon (the prefixes `fa`, `fab`, `fak`, `fal`, `far` and `fas`, as its
+  // own pattern reads them), and draw.io has no such shapes. A label that is
+  // only icons keeps them as text.
+  function withoutIcons(label, owner)
+  {
+    const s = label.replace(/\bfa[bklrs]?:fa-[\w-]+/g, "")
+      .split("\n").map(function(l) { return l.replace(/[ \t]+/g, " ").trim(); }).join("\n").trim();
+
+    if (s === label)
+    {
+      return label;
+    }
+
+    const list = s === "" ? iconOnlyLabels : iconLabels;
+
+    if (list.indexOf(owner) < 0)
+    {
+      list.push(owner);
+    }
+
+    if (s === "")
+    {
+      return label;
+    }
+
+    return s;
+  }
+
   function addClass(id, name)
   {
     const list = nodeClasses.get(id) || [];
@@ -1074,8 +1107,8 @@ export function parseFlowchart(head)
         label = rest;
       }
 
-      const g = { id: id, label: plainLabel(unquote(label)) || id, parent: stack.length > 0 ? stack[stack.length - 1].id : "",
-        line: st.line };
+      const g = { id: id, label: withoutIcons(plainLabel(unquote(label)), id) || id,
+        parent: stack.length > 0 ? stack[stack.length - 1].id : "", line: st.line };
 
       if (groupById.has(id))
       {
@@ -1244,7 +1277,8 @@ export function parseFlowchart(head)
             continue;
           }
 
-          edges.push({ from: a, to: b, label: link.label || "", link: link, index: index, line: st.line });
+          edges.push({ from: a, to: b, label: withoutIcons(link.label || "", a + " → " + b), link: link, index: index,
+            line: st.line });
         }
       }
 
@@ -1323,8 +1357,8 @@ export function parseFlowchart(head)
 
     style += nodeStyles.get(n.id) || "";
 
-    specNodes.push({ id: n.id, label: plainLabel(unquote(n.label != null ? n.label : n.id)) || " ", kind: kind,
-      group: n.group || "", style: style });
+    specNodes.push({ id: n.id, label: withoutIcons(plainLabel(unquote(n.label != null ? n.label : n.id)), n.id) || " ",
+      kind: kind, group: n.group || "", style: style });
   });
 
   nodeStyles.forEach(function(v, id)
@@ -1362,6 +1396,24 @@ export function parseFlowchart(head)
   if (direction === "BT" || direction === "RL")
   {
     warnings.push("The direction " + direction + " is drawn " + (direction === "BT" ? "top-down (TB)" : "left to right (LR)") + ".");
+  }
+
+  if (iconLabels.length > 0 || iconOnlyLabels.length > 0)
+  {
+    const parts = [];
+
+    if (iconLabels.length > 0)
+    {
+      parts.push("they are left out of the labels of " + listText(iconLabels));
+    }
+
+    if (iconOnlyLabels.length > 0)
+    {
+      parts.push(iconOnlyLabels.length === 1 ? "the label of " + iconOnlyLabels[0] + " is only an icon and keeps it as text" :
+        "the labels of " + listText(iconOnlyLabels) + " are only icons and keep them as text");
+    }
+
+    notes.add("Font Awesome icons in labels (`fa:fa-…`) are not converted: " + parts.join("; ") + ".");
   }
 
   notes.forEach(function(n) { warnings.push(n); });
