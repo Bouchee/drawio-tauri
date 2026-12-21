@@ -19,7 +19,18 @@ export async function testMenu(ui, invoke) {
   graph.view.setUnit(unit === mxConstants.POINTS ? mxConstants.INCHES : mxConstants.POINTS)
   check(JSON.parse(localStorage.getItem(mxSettings.key))?.unit === graph.view.unit, 'persist units')
   graph.view.setUnit(unit)
-  ui.actions.get('simpleSettings').funct()
+  async function shortcut(settings) {
+    for (let i=0; ; i++) {
+      try { await invoke('test_menu_key',{settings}); break }
+      catch (e) {
+        if (String(e) !== 'Wrong focused window' || i >= 20) throw e
+        await new Promise(resolve=>setTimeout(resolve,50))
+      }
+    }
+  }
+  await shortcut(true)
+  for (let i=0; i<40 && !ui.dialog; i++) await new Promise(resolve=>setTimeout(resolve,25))
+  check(ui.dialog, 'native Cmd+, in focused window')
   const languages = [...document.querySelectorAll('.geDialog select')].find(
     select => [...select.options].some(option => option.text === '简体中文'))
   check(languages?.options[0].text === mxResources.get('automatic'), 'Fusion language settings')
@@ -33,13 +44,7 @@ export async function testMenu(ui, invoke) {
   async function select(cell) {
     graph.clearSelection()
     // AppKit applies a focus request on a subsequent event-loop turn.
-    for (let i=0; ; i++) {
-      try { await invoke('test_select_all'); break }
-      catch (e) {
-        if (String(e) !== 'Wrong focused window' || i >= 20) throw e
-        await new Promise(resolve=>setTimeout(resolve,50))
-      }
-    }
+    await shortcut(false)
     for (let i=0; i<40 && !graph.isCellSelected(cell); i++) await new Promise(resolve=>setTimeout(resolve,25))
     check(graph.getSelectionCell() === cell, 'native Cmd+A in focused window')
     await invoke('report',{message:'PASS native Cmd+A'})

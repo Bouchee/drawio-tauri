@@ -5,6 +5,7 @@ use std::process::Command;
 use tauri::{Manager, Url, WebviewWindow, WebviewWindowBuilder};
 
 pub struct Launch {
+    pub settings: serde_json::Value,
     zoom: Option<f64>,
     transform: String,
     inputs: usize,
@@ -13,6 +14,7 @@ pub struct Launch {
 impl Launch {
     pub fn from_args(args: &Args) -> Self {
         Self {
+            settings: crate::company::load(),
             zoom: args.zoom,
             transform:
                 serde_json::json!({"normalize":args.options.normalize,"layout":args.options.layout,"mermaidImage":args.options.mermaid_image})
@@ -65,6 +67,7 @@ pub fn build(
     let launch = app.state::<Launch>();
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    builder = builder.initialization_script(format!("window.desktopPolicy={};", launch.settings));
     if let Some(language) = NSLocale::preferredLanguages().firstObject() {
         let locale = serde_json::Value::String(language.to_string());
         builder = builder.initialization_script(format!("window.desktopLocale={locale};"));

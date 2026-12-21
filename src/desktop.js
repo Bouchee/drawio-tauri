@@ -53,7 +53,7 @@
               : {data:(await asUrl(new Blob([value]))).split(',')[1]}
           },
           async close() {
-            const modified = await invoke('write_document', {id, ...payload, backup:localStorage.getItem('desktop.backup') !== '0'})
+            const modified = await invoke('write_document', {id, ...payload, backup:window.desktopSetting('desktop.backup',true)})
             committed = true
             // Keep first reads on the native path for recent-file registration.
             if (descriptor) descriptor = describe(content, modified)

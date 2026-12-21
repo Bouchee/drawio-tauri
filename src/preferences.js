@@ -1,5 +1,11 @@
+window.desktopSetting = (key, fallback) => {
+  const policy = window.desktopPolicy?.[key]
+  const stored = localStorage.getItem(key)
+  return policy?.locked || stored == null ? policy?.value ?? fallback : stored === '1'
+}
+
 // Restrict remote font access before the editor starts or loads a document.
-window.desktopGoogleFonts = !window.desktopCli && localStorage.getItem('desktop.googleFonts') === '1'
+window.desktopGoogleFonts = !window.desktopCli && window.desktopSetting('desktop.googleFonts',false)
 if (!window.desktopGoogleFonts) {
   const policy = document.createElement('meta')
   policy.httpEquiv = 'Content-Security-Policy'
@@ -17,16 +23,17 @@ window.loadDesktopPlugins = () => {
 
 window.installPreferences = ui => {
   const toggle = (name, key, initial, restart) => {
-    const selected = () => (localStorage.getItem(key) ?? initial) === '1'
+    const selected = () => window.desktopSetting(key, initial)
     const action = ui.actions.addAction(name, () => {
       localStorage.setItem(key,selected() ? '0' : '1')
       if (restart) ui.alert(mxResources.get('restartForChangeRequired'))
     })
+    action.setEnabled(!window.desktopPolicy?.[key]?.locked)
     action.setToggleAction(true)
     action.setSelectedCallback(selected)
   }
-  toggle('googleFonts','desktop.googleFonts','0',true)
-  toggle('autoBkp','desktop.backup','1')
+  toggle('googleFonts','desktop.googleFonts',false,true)
+  toggle('autoBkp','desktop.backup',true)
   ui.actions.addAction('drafts...', () => {
     const dialog = new FilenameDialog(ui,String(EditorUi.draftSaveDelay / 1000),mxResources.get('apply'),value => {
       const seconds = Number(value)
