@@ -1,7 +1,7 @@
 # draw.io for macOS · Tauri
 
 An independent desktop client for editing `.drawio` files on Apple Silicon.
-It runs the draw.io 32.8.8 editor in macOS WKWebView. Rust handles local files,
+It runs the draw.io 33.0.6 editor in macOS WKWebView. Rust handles local files,
 recovery, native menus and command-line exports.
 
 **Source release** · [Build instructions](BUILD.md) · [中文使用指南](docs/usage.zh-CN.md) · [Releases](https://github.com/Bouchee/drawio-tauri/releases)
@@ -9,7 +9,7 @@ recovery, native menus and command-line exports.
 ## Build
 
 Install Xcode Command Line Tools, Rust stable, and Node.js with npm. Copy the
-[official draw.io 32.8.8 app](https://github.com/jgraph/drawio-desktop/releases/tag/v32.8.8)
+[official draw.io 33.0.6 app](https://github.com/jgraph/drawio-desktop/releases/tag/v33.0.6)
 to `/Applications`. The build reads Fusion resources and the HTML export module from the signed app.
 The finished client runs independently of Electron.
 
@@ -55,7 +55,7 @@ or application updates. For other platforms, see
 [draw.io Desktop](https://github.com/jgraph/drawio-desktop).
 
 This project is independent of JGraph. The desktop code is licensed under
-[GPL-3.0](LICENSE). The [upstream editor](https://github.com/jgraph/drawio/tree/v32.8.8)
+[GPL-3.0](LICENSE). The [upstream editor](https://github.com/jgraph/drawio/tree/v33.0.6)
 and third-party assets retain their respective licenses.
 
 ## Local MCP server

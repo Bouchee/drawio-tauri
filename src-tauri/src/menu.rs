@@ -6,8 +6,10 @@ use tauri::{
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let action =
         |id: &str, label: &str, key: &str| MenuItem::with_id(app, id, label, true, Some(key));
-    let app_menu = SubmenuBuilder::new(app, "draw.io Tauri")
+    let app_menu = SubmenuBuilder::with_id(app, "application", "draw.io Tauri")
         .about(None)
+        .separator()
+        .item(&action("settings", "设置…", "Cmd+Comma")?)
         .separator()
         .services()
         .separator()
@@ -92,6 +94,7 @@ pub fn update_menu(
     }
     let menu = window.app_handle().menu().ok_or("Missing menu")?;
     for (group, ids) in [
+        ("application", &["settings"][..]),
         (
             "editing",
             &[
@@ -182,7 +185,7 @@ pub fn dispatch(app: &AppHandle, event: MenuEvent) {
 
 #[cfg(debug_assertions)]
 #[tauri::command]
-pub fn test_select_all(window: tauri::WebviewWindow) -> Result<(), String> {
+pub fn test_menu_key(window: tauri::WebviewWindow, settings: bool) -> Result<(), String> {
     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
     use objc2_foundation::{NSPoint, NSString};
     if std::env::var("DRAWIO_SMOKE_TEST").as_deref() != Ok("1") {
@@ -206,11 +209,11 @@ pub fn test_select_all(window: tauri::WebviewWindow) -> Result<(), String> {
         *TEST_FOCUS.lock().unwrap() = Some(window.label().into());
         0
     };
-    let key = NSString::from_str("a");
+    let key = NSString::from_str(if settings { "," } else { "a" });
     let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.0,number,None,&key,&key,false,0).ok_or("No key event")?;
+        NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.0,number,None,&key,&key,false,if settings {43} else {0}).ok_or("No key event")?;
     if !menu.performKeyEquivalent(&event) {
-        return Err("Missing Cmd+A".into());
+        return Err("Missing menu shortcut".into());
     }
     Ok(())
 }

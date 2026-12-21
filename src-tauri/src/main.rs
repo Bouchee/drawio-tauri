@@ -6,6 +6,7 @@ use clap::Parser;
 mod draft;
 mod export;
 mod library;
+mod company;
 mod mac;
 mod menu;
 mod sync;
@@ -315,7 +316,7 @@ fn main() {
             export::encode_webp,
             export::print_preview,
             #[cfg(debug_assertions)]
-            menu::test_select_all,
+            menu::test_menu_key,
             #[cfg(debug_assertions)]
             menu::test_clipboard,
             library::restore_libraries,

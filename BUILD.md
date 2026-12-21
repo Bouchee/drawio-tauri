@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - An Apple Silicon Mac with Xcode Command Line Tools, Git, Rust stable and Node.js with npm.
-- The official [draw.io 32.8.8 macOS app](https://github.com/jgraph/drawio-desktop/releases/tag/v32.8.8).
+- The official [draw.io 33.0.6 macOS app](https://github.com/jgraph/drawio-desktop/releases/tag/v33.0.6).
   Copy `draw.io.app` from the disk image to `/Applications`.
 
 The public editor sources omit the Fusion theme. The build verifies the official
@@ -18,15 +18,15 @@ If the output already exists, use the new release/build.* directory printed by t
 ## Get the source
 
 For the current branch, follow the [README](README.md).
-For the 32.8.8 source archive, verify SHA256SUMS, extract the archive
+For the 33.0.6 source archive, verify SHA256SUMS, extract the archive
 and fetch the matching editor before proceeding to **Build and run**.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-tar -xzf drawio-tauri-32.8.8-source.tar.gz
-cd drawio-tauri-32.8.8
-git clone --depth 1 --branch v32.8.8 https://github.com/jgraph/drawio.git drawio
-test "$(git -C drawio rev-parse HEAD)" = 2b09b3e228467cb4b74c2318ad364d5542ec76fb
+tar -xzf drawio-tauri-33.0.6-source.tar.gz
+cd drawio-tauri-33.0.6
+git clone --depth 1 --branch v33.0.6 https://github.com/jgraph/drawio.git drawio
+test "$(git -C drawio rev-parse HEAD)" = d2c1132c3aa9419de52377d4e80412d9f55578e0
 ```
 
 The packaging step builds the locked Rust MCP crate and verifies SHA-256 digests of the
@@ -58,8 +58,8 @@ To package an existing release build again, run `npm run postbuild`.
 
 ```sh
 cd release  # For repeated builds, use the printed output directory.
-shasum -a 256 -c drawio-tauri-32.8.8-macos-arm64.dmg.sha256
-open drawio-tauri-32.8.8-macos-arm64.dmg
+shasum -a 256 -c drawio-tauri-33.0.6-macos-arm64.dmg.sha256
+open drawio-tauri-33.0.6-macos-arm64.dmg
 cd ..
 ```
 

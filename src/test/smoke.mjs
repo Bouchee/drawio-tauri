@@ -7,6 +7,8 @@ import {spawn,spawnSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 import {resolve} from 'node:path'
 const dir = mkdtempSync(resolve('src-tauri/target/tauri-test-'))
+delete process.env.DRAWIO_CONFIG
+delete process.env.DRAWIO_CONFIG_FILE
 process.env.DRAWIO_TEST_DIR = dir
 process.env.DRAWIO_SMOKE_TEST = '1'
 try {
@@ -39,6 +41,14 @@ try {
       return result.stderr
     }
     checkLibraries(dir,checkRun)
+    const policy = dir+'/policy.drawio'
+    writeFileSync(policy,readFileSync(file))
+    process.env.DRAWIO_CONFIG_FILE = dir+'/policy.json'
+    writeFileSync(process.env.DRAWIO_CONFIG_FILE,JSON.stringify({enforced:{enableStoreBkp:true,enableSpellCheck:false}}))
+    process.env.DRAWIO_CONFIG = JSON.stringify({defaults:{enableSpellCheck:true}})
+    checkRun([policy],/PASS desktop policy/,mkdtempSync(resolve(dir,'policy-')))
+    delete process.env.DRAWIO_CONFIG
+    delete process.env.DRAWIO_CONFIG_FILE
     // WebKit can exit before persisting the removal of zoomWheel:false.
     const configHome = mkdtempSync(resolve(dir,'config-'))
     for (const step of ['write','read','preferences','restart']) {
@@ -202,6 +212,15 @@ function test(testExports,testMenu,testSync,testLibrary) {
         await invoke('report',{message:'PASS independent copy'})
         window.testChoice='discard'
         return window.desktopClose()
+      }
+      if (f?.fileHandle?.name === 'policy.drawio') {
+        localStorage.setItem('desktop.backup','0')
+        const backup = ui.actions.get('autoBkp')
+        const spell = ui.actions.get('spellCheck')
+        if (!backup.isEnabled() && backup.isSelected() && spell.isEnabled() && spell.isSelected()) {
+          await invoke('report',{message:'PASS desktop policy'})
+        }
+        return invoke('close_editor')
       }
       if (f?.fileHandle?.name === 'config-preferences.drawio') {
         ui.alert = () => {}

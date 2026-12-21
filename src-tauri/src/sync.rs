@@ -224,6 +224,9 @@ pub(crate) fn write_document(
     };
     let mut map = store.lock().unwrap();
     let doc = editor(&mut map, &window)?.document(id)?;
+    let launch = window.state::<crate::mac::Launch>();
+    let policy = &launch.settings["desktop.backup"];
+    let backup = if policy["locked"] == true { policy["value"].as_bool() } else { backup };
     doc.save(&bytes, backup.unwrap_or(true))
         .map_err(|e| e.to_string())?;
     Ok(doc.modified)

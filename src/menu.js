@@ -77,11 +77,14 @@ window.installMenu = ui => {
     populateExport.apply(this,arguments)
     menus.addSubmenu('embed',menu,parent)
   }
+  const settings = () => ['simpleSettings','configuration'].map(id => ui.actions.get(id))
+    .find(action => action?.isVisible() && action.isEnabled())
   window.desktopMenu = command => {
     if (editingText() && ['undo', 'redo', 'selectAll'].includes(command)) {
       return document.execCommand(command)
     }
     if (ui.dialog) return
+    if (command === 'settings') return settings()?.funct()
     if (command === 'pdfAutosave') return ui.desktopPdfAutosave()
     if (command === 'fontBook') return openWindow('font_book')
     if (command === 'new') return openWindow('new_window')
@@ -102,6 +105,7 @@ window.installMenu = ui => {
       const enabled = dynamic.filter(id => text
         ? id === 'undo' || id === 'redo'
         : !ui.dialog && ui.actions.get(id)?.isEnabled())
+      if (!ui.dialog && settings()) enabled.push('settings')
       const checked = toggles.filter(id => ui.actions.get(id)?.isSelected())
       invoke('update_menu', {enabled, checked}).catch(console.error)
     })
@@ -110,6 +114,7 @@ window.installMenu = ui => {
   ui.addListener('gridEnabledChanged', syncMenu)
   ui.addListener('guidesEnabledChanged', syncMenu)
   ui.editor.addListener('fileLoaded', syncMenu)
+  ui.editor.addListener('showDialog', syncMenu)
   ui.editor.addListener('hideDialog', syncMenu)
   window.addEventListener('focus', syncMenu)
   document.addEventListener('focusin', syncMenu)

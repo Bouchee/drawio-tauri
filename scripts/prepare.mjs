@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {copyFusion} from './fusion.mjs'
 const source = 'drawio/src/main/webapp'
 const version = readFileSync('drawio/VERSION','utf8').trim()
-assert.equal(version,'32.8.8')
+assert.equal(version,'33.0.6')
 const app = process.env.DRAWIO_FUSION_APP || [
   resolve('../Applications/draw.io.app'), '/Applications/draw.io.app'
 ].find(existsSync)
@@ -56,18 +56,18 @@ replace(editor,/isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP\)&&window\.setTimeou
 // Register the upstream embedding dialogs without enabling browser cloud storage.
 replace(editor,/d\.isOffline\(\)\|\|(?="1"==urlParams.embed\|\|\s*\(d.actions.addAction\("microsoftOffice)/,'window.desktopCli||')
 replace(editor,/c\.isOffline\(\)\|\|(?=\("1"!=urlParams.embed&&c.actions.put\("embedNotion)/,'window.desktopCli||')
-replace(editor,/c\.isOffline\(\)\|\|(?=this.addMenuItems\(u,\s*\["embedIframe"\])/,'window.desktopCli||')
+replace(editor,/c\.isOffline\(\)\|\|(?=this.addMenuItems\(\w+,\s*\["embedIframe"\])/,'window.desktopCli||')
 // Select the desktop menu branches without installing Electron IPC handlers.
-replace(editor,/EditorUi\.isElectronApp(?=\?\(c.menus.addMenuItems\(u,\["new","open"\])/,'!window.desktopCli')
-replace(editor,/EditorUi\.isElectronApp(?=\|\|"atlassian"==c.getServiceName\(\)\?c.menus.addMenuItems\(u,\["import"\])/,'!window.desktopCli')
+replace(editor,/EditorUi\.isElectronApp(?=\?\(c.menus.addMenuItems\(\w+,\["new","open"\])/,'!window.desktopCli')
+replace(editor,/EditorUi\.isElectronApp(?=\|\|"atlassian"==c.getServiceName\(\)\?c.menus.addMenuItems\(\w+,\["import"\])/,'!window.desktopCli')
 replace(editor,/c\.isOfflineApp\(\)(?=\?"upload":"makeCopy")/,'window.desktopCli')
 replace(editor,/!c\.isOffline\(\)(?=\)\);if\(\(isLocalStorage\|\|!window.desktopCli\))/,'!window.desktopCli')
 replace(editor,/c\.insertTemplateEnabled&&\s*!c\.isOffline\(\)/g,'c.insertTemplateEnabled')
 replace(editor,/if\(null!=h&&null!=h\.fileObject&&null!=h\.fileObject\.path\)\{[^}]+pathFilename[^}]+\}/,
   fields => fields.replaceAll('h.fileObject','h.fileHandle'))
-replace(editor,/EditorUi\.isElectronApp(?=\)\{var A=a\.getPdfFileProperties\(a\.fileNode\)\.notes)/,'!window.desktopCli')
+replace(editor,/EditorUi\.isElectronApp(?=\)\{var \w+=a\.getPdfFileProperties\(a\.fileNode\)\.notes)/,'!window.desktopCli')
 const fusion = out+'/js/fusion.min.js'
-replace(fusion,/u\.insertTemplateEnabled&&!u\.isOffline\(\)/g,'u.insertTemplateEnabled')
+replace(fusion,/(\w+)\.insertTemplateEnabled&&!\1\.isOffline\(\)/g,'$1.insertTemplateEnabled')
 replace(fusion,/h\.isOffline\(\)(?=\|\|\(this.simpleEmbedItem)/,'window.desktopCli')
 replace(bootstrap,/App\.main\(\);/,'if(window.cliProfile) window.cliProfile.app=Date.now(); App.main(window.desktopReady);')
 replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;

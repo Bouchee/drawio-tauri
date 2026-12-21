@@ -34,7 +34,7 @@ window.installMac = ui => {
   }
 
   const graph = ui.editor.graph
-  const spellEnabled = () => localStorage.getItem('desktop.spellCheck') !== '0'
+  const spellEnabled = () => window.desktopSetting('desktop.spellCheck',true)
   const updateSpellCheck = () => {
     if (graph.cellEditor.textarea) graph.cellEditor.textarea.spellcheck = spellEnabled()
   }
@@ -43,6 +43,7 @@ window.installMac = ui => {
     localStorage.setItem('desktop.spellCheck', spellEnabled() ? '0' : '1')
     updateSpellCheck()
   })
+  spell.setEnabled(!window.desktopPolicy?.['desktop.spellCheck']?.locked)
   spell.setToggleAction(true)
   spell.setSelectedCallback(spellEnabled)
   window.installPreferences(ui)
