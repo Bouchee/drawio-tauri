@@ -14,13 +14,26 @@ pub struct Worker {
 
 impl Worker {
     pub fn start(bin: &Path) -> Result<Self> {
+        #[cfg(windows)]
+        let resources = bin.join("Resources/mcp");
+        #[cfg(unix)]
         let resources = bin
             .parent()
             .ok_or("missing Contents")?
             .join("Resources/mcp");
-        let mut process = Command::new(bin.join("drawio-js"))
+        let mut command =
+            Command::new(bin.join(format!("drawio-js{}", std::env::consts::EXE_SUFFIX)));
+        command.env_clear();
+        // Node needs SystemRoot to initialize the Windows random provider.
+        #[cfg(windows)]
+        command
+            .env(
+                "SystemRoot",
+                std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?,
+            )
+            .creation_flags(0x08000000);
+        let mut process = command
             .arg(resources.join("worker.mjs"))
-            .env_clear()
             .env("DRAWIO_ELK_PATH", resources.join("drawio-elk.min.js"))
             .env("DRAWIO_ROUTING_PATH", resources.join("libavoid-routing.js"))
             .env(

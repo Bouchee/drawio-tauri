@@ -1,9 +1,13 @@
 use crate::live_ipc::{address, check, QUERIES};
 use std::{
-    io::{self, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    io,
     sync::{mpsc, Mutex},
     time::Duration,
+};
+#[cfg(unix)]
+use std::{
+    io::{Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
 };
 use tauri::{AppHandle, Manager};
 
@@ -18,6 +22,7 @@ impl Focus {
     }
 }
 
+#[cfg(unix)]
 pub fn start(app: AppHandle) -> io::Result<()> {
     let path = address()?;
     let listener = match UnixListener::bind(&path) {
@@ -50,22 +55,27 @@ pub fn start(app: AppHandle) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn serve(app: &AppHandle, stream: &mut UnixStream) -> Result<String, Box<dyn std::error::Error>> {
     check(stream, "drawio-mcp")?;
     stream.set_read_timeout(Some(Duration::from_secs(1)))?;
     let mut query = [0u8; 1];
     stream.read_exact(&mut query)?;
-    let name = QUERIES
-        .get(query[0] as usize)
-        .ok_or("Unknown editor operation")?;
     let mut bytes = Vec::new();
     stream
         .take(crate::live_ipc::MAX_ARGS as u64 + 1)
         .read_to_end(&mut bytes)?;
+    request(app, query[0], &bytes)
+}
+
+fn request(app: &AppHandle, index: u8, bytes: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
+    let name = QUERIES
+        .get(index as usize)
+        .ok_or("Unknown editor operation")?;
     if bytes.len() > crate::live_ipc::MAX_ARGS {
         return Err("Editor request too large".into());
     }
-    let args = serde_json::from_slice::<serde_json::Value>(&bytes)?;
+    let args = serde_json::from_slice::<serde_json::Value>(bytes)?;
     if !args.is_object() {
         return Err("Expected editor arguments".into());
     }
@@ -107,4 +117,78 @@ fn dispatch(app: &AppHandle, name: &str, args: serde_json::Value) -> Result<Stri
         return Err("Editor not ready".into());
     }
     Ok(reply)
+}
+
+#[cfg(windows)]
+pub fn start(app: AppHandle) -> io::Result<()> {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::windows::named_pipe::ServerOptions,
+        time::timeout,
+    };
+    let path = address()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut options = ServerOptions::new();
+    options.reject_remote_clients(true);
+    let mut listener = {
+        let _guard = runtime.enter();
+        options.first_pipe_instance(true).create(&path)?
+    };
+    options.first_pipe_instance(false);
+    std::thread::Builder::new()
+        .name("drawio-live".into())
+        .spawn(move || {
+            runtime.block_on(async move {
+                let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+                loop {
+                    let permit = slots.clone().acquire_owned().await.unwrap();
+                    if let Err(e) = listener.connect().await {
+                        eprintln!("Live MCP accept failed: {e}");
+                        break;
+                    }
+                    // Fresh handles isolate outstanding overlapped reads after a timeout.
+                    let mut stream = listener;
+                    listener = match options.create(&path) {
+                        Ok(next) => next,
+                        Err(e) => {
+                            eprintln!("Live MCP listener failed: {e}");
+                            break;
+                        }
+                    };
+                    let app = app.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        if check(&stream, "drawio-mcp").is_ok() {
+                            let exchange = async {
+                                let index = stream.read_u8().await?;
+                                let len = stream.read_u32().await? as usize;
+                                if len > crate::live_ipc::MAX_ARGS {
+                                    return Err(io::Error::other("Editor request too large"));
+                                }
+                                let mut bytes = vec![0; len];
+                                stream.read_exact(&mut bytes).await?;
+                                let app = app.clone();
+                                let reply = tokio::task::spawn_blocking(move || {
+                                    request(&app, index, &bytes).unwrap_or_else(|e| {
+                                        serde_json::json!({"error":e.to_string()}).to_string()
+                                    })
+                                })
+                                .await?;
+                                if reply.len() > 32 * 1024 * 1024 {
+                                    return Err(io::Error::other("Editor reply too large"));
+                                }
+                                stream.write_u32(reply.len() as u32).await?;
+                                stream.write_all(reply.as_bytes()).await?;
+                                // DisconnectNamedPipe discards unread output. Wait for a receipt.
+                                stream.read_u8().await
+                            };
+                            let _ = timeout(Duration::from_secs(6), exchange).await;
+                        }
+                    });
+                }
+            })
+        })?;
+    Ok(())
 }

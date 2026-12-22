@@ -5,7 +5,6 @@ use std::{
     collections::{HashSet, VecDeque},
     fs,
     io::{self, Write},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -185,7 +184,13 @@ struct Batch {
 }
 fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
     match fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => Ok(Some((m.dev(), m.ino()))),
+        #[cfg(windows)]
+        Ok(m) if m.is_file() => crate::document::file_id(&fs::File::open(path)?).map(Some),
+        #[cfg(unix)]
+        Ok(m) if m.is_file() => {
+            use std::os::unix::fs::MetadataExt;
+            Ok(Some((m.dev(), m.ino())))
+        }
         Ok(_) => Err(invalid("Expected a regular file")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -515,6 +520,7 @@ pub fn run(
     tauri::Builder::default()
         .manage(Mutex::new(batch))
         .setup(|app| {
+            #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             start(app.handle());
             Ok(())
@@ -613,6 +619,7 @@ mod tests {
             .all(|p| crate::diagram_path(p) || extension(p) == "csv"));
     }
     #[test]
+    #[cfg(unix)]
     fn recursive_plan_skips_hidden_files_and_refuses_redirected_subfolders() {
         let d = tempfile::tempdir().unwrap();
         let input = d.path().join("input");

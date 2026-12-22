@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "fileAssociations": [],
+    "icon": ["icons/icon.ico"],
+    "resources": {"target/win-assets/": ""},
+    "windows": {
+      "nsis": {
+        "installMode": "both",
+        "template": "target/windows-installer.nsi",
+        "languages": ["English", "SimpChinese"],
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

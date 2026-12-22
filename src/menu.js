@@ -131,6 +131,10 @@ window.installMenu = ui => {
         null, null, null, border ?? 10, null, null, theme ?? (Editor.isDarkMode() ? 'dark' : 'light'),
         null, cells.length ? cells : null))
       const data = ui.createImageDataUri(canvas, xml, 'png').split(',')[1]
+      if (location.hostname === 'tauri.localhost') {
+        const png = new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], {type:'image/png'})
+        return await navigator.clipboard.write([new ClipboardItem({'image/png':png})])
+      }
       return await invoke('copy_png', {data})
     } catch (error) {
       ui.handleError({message: error?.message || String(error)})

@@ -1,5 +1,7 @@
 use crate::cli::Args;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::NSWindow;
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSLocale, NSString};
 use std::process::Command;
 use tauri::{Manager, Url, WebviewWindow, WebviewWindowBuilder};
@@ -26,6 +28,7 @@ impl Launch {
 
 // WebKit reports pixel deltas for both devices. Forward AppKit's precision
 // flag on device/window changes and at gesture start after a page reload.
+#[cfg(target_os = "macos")]
 pub fn install_wheel_monitor(app: tauri::AppHandle) {
     use objc2_app_kit::{NSEvent, NSEventMask, NSEventPhase};
     use std::{cell::Cell, ptr::NonNull};
@@ -68,6 +71,7 @@ pub fn build(
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     builder = builder.initialization_script(format!("window.desktopPolicy={};", launch.settings));
+    #[cfg(target_os = "macos")]
     if let Some(language) = NSLocale::preferredLanguages().firstObject() {
         let locale = serde_json::Value::String(language.to_string());
         builder = builder.initialization_script(format!("window.desktopLocale={locale};"));
@@ -85,7 +89,9 @@ pub fn build(
             eprintln!("Interface zoom: {err}");
         }
     }
+    #[cfg(target_os = "macos")]
     let editor = window.clone();
+    #[cfg(target_os = "macos")]
     window.run_on_main_thread(move || {
         if let Ok(ptr) = editor.ns_window() {
             // AppKit owns the frame and adjusts it for changes in screen geometry.
@@ -97,8 +103,33 @@ pub fn build(
     Ok(())
 }
 
+#[cfg(windows)]
+fn shell_open(target: &str) -> Result<(), String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let value: Vec<_> = target.encode_utf16().chain([0]).collect();
+    // SAFETY: value remains NUL-terminated and alive until ShellExecuteW returns.
+    let status = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            value.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if status as usize <= 32 {
+        return Err(format!("ShellExecuteW: {}", status as usize));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn font_book() -> Result<(), String> {
+    #[cfg(windows)]
+    return shell_open("ms-settings:fonts");
+    #[cfg(target_os = "macos")]
     Command::new("/usr/bin/open")
         .args(["-b", "com.apple.FontBook"])
         .status()
@@ -127,6 +158,9 @@ pub async fn open_external(window: WebviewWindow, url: Url) -> Result<(), String
         .show()
         .await;
     if choice == rfd::MessageDialogResult::Ok {
+        #[cfg(windows)]
+        shell_open(url.as_str())?;
+        #[cfg(target_os = "macos")]
         Command::new("/usr/bin/open")
             .arg(url.as_str())
             .status()
@@ -182,7 +216,17 @@ fn download(url: &Url) -> Result<Vec<u8>, String> {
     if !allowed(url) || !matches!(url.scheme(), "http" | "https") {
         return Err("仅支持 HTTP 或 HTTPS 图纸链接".into());
     }
-    let output = Command::new("/usr/bin/curl")
+    #[cfg(windows)]
+    let mut curl = {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
+        let mut command = Command::new(std::path::PathBuf::from(root).join("System32/curl.exe"));
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut curl = Command::new("/usr/bin/curl");
+    let output = curl
         .args([
             "-q",
             "--fail",

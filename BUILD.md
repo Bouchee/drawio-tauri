@@ -78,3 +78,30 @@ node src/test/cli.mjs "$app/Contents/MacOS/drawio-tauri"
 The window and export tests require a macOS desktop session. The smoke test
 opens temporary diagrams, uses a private pasteboard and terminates a test process
 to verify draft recovery. It substitutes file pickers and close confirmations.
+
+## Windows x64 installer from macOS
+
+Use the same signed Fusion input and npm dependencies as above. On the Mac, run:
+
+```sh
+brew install mingw-w64 makensis
+rustup target add x86_64-pc-windows-gnu
+npm run build:windows
+```
+
+Find the unsigned NSIS installer and SHA-256 file in `release/`. The first build downloads
+the Tauri CLI 2.13.1 NSIS template and verifies its SHA-256 before applying the installer changes.
+Setup requests the highest available privileges. Current-user installation is the default.
+The all-users option requires administrator privileges. Windows needs WebView2.
+Setup can download the runtime if missing.
+
+Select MCP to install the server and its private Node.js runtime together.
+The 16 tools do not require a system Node.js installation. Configure Magpie to launch `drawio-mcp.exe` from the installation directory
+without arguments. Run both programs in the same Windows logon session.
+
+The optional PATH entry exposes `drawio-tauri` and, when installed, `drawio-mcp` through
+the bin directory. Open a new terminal after setup. Registering the .drawio file type adds
+an Open with entry. Setting the default requires confirmation in Windows Settings.
+
+Silent installation supports `/S /CurrentUser` or `/S /AllUsers` with `/MCP=1 /ADDPATH=0 /ASSOCIATE=0`.
+Set each flag to 0 or 1. Omitted flags keep the previous choices in the selected scope.

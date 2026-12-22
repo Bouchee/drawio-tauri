@@ -36,26 +36,44 @@ fn main() {
     let app = PathBuf::from(env::args_os().nth(1).expect("app path"))
         .canonicalize()
         .unwrap();
-    let bin = app.join("Contents/MacOS");
-    assert!(bin.join("drawio-tauri").is_file());
-    let node = "node-v24.24.0-darwin-arm64";
+    let windows = env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--windows"));
+    let (bin, out, node, sha, target) = if windows {
+        (
+            app.clone(),
+            app.join("Resources/mcp"),
+            "node-v24.24.0-win-x64",
+            "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+            "x86_64-pc-windows-gnu",
+        )
+    } else {
+        assert!(app.join("Contents/MacOS/drawio-tauri").is_file());
+        (
+            app.join("Contents/MacOS"),
+            app.join("Contents/Resources/mcp"),
+            "node-v24.24.0-darwin-arm64",
+            "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+            "aarch64-apple-darwin",
+        )
+    };
+    let suffix = if windows { ".exe" } else { "" };
+    let ext = if windows { "zip" } else { "tar.gz" };
     let archive = fetch(
-        &format!("{node}.tar.gz"),
-        &format!("https://nodejs.org/dist/v24.24.0/{node}.tar.gz"),
-        "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+        &format!("{node}.{ext}"),
+        &format!("https://nodejs.org/dist/v24.24.0/{node}.{ext}"),
+        sha,
     );
     let index=fetch("search-index.json","https://raw.githubusercontent.com/jgraph/drawio-mcp/8b465de2f3a619014401651c8821c9935633c661/shape-search/search-index.json","4514828507e2a9233b1c36f49b96c042ef0f8243cbe33daed79bd1864754df41");
-    let out = app.join("Contents/Resources/mcp");
+
     if out.exists() {
         fs::remove_dir_all(&out).unwrap()
     }
     let server = out.join("mcp-tool-server");
     let vendor = server.join("vendor/libavoid");
     fs::create_dir_all(&vendor).unwrap();
-    let js = bin.join("drawio-js");
-    let host = bin.join("drawio-mcp");
+    let js = bin.join(format!("drawio-js{suffix}"));
+    let host = bin.join(format!("drawio-mcp{suffix}"));
     for (src, dest) in [
-        ("bin/node", js.clone()),
+        (if windows { "node.exe" } else { "bin/node" }, js.clone()),
         ("LICENSE", out.join("NODE-LICENSE")),
     ] {
         if dest.is_symlink() || dest.exists() {
@@ -69,7 +87,7 @@ fn main() {
     }
     run(Command::new("chmod").arg("755").arg(&js));
     fs::copy(
-        "mcp/native/target/aarch64-apple-darwin/release/drawio-mcp",
+        format!("mcp/native/target/{target}/release/drawio-mcp{suffix}"),
         &host,
     )
     .unwrap();
@@ -102,6 +120,9 @@ fn main() {
             vendor.join(name),
         )
         .unwrap();
+    }
+    if windows {
+        return;
     }
     for path in [js, host, app] {
         run(Command::new("codesign")

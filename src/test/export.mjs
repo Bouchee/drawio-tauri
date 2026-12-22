@@ -36,7 +36,9 @@ export async function testExports(ui, invoke) {
     for (const [action,pattern] of [['embedHtml',/data-mxgraph=/],['embedImage',/data:image\/png/],['embedSvg',/<svg|data:image\/svg/]]) {
       ui.actions.get(action).funct()
       await new Promise(resolve=>setTimeout(resolve,250))
-      document.querySelector('.geDialog .gePrimaryBtn').click()
+      const buttons = document.querySelectorAll('.geDialog .gePrimaryBtn')
+      await invoke('report',{message:action+' buttons '+buttons.length})
+      buttons[buttons.length - 1].click()
       const file = await output()
       check(file.name === 'embed.html' && pattern.test(await file.text()),action)
       await invoke('report',{message:'PASS '+action+' '+file.size})
@@ -72,7 +74,7 @@ export async function testExports(ui, invoke) {
     check(svg.textContent.includes('中文') && svg.querySelector('mjx-container, [data-mml-node]'), 'SVG math and text')
     await invoke('report', {message:'PASS PNG 300 DPI alpha, SVG math, font '+font})
     ui.insertPage()
-    const second = graph.insertVertex(graph.getDefaultParent(), null, 'Second', 50, 50, 150, 60)
+    const second = graph.insertVertex(graph.getDefaultParent(), null, '第二页 Second', 50, 50, 150, 60)
     graph.setNoteForCell(second, '中文便签')
     graph.setSelectionCell(second)
     await ui.actions.get('print').funct()
@@ -136,7 +138,7 @@ export async function testExports(ui, invoke) {
       const cmap = font.lookup(PDFLib.PDFName.of('ToUnicode'))
       if (!cmap) continue
       const text = new TextDecoder().decode(PDFLib.decodePDFRawStream(cmap).decode())
-      check(!/<2f42>/i.test(text), 'Chinese search maps 文 to a radical')
+      check(!/<(?:2f42|2eda)>/i.test(text), 'Chinese search maps 文 or 页 to a radical')
     }
     let rejected = false
     try { await ui.desktopPdf({from:2, to:1}) } catch { rejected = true }

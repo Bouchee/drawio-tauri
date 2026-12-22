@@ -2,7 +2,6 @@
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -13,7 +12,51 @@ pub(crate) struct Version {
     length: u64,
     changed: (i64, i64),
 }
+#[cfg(windows)]
+pub(crate) fn file_id(file: &fs::File) -> io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle remains open and info is writable for the whole call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        info.dwVolumeSerialNumber.into(),
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+    ))
+}
+
+#[cfg(windows)]
+fn version_of(file: &fs::File) -> io::Result<Version> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let (volume, inode) = file_id(file)?;
+    let meta = file.metadata()?;
+    let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: FileBasicInfo uses a FILE_BASIC_INFO buffer of the supplied size.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&mut basic as *mut FILE_BASIC_INFO).cast(),
+            std::mem::size_of_val(&basic) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Version {
+        modified: meta.modified()?,
+        inode,
+        length: meta.len(),
+        changed: (volume as i64, basic.ChangeTime),
+    })
+}
+
+#[cfg(unix)]
 fn version_of(meta: fs::Metadata) -> io::Result<Version> {
+    use std::os::unix::fs::MetadataExt;
     Ok(Version {
         modified: meta.modified()?,
         inode: meta.ino(),
@@ -24,6 +67,9 @@ fn version_of(meta: fs::Metadata) -> io::Result<Version> {
 
 pub(crate) fn stamp(path: &Path) -> io::Result<Option<Version>> {
     match fs::symlink_metadata(path) {
+        #[cfg(windows)]
+        Ok(meta) if meta.is_file() => version_of(&fs::File::open(path)?).map(Some),
+        #[cfg(unix)]
         Ok(meta) if meta.is_file() => version_of(meta).map(Some),
         Ok(_) => Err(io::Error::other("Expected a regular file")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -74,8 +120,23 @@ pub(crate) fn commit(
     tmp.write_all(bytes)?;
     // Capture the written inode before commit. A rename can change ctime,
     // in which case changed() rechecks the bytes on its next poll.
+    #[cfg(windows)]
+    let written = version_of(tmp.as_file())?;
+    #[cfg(unix)]
     let written = version_of(tmp.as_file().metadata()?)?;
+    #[cfg(unix)]
     let (version, contents) = snapshot(path)?;
+    // Windows byte-range locks prevent reads from a second handle.
+    #[cfg(windows)]
+    let (version, contents) = if let Some(mut file) = _lock.as_ref() {
+        use io::Read;
+        let version = Some(version_of(file)?);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        (version, Some(bytes))
+    } else {
+        snapshot(path)?
+    };
     if contents.as_deref() != baseline {
         return Err(io::Error::other(
             "File changed on disk. Synchronize or use Save As.",
@@ -101,6 +162,9 @@ pub(crate) fn commit(
                 "File changed before replacement. Use Save As.",
             ));
         }
+        // MoveFileEx cannot replace a destination with an open byte-range lock.
+        #[cfg(windows)]
+        drop(_lock);
         tmp.persist(path)?;
     } else {
         tmp.as_file().sync_all()?;
@@ -108,4 +172,19 @@ pub(crate) fn commit(
     }
 
     Ok(written)
+}
+
+#[test]
+fn unicode_document_round_trip_and_stale_save() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("测试 图.drawio");
+    let first = b"<mxfile><diagram name='A'/></mxfile>";
+    let second = b"<mxfile><diagram name='B'/></mxfile>";
+    commit(&path, None, first, true)?;
+    commit(&path, Some(first), second, true)?;
+    assert_eq!(snapshot(&path)?.1.as_deref(), Some(second.as_slice()));
+    assert_eq!(fs::read(backup_path(&path))?, first);
+    assert!(commit(&path, Some(first), first, true).is_err());
+    assert_eq!(fs::read(&path)?, second);
+    Ok(())
 }

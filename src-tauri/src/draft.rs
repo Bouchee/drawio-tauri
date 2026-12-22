@@ -44,17 +44,25 @@ impl Draft {
         tmp.flush()?;
         tmp.as_file().sync_all()?;
         tmp.as_file().try_lock().map_err(io::Error::from)?;
-        let path = current.as_ref().map(|d| d.path.clone()).unwrap_or_else(|| {
+        // Windows cannot replace a locked draft. Publish the new snapshot first.
+        let previous = current.as_ref().filter(|_| cfg!(unix));
+        let path = previous.map(|d| d.path.clone()).unwrap_or_else(|| {
             dir.join(format!(
                 "{}.json",
                 tmp.path().file_name().unwrap().to_string_lossy()
             ))
         });
-        let file = if current.is_some() {
+        let file = if previous.is_some() {
             tmp.persist(&path)?
         } else {
             tmp.persist_noclobber(&path)?
         };
+        #[cfg(windows)]
+        if let Err(error) = Self::clear(current) {
+            drop(file);
+            fs::remove_file(path)?;
+            return Err(error);
+        }
         *current = Some(Self { path, file });
         Ok(())
     }

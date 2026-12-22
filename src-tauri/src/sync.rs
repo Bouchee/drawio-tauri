@@ -226,7 +226,11 @@ pub(crate) fn write_document(
     let doc = editor(&mut map, &window)?.document(id)?;
     let launch = window.state::<crate::mac::Launch>();
     let policy = &launch.settings["desktop.backup"];
-    let backup = if policy["locked"] == true { policy["value"].as_bool() } else { backup };
+    let backup = if policy["locked"] == true {
+        policy["value"].as_bool()
+    } else {
+        backup
+    };
     doc.save(&bytes, backup.unwrap_or(true))
         .map_err(|e| e.to_string())?;
     Ok(doc.modified)
@@ -329,7 +333,10 @@ mod tests {
         let id = files.register(path.clone()).unwrap().id;
         let doc = files.document(id).unwrap();
         let stamp = doc.modified;
-        fs::File::open(&path)?.set_modified(SystemTime::now())?;
+        fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(SystemTime::now())?;
         assert!(!doc.changed()?);
         assert_eq!(doc.modified, stamp);
         replace(b"AAA")?;

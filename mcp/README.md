@@ -14,6 +14,14 @@ JavaScript worker on demand. It reuses the upstream drawing algorithms from
 Apache license. ELK, libavoid and the shape index are local. No system
 Node.js installation is required to use the packaged app.
 
+## Windows installation
+
+Select MCP in the installer. In Magpie, use the installed `drawio-mcp.exe`
+as a stdio command without arguments. Quote paths containing spaces.
+The MCP component includes its own Node.js runtime (`drawio-js.exe`) and
+all 16 tools. The server only runs the copy beside `drawio-mcp.exe`.
+A desktop-only installation omits both the server and the runtime.
+
 ## Live canvas reads (0.3.0)
 
 The bundled host adds three read-only tools with empty arguments. They query the
@@ -33,8 +41,9 @@ for the next operation. `undo` only reverts the most recent MCP transaction if
 still on top. A new edit, changed target, or time-out requires a fresh read.
 Normal editor autosave applies. Test these operations with the isolated fixture.
 
-The editor accepts seven fixed operations over a user-private Unix socket.
-Each endpoint checks the peer UID and sibling executable path. Any client allowed
+The editor accepts seven fixed operations over a private Unix socket on macOS
+or a local named pipe on Windows. Both endpoints check the sibling executable
+path and the user ID on macOS or logon session on Windows. Any client allowed
 to run the bundled MCP may read and change unsaved diagrams. Only enable it for trusted clients.
 No remote port or arbitrary script parameter is exposed.
 

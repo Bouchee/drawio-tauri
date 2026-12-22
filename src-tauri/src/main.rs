@@ -1,12 +1,13 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod cli;
+mod document;
 mod live;
 mod live_ipc;
-mod document;
-mod cli;
 use clap::Parser;
+mod company;
 mod draft;
 mod export;
 mod library;
-mod company;
 mod mac;
 mod menu;
 mod sync;
@@ -269,7 +270,29 @@ fn main() {
         .into_iter()
         .filter_map(|path| launch_path(&path).inspect_err(|e| eprintln!("{e}")).ok())
         .collect();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        let Ok(args) = cli::Args::try_parse_from(argv) else {
+            return;
+        };
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if args.inputs.is_empty() {
+                if let Err(e) = open_editor(&handle, None, None) {
+                    eprintln!("{e}");
+                }
+            }
+            for input in args.inputs {
+                if let Err(e) = launch_path(&Path::new(&cwd).join(input))
+                    .and_then(|path| open_editor(&handle, Some(path), None))
+                {
+                    eprintln!("{e}");
+                }
+            }
+        });
+    }));
+    builder
         .menu(menu::build)
         .on_menu_event(menu::dispatch)
         .manage(mac::Launch::from_args(&args))
@@ -279,6 +302,7 @@ fn main() {
             if let Err(error) = live::start(app.handle().clone()) {
                 eprintln!("Live MCP disabled: {error}");
             }
+            #[cfg(target_os = "macos")]
             mac::install_wheel_monitor(app.handle().clone());
             for path in args.inputs {
                 if let Err(e) = open_editor(app.handle(), Some(path), None) {
@@ -296,8 +320,13 @@ fn main() {
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation")
                 .on_navigation(|_, url| {
-                    url.scheme() == "tauri"
-                        && url.host_str() == Some("localhost")
+                    #[cfg(windows)]
+                    let local = "http://tauri.localhost";
+                    #[cfg(not(windows))]
+                    let local = "tauri://localhost";
+                    url.as_str()
+                        .strip_prefix(local)
+                        .is_some_and(|rest| rest.starts_with('/'))
                         && matches!(url.path(), "/" | "/index.html")
                 })
                 .build(),
@@ -310,14 +339,15 @@ fn main() {
             mac::quit_editors,
             mac::open_external,
             mac::download_diagram,
+            #[cfg(target_os = "macos")]
             menu::copy_png,
             menu::update_menu,
             export::local_fonts,
             export::encode_webp,
             export::print_preview,
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, target_os = "macos"))]
             menu::test_menu_key,
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, target_os = "macos"))]
             menu::test_clipboard,
             library::restore_libraries,
             library::remember_library,
@@ -365,7 +395,11 @@ fn main() {
                 }
                 tauri::WindowEvent::Destroyed => {
                     state.lock().unwrap().remove(window.label());
-                    window.state::<live::Focus>().0.lock().unwrap()
+                    window
+                        .state::<live::Focus>()
+                        .0
+                        .lock()
+                        .unwrap()
                         .retain(|label| label != window.label());
                 }
                 _ => {}
@@ -388,6 +422,7 @@ fn main() {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
             tauri::RunEvent::Opened { urls } => {
                 for path in urls.iter().filter_map(|u| u.to_file_path().ok()) {
                     if let Err(e) = open_editor(app, Some(path), None) {
@@ -414,7 +449,9 @@ mod tests {
             std::env::current_dir().unwrap().join(&file)
         );
         let missing = file.with_file_name("missing.drawio");
-        assert!(launch_path(&missing).unwrap_err().contains("missing.drawio"));
+        assert!(launch_path(&missing)
+            .unwrap_err()
+            .contains("missing.drawio"));
         assert!(!missing.exists());
         assert!(launch_path(dir.path()).is_err());
     }
@@ -440,7 +477,9 @@ mod tests {
             b"first"
         );
         fs::write(&path, b"external").unwrap();
-        fs::File::open(&path)
+        fs::File::options()
+            .write(true)
+            .open(&path)
             .unwrap()
             .set_modified(UNIX_EPOCH)
             .unwrap();
@@ -449,6 +488,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn unsafe_backup_aborts_save() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("safe.drawio");
@@ -478,8 +518,11 @@ mod tests {
             .save(b"new", true)
             .is_err());
         assert_eq!(fs::read(&path).unwrap(), b"existing");
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(files.register(link).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(files.register(link).is_err());
+        }
     }
 }

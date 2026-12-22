@@ -4,6 +4,7 @@ use crate::{
 };
 use rmcp::model::{CallToolResult, ContentBlock, Tool};
 use serde_json::{json, Value};
+#[cfg(unix)]
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -61,22 +62,11 @@ pub fn tools() -> Result<Vec<Tool>> {
 }
 
 pub fn query(index: usize, args: Value) -> Result<CallToolResult> {
-    let mut stream = UnixStream::connect(address()?)
-        .map_err(|e| format!("Open a diagram in this draw.io Tauri installation first ({e})"))?;
-    check(&stream, "drawio-tauri")?;
     let bytes = serde_json::to_vec(&args)?;
     if bytes.len() > crate::live_ipc::MAX_ARGS {
         return Err("Live arguments exceed 256 KiB".into());
     }
-    stream.write_all(&[index as u8])?;
-    stream.write_all(&bytes)?;
-    stream.shutdown(std::net::Shutdown::Write)?;
-    let mut reply = String::new();
-    const LIMIT: u64 = 32 * 1024 * 1024;
-    stream.take(LIMIT + 1).read_to_string(&mut reply)?;
-    if reply.len() as u64 > LIMIT {
-        return Err("Editor snapshot exceeds 32 MiB".into());
-    }
+    let reply = exchange(index, &bytes)?;
     if reply.is_empty() {
         return Err("Editor closed the connection without a reply. Check the app installation and retry a read.".into());
     }
@@ -85,4 +75,50 @@ pub fn query(index: usize, args: Value) -> Result<CallToolResult> {
         return Err(error.to_owned().into());
     }
     Ok(CallToolResult::success(vec![ContentBlock::text(reply)]))
+}
+
+#[cfg(unix)]
+fn exchange(index: usize, bytes: &[u8]) -> Result<String> {
+    let mut stream = UnixStream::connect(address()?)
+        .map_err(|e| format!("Open a diagram in this draw.io Tauri installation first ({e})"))?;
+    check(&stream, "drawio-tauri")?;
+    stream.write_all(&[index as u8])?;
+    stream.write_all(bytes)?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut reply = String::new();
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    stream.take(LIMIT + 1).read_to_string(&mut reply)?;
+    if reply.len() as u64 > LIMIT {
+        return Err("Editor snapshot exceeds 32 MiB".into());
+    }
+    Ok(reply)
+}
+
+#[cfg(windows)]
+fn exchange(index: usize, bytes: &[u8]) -> Result<String> {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::windows::named_pipe::ClientOptions,
+        time::timeout,
+    };
+    tokio::runtime::Handle::current().block_on(async {
+        timeout(std::time::Duration::from_secs(6), async {
+            let mut pipe = ClientOptions::new().open(address()?).map_err(|e| {
+                format!("Open a diagram in this draw.io Tauri installation first ({e})")
+            })?;
+            check(&pipe, "drawio-tauri")?;
+            pipe.write_u8(index as u8).await?;
+            pipe.write_u32(bytes.len() as u32).await?;
+            pipe.write_all(bytes).await?;
+            let len = pipe.read_u32().await? as usize;
+            if len > 32 * 1024 * 1024 {
+                return Err("Editor snapshot exceeds 32 MiB".into());
+            }
+            let mut reply = vec![0; len];
+            pipe.read_exact(&mut reply).await?;
+            let _ = pipe.write_u8(1).await;
+            Ok(String::from_utf8(reply)?)
+        })
+        .await?
+    })
 }

@@ -5,7 +5,7 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync}
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {inflateSync} from 'node:zlib'
-import {PDFDocument} from '@cantoo/pdf-lib'
+import {PDFDocument, PDFName} from '@cantoo/pdf-lib'
 
 const exe = resolve(process.argv[2] || 'release/draw.io Tauri.app/Contents/MacOS/drawio-tauri')
 const dir = mkdtempSync(join(tmpdir(), 'drawio-cli-'))
@@ -79,6 +79,15 @@ try {
   assert.equal((await sheet('offset',[[850,650]])).getPageCount(),1)
   const pdf = convert(source,'pages.pdf','-g','1..2','-e','--crop','-s','1.2')
   assert.equal((await PDFDocument.load(pdf)).getPageCount(),2)
+  const linked = xml.replace('<mxCell id="3" value="Visible-One"', '<object id="3" link="data:page/id,Two" label="中文 Start"><mxCell')
+    .replace('</mxCell>', '</mxCell></object>')
+  write('linked.drawio', linked)
+  const doc = await PDFDocument.load(convert('linked.drawio','linked.pdf','-a','--crop'))
+  const annotations = doc.getPage(0).node.Annots()
+  const target = annotations.lookup(0).lookup(PDFName.of('Dest'))
+  assert.equal(target.get(0).toString(),doc.getPage(1).ref.toString())
+  const single = await PDFDocument.load(convert('linked.drawio','single.pdf','-p','1','--crop'))
+  assert.equal(single.getPage(0).node.Annots()?.size() ?? 0,0)
   assert.match(convert('pages.pdf','pdf.xml','-u').toString(), /Visible-Two/)
   const json = JSON.parse(convert(source,'first.json','-e').toString())
   assert.equal(json.pages.length,1)

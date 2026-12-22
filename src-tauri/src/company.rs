@@ -1,17 +1,22 @@
 // Only desktop booleans cross the webview boundary. Never expose raw configuration.
 use serde_json::{json, Value};
-use std::{io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+use std::{io::Read, path::Path};
 
 fn read(path: &Path) -> Option<Value> {
     const MAX: u64 = 10 * 1024 * 1024;
     if !path.is_absolute() || !path.is_file() {
         return None;
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = options.read(true).open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }

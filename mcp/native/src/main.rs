@@ -155,22 +155,32 @@ impl Host {
             .tempfile_in(folder)?;
         file.write_all(data.as_bytes())?;
         let (_, path) = file.keep()?;
-        let app = self
-            .bin
-            .ancestors()
-            .nth(2)
-            .ok_or("missing application bundle")?;
-        let status = Command::new("/usr/bin/open")
-            .arg("-a")
-            .arg(app)
-            .arg(&path)
-            .stdout(Stdio::null())
-            .status()
-            .await?;
-        let mut text = format!("Sent to draw.io Tauri: {}", path.display());
-        if !status.success() {
-            return Err(format!("Could not open Tauri. Saved {}", path.display()).into());
+        #[cfg(unix)]
+        {
+            let app = self
+                .bin
+                .ancestors()
+                .nth(2)
+                .ok_or("missing application bundle")?;
+            let status = Command::new("/usr/bin/open")
+                .arg("-a")
+                .arg(app)
+                .arg(&path)
+                .stdout(Stdio::null())
+                .status()
+                .await?;
+            if !status.success() {
+                return Err(format!("Could not open Tauri. Saved {}", path.display()).into());
+            }
         }
+        #[cfg(windows)]
+        Command::new(self.bin.join("drawio-tauri.exe"))
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut text = format!("Sent to draw.io Tauri: {}", path.display());
         if mermaid {
             text.push_str("\nSave the imported diagram as .drawio before editing pages.");
         }

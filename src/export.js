@@ -17,7 +17,7 @@ window.installExports = ui => {
     Editor.webpSupported = true
   }
 
-  // CoreGraphics can map a shared PingFang glyph to a Kangxi radical instead of the
+  // Both PDF engines can map a shared glyph to a Kangxi radical instead of the
   // source character (e.g. 文 → ⽂). Correct only unambiguous single-code mappings.
   function restoreSearchText(pdf, svg) {
     const key = PDFLib.PDFName.of('ToUnicode')
@@ -27,11 +27,11 @@ window.installExports = ui => {
       if (!(stream instanceof PDFLib.PDFRawStream)) continue
       const data = PDFLib.decodePDFRawStream(stream).decode()
       const cmap = new TextDecoder().decode(data)
-      const fixed = cmap.replace(/<([\da-f]+)><\1><(2f[\da-f]{2})>/gi, (mapping, code, hex) => {
+      const fixed = cmap.replace(/^(<([\da-f]+)>[ \t]*(?:<\2>[ \t]*)?)<(2f[\da-f]{2}|2eda)>$/gim, (mapping, prefix, code, hex) => {
         const radical = String.fromCharCode(parseInt(hex, 16))
-        const text = radical.normalize('NFKC')
+        const text = radical === '⻚' ? '页' : radical.normalize('NFKC')
         return text !== radical && !svg.includes(radical) && svg.includes(text)
-          ? '<' + code + '><' + code + '><' + text.charCodeAt(0).toString(16) + '>' : mapping
+          ? prefix + '<' + text.charCodeAt(0).toString(16) + '>' : mapping
       })
       if (fixed !== cmap) obj.set(key, pdf.context.register(pdf.context.flateStream(fixed)))
     }
@@ -49,14 +49,17 @@ window.installExports = ui => {
     }
     const pdf = await PDFLib.PDFDocument.create()
     if (xml) pdf.setSubject(encodeURIComponent(xml).replaceAll('(', '%28').replaceAll(')', '%29'))
-    for (const {svg, width, height, transparent, factor, notes} of sheets) {
+    const targets = new Map()
+    for (const {svg, width, height, transparent, factor, notes, pageId} of sheets) {
       const bytes = await invoke('capture_pdf', {svg, width, height, transparent})
       const source = await PDFLib.PDFDocument.load(bytes)
+      if (source.getPageCount() !== 1) throw Error('Unexpected PDF sheet count')
       restoreSearchText(source, svg)
       const [page] = await pdf.copyPages(source, [0])
-      // Draw.io uses 100 drawing units per inch. PDF uses 72 points.
-      page.scale(factor * 0.72, factor * 0.72)
+      // Normalize native PDF points to draw.io's 100 drawing units per inch.
+      page.scale(width * factor * 0.72 / page.getWidth(), height * factor * 0.72 / page.getHeight())
       pdf.addPage(page)
+      if (!targets.has(pageId)) targets.set(pageId, page.ref)
       for (const note of notes) {
         const x = note.x * page.getWidth()
         const y = (1 - note.y) * page.getHeight()
@@ -67,11 +70,22 @@ window.installExports = ui => {
         page.node.addAnnot(pdf.context.register(annot))
       }
     }
+    // Native sheets are independent. Resolve in-range links after all page refs exist.
+    pdf.getPages().forEach((page, i) => {
+      for (const {target, left, top, right, bottom} of sheets[i].links) {
+        if (!targets.has(target)) continue
+        const {width, height} = page.getSize()
+        page.node.addAnnot(pdf.context.register(pdf.context.obj({
+          Type:'Annot', Subtype:'Link', Border:[0,0,0], Dest:[targets.get(target), 'Fit'],
+          Rect:[left * width, (1 - bottom) * height, right * width, (1 - top) * height]
+        })))
+      }
+    })
     // Draw.io reads the encoded subject from a PDF 1.7 object stream.
     return pdf.save({useObjectStreams: true})
   }
 
-  async function render(graph, title, options) {
+  async function render(graph, tab, options) {
     const {crop, scale = 1, border = 0, transparent = false, theme = 'light'} = options
     if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
     await document.fonts.ready
@@ -112,15 +126,18 @@ window.installExports = ui => {
       : scale
     if (!Number.isFinite(factor) || factor <= 0 || !(width > 0 && height > 0) ||
         cols < 1 || rows < 1 || cols * rows > 500) throw new Error(mxResources.get('drawingTooLarge'))
-    const notes = []
-    if (options.notes) {
-      graph.view.states.visit((id, state) => {
-        const text = graph.convertValueToNote(state.cell)
-        if (text) notes.push({text,
-          x:state.x / graph.view.scale - graph.view.translate.x + root.diagramOrigin.x,
-          y:(state.y + state.height) / graph.view.scale - graph.view.translate.y + root.diagramOrigin.y})
-      })
-    }
+    const notes = [], links = []
+    graph.view.states.visit((id, state) => {
+      const href = graph.getLinkForCell(state.cell)
+      const text = options.notes && graph.convertValueToNote(state.cell)
+      if (!text && !href?.startsWith('data:page/id,')) return
+      const x = state.x / graph.view.scale - graph.view.translate.x + root.diagramOrigin.x
+      const y = state.y / graph.view.scale - graph.view.translate.y + root.diagramOrigin.y
+      const bottom = y + state.height / graph.view.scale
+      if (text) notes.push({text, x, y:bottom})
+      if (href?.startsWith('data:page/id,')) links.push({target:href.slice('data:page/id,'.length),
+        left:x, top:y, right:x + state.width / graph.view.scale, bottom})
+    })
     const sheets = []
     root.setAttribute('width', width)
     root.setAttribute('height', height)
@@ -129,7 +146,12 @@ window.installExports = ui => {
         root.setAttribute('viewBox', [x * tileWidth, y * tileHeight, tileWidth, tileHeight].join(' '))
         const pageNotes = notes.map(n => ({text:n.text, x:n.x / tileWidth - x, y:n.y / tileHeight - y}))
           .filter(n => n.x >= 0 && n.x < 1 && n.y > 0 && n.y <= 1)
-        sheets.push({title, svg:mxUtils.getXml(root), width, height, factor, transparent, notes:pageNotes})
+        const pageLinks = links.map(link => ({
+          target:link.target, left:Math.max(0, link.left / tileWidth - x), top:Math.max(0, link.top / tileHeight - y),
+          right:Math.min(1, link.right / tileWidth - x), bottom:Math.min(1, link.bottom / tileHeight - y)
+        })).filter(link => link.left < link.right && link.top < link.bottom)
+        sheets.push({title:tab.getName(), pageId:tab.getId(), svg:mxUtils.getXml(root),
+          width, height, factor, transparent, notes:pageNotes, links:pageLinks})
       }
     }
     return sheets
@@ -193,7 +215,7 @@ window.installExports = ui => {
       const graph = ui.createPageGraph(tab, i)
       try {
         if (options.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
-        sheets.push(...await render(graph, tab.getName(), options))
+        sheets.push(...await render(graph, tab, options))
       } finally {
         graph.container.remove()
       }

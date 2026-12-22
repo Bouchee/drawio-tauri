@@ -1,7 +1,7 @@
-# draw.io for macOS · Tauri
+# draw.io Tauri for macOS and Windows
 
-An independent desktop client for editing `.drawio` files on Apple Silicon.
-It runs the draw.io 33.0.6 editor in macOS WKWebView. Rust handles local files,
+An independent desktop client for editing `.drawio` files on Apple Silicon and Windows x64.
+It runs draw.io 33.0.6 in WKWebView or WebView2. Rust handles local files,
 recovery, native menus and command-line exports.
 
 **Source release** · [Build instructions](BUILD.md) · [中文使用指南](docs/usage.zh-CN.md) · [Releases](https://github.com/Bouchee/drawio-tauri/releases)
@@ -23,12 +23,14 @@ npm run build
 
 Drag **draw.io Tauri** to **Applications**. The disk image and its SHA-256 checksum are in `release/`.
 
-For a release archive or a custom app location, see [BUILD.md](BUILD.md).
+For Windows x64, build the NSIS installer on the same Mac with `npm run build:windows`.
+See [BUILD.md](BUILD.md#windows-x64-installer-from-macos) for prerequisites, installation scopes and CLI setup.
+Both installers are built locally. GitHub releases contain source and build instructions.
 
 ## Working with diagrams
 
 - Open and save local diagrams, import Visio and Mermaid files, and manage local shape libraries.
-- Export SVG, PNG and PDF. Include the diagram data to reopen a PDF in the editor.
+- Export SVG, PNG and vector PDF. Include the diagram data to reopen a PDF in the editor.
 - Recover unsaved work after a crash. Automatic backup keeps the previous version by default. Set the draft interval to zero to disable draft writes.
 
 Saving an editable PDF rewrites the document. Keep the original if it contains signatures or third-party annotations.
@@ -48,7 +50,7 @@ The last command walks subdirectories and skips existing outputs. Without `-k`, 
 
 ## Scope and attribution
 
-This fork targets macOS on Apple Silicon. It supports bundled plugins, optional Google Fonts,
+This fork supports bundled plugins, optional Google Fonts,
 local templates, viewer links and embedding. Restart after changing plugins or Google Fonts.
 URL imports ask for confirmation before downloading. The client does not install external plugins
 or application updates. For other platforms, see
@@ -60,6 +62,8 @@ and third-party assets retain their respective licenses.
 
 ## Local MCP server
 
-The DMG includes a Rust stdio MCP server and a private JavaScript runtime.
-Use `/Applications/draw.io Tauri.app/Contents/MacOS/drawio-mcp` as the command,
+The macOS app includes a Rust stdio MCP server and a private Node.js runtime.
+On Windows, select MCP during setup to install both. In Magpie, enter the quoted
+path to `drawio-mcp.exe` in the installation directory without arguments.
+On macOS, use `/Applications/draw.io Tauri.app/Contents/MacOS/drawio-mcp` as the command,
 with no arguments. [Setup, tools and development](mcp/README.md).
