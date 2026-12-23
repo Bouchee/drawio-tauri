@@ -12,3 +12,6 @@ mcp/mcp-tool-server/test/mermaid-elk.test.js linguist-vendored
 mcp/mcp-tool-server/test/normalize-model.test.js linguist-vendored
 mcp/mcp-tool-server/test/repair-xml.test.js linguist-vendored
 mcp/mcp-tool-server/test/shape-search.test.js linguist-vendored
+
+# Keep the embedded MCP description within the client length limit on Windows.
+mcp/shared/xml-essentials.md text eol=lf

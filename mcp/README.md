@@ -1,6 +1,6 @@
 # draw.io Tauri MCP
 
-The Rust host handles the MCP protocol, tool catalog and references. It
+The Rust host is licensed under [GPL-3.0-only](../LICENSE). It handles the MCP protocol, tool catalog and references. It
 parses pages with roxmltree, preserves mixed compressed and plain pages,
 and shares disk commit, conflict and backup checks with the desktop editor.
 The codec uses URI encoding, raw DEFLATE and Base64. The maximum inflated
@@ -11,7 +11,8 @@ alone. The seven live tools communicate directly with the running desktop
 editor. Creating or opening diagrams and searching shapes start a private
 JavaScript worker on demand. It reuses the upstream drawing algorithms from
 [jgraph/drawio-mcp](https://github.com/jgraph/drawio-mcp) under the included
-Apache license. ELK, libavoid and the shape index are local. No system
+[AGPLv3 license](LICENSE). For earlier Apache-licensed sources, see the
+[Apache 2.0 license](../LICENSES/Apache-2.0.txt). ELK, libavoid and the shape index are local. No system
 Node.js installation is required to use the packaged app.
 
 ## Windows installation

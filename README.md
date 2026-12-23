@@ -56,8 +56,10 @@ URL imports ask for confirmation before downloading. The client does not install
 or application updates. For other platforms, see
 [draw.io Desktop](https://github.com/jgraph/drawio-desktop).
 
-This project is independent of JGraph. The desktop code is licensed under
-[GPL-3.0](LICENSE). The [upstream editor](https://github.com/jgraph/drawio/tree/v33.0.6)
+This project is independent of JGraph. The Tauri desktop code and native
+Rust MCP host use [GPL-3.0-only](LICENSE). The upstream draw.io MCP
+drawing modules use [AGPL-3.0-only](mcp/LICENSE).
+The [upstream editor](https://github.com/jgraph/drawio/tree/v33.0.6)
 and third-party assets retain their respective licenses.
 
 ## Local MCP server

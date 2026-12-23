@@ -6,6 +6,7 @@ pub fn catalog() -> Result<Vec<Tool>> {
     // Keep the upstream essentials in sync without embedding the full reference in tools/list.
     let essentials = include_str!("../../shared/xml-essentials.md")
         .trim()
+        .replace("\r\n", "\n")
         .replace("defaultLabelBackgroundColor=page;", "");
     let mut entries: Vec<Value> = serde_json::from_str(include_str!("tools.json"))?;
     for entry in &mut entries {
@@ -46,6 +47,7 @@ mod tests {
         assert_eq!(tools.len(), 16);
         for tool in &tools {
             let desc = tool.description.as_deref().unwrap();
+            assert!(!desc.contains('\r'));
             assert!(desc.chars().count() <= 2048 && !desc.contains("{{xml_essentials}}"));
             if matches!(
                 tool.name.as_ref(),
@@ -57,6 +59,7 @@ mod tests {
                 assert!(desc.contains(
                     &include_str!("../../shared/xml-essentials.md")
                         .trim()
+                        .replace("\r\n", "\n")
                         .replace("defaultLabelBackgroundColor=page;", "")
                 ));
             }
