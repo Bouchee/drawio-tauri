@@ -117,6 +117,10 @@ Setup requests the highest available privileges. Current-user installation is th
 The all-users option requires administrator privileges. Windows needs WebView2.
 Setup can download the runtime if missing.
 
+For a new installation, setup selects only the Open with entry.
+Personal installations use the current account's local application folder.
+All-users installations offer a folder chooser. Upgrades retain the saved options for the selected scope.
+
 Select MCP to install the server and its private Node.js runtime together.
 The 16 tools do not require a system Node.js installation. Configure Magpie to launch `drawio-mcp.exe` from the installation directory
 without arguments. Run both programs in the same Windows logon session.

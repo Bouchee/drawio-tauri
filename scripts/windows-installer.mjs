@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
-import {existsSync, readFileSync, writeFileSync} from 'node:fs'
+import {existsSync, readFileSync, writeFileSync, readdirSync, statSync} from 'node:fs'
 
 // Keep the Tauri wizard, upgrade logic and uninstaller. Only patch the extension points we need.
 const version = JSON.parse(readFileSync('node_modules/@tauri-apps/cli/package.json')).version
@@ -19,8 +19,18 @@ function replace(before, after) {
   template = template.replace(before, () => after)
 }
 replace('!define MULTIUSER_MUI','!define MULTIUSER_INSTALLMODE_DEFAULT_CURRENTUSER\n  !define MULTIUSER_MUI')
+const assets = 'src-tauri/target/win-assets'
+const bytesMcp = readdirSync(assets,{recursive:true}).reduce((total,name) => {
+  const file = statSync(assets+'/'+name)
+  return total + (file.isFile() ? file.size : 0)
+},0)
+assert(bytesMcp > 0, 'Package the MCP resources before generating the installer')
+replace('  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive\n  !insertmacro MULTIUSER_PAGE_INSTALLMODE',
+  '  Page custom ScopePage ScopeLeave')
 replace('Page custom PageReinstall PageLeaveReinstall',
-  'Page custom PageReinstall PageLeaveReinstall\n!include "${TAURIDIR}/windows/options.nsh"\nPage custom OptionsPage OptionsLeave')
+  '!define MCP_MB '+Math.ceil(bytesMcp/1048576)+'\n!include "${TAURIDIR}/windows/options.nsh"\nPage custom MaintenancePage PageLeaveReinstall\nPage custom OptionsPage OptionsLeave')
+replace('!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive\n!insertmacro MUI_PAGE_DIRECTORY',
+  'Page custom LocationPage LocationLeave')
 replace('File /a "/oname={{this.[1]}}" "{{no-escape @key}}"',
   '!insertmacro InstallResource "{{this.[1]}}" "{{no-escape @key}}"')
 replace('Section Install\n', 'Section Install\n  Call GetPreviousInstallLocation\n  Call LoadOptions\n')
