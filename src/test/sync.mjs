@@ -113,11 +113,11 @@ export async function testSync(ui, invoke) {
     check(!file().fileHandle && file().isModified() && cell('a').value === 'A' &&
       cell('b').value === 'Remote', 'backup as independent copy '+error)
     const confirm = ui.confirm
-    const original = file()
+    const beforeRecent = file()
     try {
       ui.confirm = (msg,cancel) => cancel()
       await ui.openRecent(paths[0])
-      check(file() === original && file().isModified(),'recent cancel')
+      check(file() === beforeRecent && file().isModified(),'recent cancel')
       ui.confirm = (msg,cancel,discard) => discard()
       await ui.openRecent(paths[0])
       for(let i=0;i<100 && !file()?.fileHandle;i++) await new Promise(r => setTimeout(r,20))
