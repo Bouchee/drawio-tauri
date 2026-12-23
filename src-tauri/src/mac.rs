@@ -7,7 +7,7 @@ use std::process::Command;
 use tauri::{Manager, Url, WebviewWindow, WebviewWindowBuilder};
 
 pub struct Launch {
-    pub settings: serde_json::Value,
+    pub settings: crate::company::Policy,
     zoom: Option<f64>,
     transform: String,
     inputs: usize,
@@ -70,7 +70,11 @@ pub fn build(
     let launch = app.state::<Launch>();
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
-    builder = builder.initialization_script(format!("window.desktopPolicy={};", launch.settings));
+    builder = builder.initialization_script(format!(
+        "window.desktopPolicy={};window.editorPolicy=JSON.parse({});",
+        launch.settings.desktop,
+        serde_json::Value::String(launch.settings.editor.to_string())
+    ));
     #[cfg(target_os = "macos")]
     if let Some(language) = NSLocale::preferredLanguages().firstObject() {
         let locale = serde_json::Value::String(language.to_string());

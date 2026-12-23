@@ -109,11 +109,17 @@ magpie library mcp here drawio "/Applications/draw.io Tauri.app/Contents/MacOS/d
 ## 桌面配置
 
 启动时可用 `DRAWIO_CONFIG_FILE` 指定 JSON 文件的绝对路径。请使用不超过 10 MiB 的普通文件。应用忽略无效输入和符号链接文件。
-也可用 `DRAWIO_CONFIG` 直接传入 JSON。同名设置以该变量为准。重启应用后生效。
+也可用 `DRAWIO_CONFIG` 直接传入 JSON。此变量优先于环境变量指定的文件。重启应用后生效。
 
 ```json
 {"defaults":{"enableSpellCheck":true},"enforced":{"enableStoreBkp":true,"isGoogleFontsEnabled":false}}
 ```
 
-本版本支持拼写检查、编辑器文件备份和 Google Fonts 三个布尔设置。用户可修改默认值。强制值锁定相应开关，保留原有偏好。
-这些环境变量由启动者控制。此版本不读取系统管理策略或企业图形库。独立 MCP 文件操作沿用自己的备份规则。
+桌面开关支持拼写检查、编辑器文件备份和 Google Fonts。编辑器配置支持 `defaultGridSize` 等上游设置。默认值允许用户修改。桌面强制值锁定对应开关。编辑器在启动时重新应用强制值。撤销策略并重启后恢复原有偏好。配置不能安装插件或绕过离线资源限制。
+
+系统策略优先于环境变量。计算机策略优先于用户策略。同一来源中，`ConfigFile` 指定 JSON 文件的绝对路径，`Config` 中的同名值优先。
+
+- Windows 依次读取 HKCU 和 HKLM 下的 `SOFTWARE\Policies\JGraph\draw.io`。支持字符串和可展开字符串。
+- macOS 先读取 `/Library/Application Support/draw.io/company-config.json`，再读取 `/Library/Managed Preferences` 下用户子目录和系统目录的 `com.jgraph.drawio.desktop.plist`。管理文件及上级目录须通过所有权和写权限检查。
+
+独立 MCP 文件操作沿用自己的备份规则。

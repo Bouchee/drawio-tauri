@@ -63,7 +63,7 @@ try {
     const policy = dir+'/policy.drawio'
     writeFileSync(policy,readFileSync(file))
     process.env.DRAWIO_CONFIG_FILE = dir+'/policy.json'
-    writeFileSync(process.env.DRAWIO_CONFIG_FILE,JSON.stringify({enforced:{enableStoreBkp:true,enableSpellCheck:false}}))
+    writeFileSync(process.env.DRAWIO_CONFIG_FILE,JSON.stringify({enforced:{enableStoreBkp:true,enableSpellCheck:false,defaultGridSize:17}}))
     process.env.DRAWIO_CONFIG = JSON.stringify({defaults:{enableSpellCheck:true}})
     checkRun([policy],/PASS desktop policy/,mkdtempSync(resolve(dir,'policy-')))
     delete process.env.DRAWIO_CONFIG
@@ -216,6 +216,7 @@ function test(testExports,testMenu,testSync,testLibrary) {
         return window.desktopClose()
       }
       if (f?.fileHandle?.name === 'policy.drawio') {
+        if (JSON.parse(localStorage.getItem('.configuration'))?.defaultGridSize !== 17 || mxGraph.prototype.gridSize !== 17) throw Error('Missing editor policy')
         localStorage.setItem('desktop.backup','0')
         const backup = ui.actions.get('autoBkp')
         const spell = ui.actions.get('spellCheck')

@@ -245,7 +245,10 @@ pub(crate) fn write_document(
     let mut map = store.lock().unwrap();
     let doc = editor(&mut map, &window)?.document(id)?;
     let launch = window.state::<crate::mac::Launch>();
-    let policy = &launch.settings["desktop.backup"];
+    if launch.settings.protects(&doc.path) {
+        return Err("Company configuration is read-only".into());
+    }
+    let policy = &launch.settings.desktop["desktop.backup"];
     let backup = if policy["locked"] == true {
         policy["value"].as_bool()
     } else {

@@ -9,7 +9,7 @@
     "start": "npm run prepare:web && cargo run --manifest-path src-tauri/Cargo.toml",
     "build": "tauri build --target aarch64-apple-darwin",
     "postbuild": "bash scripts/package-dmg.sh",
-    "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test src/test/conversion.mjs src/test/drafts.mjs src/test/document-save.mjs src/test/pdf-text.mjs",
+    "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test src/test/conversion.mjs src/test/drafts.mjs src/test/document-save.mjs src/test/pdf-text.mjs src/test/policy-sync.mjs",
     "smoke": "node scripts/prepare.mjs --smoke && node src/test/smoke.mjs",
     "build:windows": "bash scripts/package-windows.sh"
   },

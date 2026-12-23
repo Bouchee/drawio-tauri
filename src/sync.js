@@ -146,6 +146,16 @@ window.installSync = (ui, handle) => {
   ui.actions.get('synchronize').funct = ui.synchronizeCurrentFile
   ui.actions.addAction('recentFiles', () => recent().catch(fail))
   ui.actions.addAction('recoverBackup', () => sync(true, false, true))
-  setInterval(() => sync(), 1500)
+  // Each webview owns its timer. Resolve the current handle again after Save As.
+  let timer
+  const watch = () => {
+    timer ??= setInterval(() => sync(), 1500)
+  }
+  window.addEventListener('pagehide', () => {
+    clearInterval(timer)
+    timer = undefined
+  })
+  window.addEventListener('pageshow', watch)
+  watch()
   return () => busy
 }

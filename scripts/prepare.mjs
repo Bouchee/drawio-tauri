@@ -22,7 +22,7 @@ const excluded = new Set([
 rmSync(out,{recursive:true,force:true})
 cpSync(source,out,{recursive:true,filter:p=>!excluded.has(relative(source,p).replaceAll('\\','/'))})
 copyFusion(app,out,version)
-const scripts = ['preferences.js','mac.js','menu.js','pdf-text.js','export.js','import.js','drafts.js','document-save.js','cli.js','sync.js','library.js','live.js','desktop.js']
+const scripts = ['company.js','preferences.js','mac.js','menu.js','pdf-text.js','export.js','import.js','drafts.js','document-save.js','cli.js','sync.js','library.js','live.js','desktop.js']
 for (const name of scripts) cpSync('src/'+name, out+'/'+name)
 const pdf = 'node_modules/@cantoo/pdf-lib'
 cpSync(pdf+'/dist/pdf-lib.min.js',out+'/pdf-lib.min.js')
