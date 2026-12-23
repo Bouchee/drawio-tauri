@@ -25,21 +25,40 @@ try {
       return pending
     }`))
   appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+','+testSync.toString()+','+testLibrary.toString()+')')
-  const env = {...process.env, TAURI_CONFIG:JSON.stringify({build:{frontendDist:web}})}
+  const env = {...process.env, TAURI_CONFIG:JSON.stringify({identifier:'io.github.bouchee.drawio.smoke',build:{frontendDist:'target/smoke-web'}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
   // Keep WebKit preferences and configuration out of the installed app.
   process.env.CFFIXED_USER_HOME = dir
   process.env.HOME = dir
+  const binary='src-tauri/target/smoke/drawio-tauri'
+  function checkRun(args,pattern,home=dir) {
+    const result=spawnSync(binary,args,{encoding:'utf8',timeout:45000,env:{...process.env,HOME:home,CFFIXED_USER_HOME:home}})
+    console.log(result.stderr)
+    assert.equal(result.status,0)
+    assert.match(result.stderr,pattern)
+    return result.stderr
+  }
+  const saveClose=dir+'/save-close.drawio'
+  writeFileSync(saveClose,readFileSync(file))
+  checkRun([saveClose],/PASS close save lifecycle/)
+  assert.match(readFileSync(saveClose,'utf8'),/final edit/)
+  const duringClose=dir+'/during-close.drawio'
+  writeFileSync(duringClose,readFileSync(file))
+  checkRun([duringClose],/PASS edit during close/)
+  assert.deepEqual(readFileSync(duringClose),readFileSync(file))
+  const discard=dir+'/放弃.drawio'
+  const original=readFileSync(file)
+  writeFileSync(discard,original)
+  const closed=spawnSync('src-tauri/target/smoke/drawio-tauri',[discard],{encoding:'utf8',timeout:25000})
+  console.log(closed.stderr)
+  assert.equal(closed.status,0)
+  assert.match(closed.stderr,/PASS close resumes autosave/)
+  assert.match(closed.stderr,/PASS delayed discard/)
+  assert.match(closed.stderr,/PASS live guard close choice/)
+  assert.match(closed.stderr,/PASS discard without save/)
+  assert.deepEqual(readFileSync(discard),original)
   if (!process.argv.includes('--windows')) {
-    const binary='src-tauri/target/smoke/drawio-tauri'
-    function checkRun(args,pattern,home=dir) {
-      const result=spawnSync(binary,args,{encoding:'utf8',timeout:45000,env:{...process.env,HOME:home,CFFIXED_USER_HOME:home}})
-      console.log(result.stderr)
-      assert.equal(result.status,0)
-      assert.match(result.stderr,pattern)
-      return result.stderr
-    }
     checkLibraries(dir,checkRun)
     const policy = dir+'/policy.drawio'
     writeFileSync(policy,readFileSync(file))
@@ -93,25 +112,6 @@ try {
     for(const attr of ['pdfCrop="true"','pdfPercent="175"','pdfBorder="17"','saved in place']) assert(attributes.includes(attr),attr)
     assert.match(checkRun([pdf],/PASS PDF reopened/),/PASS PDF autosave/)
     checkRun([pdf],/PASS automatic change reopened/)
-    const saveClose=dir+'/save-close.drawio'
-    writeFileSync(saveClose,readFileSync(file))
-    checkRun([saveClose],/PASS close save lifecycle/)
-    assert.match(readFileSync(saveClose,'utf8'),/final edit/)
-    const duringClose=dir+'/during-close.drawio'
-    writeFileSync(duringClose,readFileSync(file))
-    checkRun([duringClose],/PASS edit during close/)
-    assert.deepEqual(readFileSync(duringClose),readFileSync(file))
-    const discard=dir+'/放弃.drawio'
-    const original=readFileSync(file)
-    writeFileSync(discard,original)
-    const closed=spawnSync('src-tauri/target/smoke/drawio-tauri',[discard],{encoding:'utf8',timeout:25000})
-    console.log(closed.stderr)
-    assert.equal(closed.status,0)
-    assert.match(closed.stderr,/PASS close resumes autosave/)
-    assert.match(closed.stderr,/PASS delayed discard/)
-    assert.match(closed.stderr,/PASS live guard close choice/)
-    assert.match(closed.stderr,/PASS discard without save/)
-    assert.deepEqual(readFileSync(discard),original)
     const exportFile=dir+'/导出.drawio'
     writeFileSync(exportFile,readFileSync(file))
     const result=spawnSync('src-tauri/target/smoke/drawio-tauri',[exportFile],{encoding:'utf8',timeout:45000})
@@ -145,33 +145,35 @@ try {
     assert.deepEqual(readFileSync(dir+'/.回读.drawio.bkp'),before)
     console.log('PASS external')
   }
-  const source = dir+'/恢复测试.drawio'
-  const initial = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
-  writeFileSync(source,initial)
-  const exe='src-tauri/target/smoke/drawio-tauri'
-  const crash=spawn(exe,[source],{timeout:40000})
-  let trace=''
-  crash.stderr.on('data', chunk=>{trace+=chunk;process.stderr.write(chunk)})
-  const exited=new Promise(resolve=>crash.on('exit',(_,signal)=>resolve(signal)))
-  const drafts=dir+'/drafts'
-  for(let i=0;i<300;i++) {
-    if (crash.exitCode!=null || crash.signalCode) break
-    try { if(trace.includes('PASS menu paste') && readdirSync(drafts).filter(n=>n.endsWith('.json')).length===2) break }
-    catch(error) { if(error.code!=='ENOENT') throw error }
-    await new Promise(resolve=>setTimeout(resolve,100))
+  if (!process.argv.includes('--close-only')) {
+    const source = dir+'/恢复测试.drawio'
+    const initial = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
+    writeFileSync(source,initial)
+    const exe='src-tauri/target/smoke/drawio-tauri'
+    const crash=spawn(exe,[source],{timeout:40000})
+    let trace=''
+    crash.stderr.on('data', chunk=>{trace+=chunk;process.stderr.write(chunk)})
+    const exited=new Promise(resolve=>crash.on('exit',(_,signal)=>resolve(signal)))
+    const drafts=dir+'/drafts'
+    for(let i=0;i<300;i++) {
+      if (crash.exitCode!=null || crash.signalCode) break
+      try { if(trace.includes('PASS menu paste') && readdirSync(drafts).filter(n=>n.endsWith('.json')).length===2) break }
+      catch(error) { if(error.code!=='ENOENT') throw error }
+      await new Promise(resolve=>setTimeout(resolve,100))
+    }
+    crash.kill('SIGKILL')
+    assert.equal(await exited,'SIGKILL')
+    assert.match(trace,/PASS menu copy/)
+    assert.match(trace,/PASS menu paste/)
+    assert.equal(readdirSync(drafts).length,2)
+    const recovered=spawnSync(exe,[],{encoding:'utf8',timeout:40000})
+    console.log(recovered.stderr)
+    assert.equal(recovered.status,0)
+    for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name))
+    assert.match(recovered.stderr,/PASS close diagram keeps window/)
+    assert.deepEqual(readdirSync(drafts),[])
+    assert.equal(readFileSync(source,'utf8'),initial)
   }
-  crash.kill('SIGKILL')
-  assert.equal(await exited,'SIGKILL')
-  assert.match(trace,/PASS menu copy/)
-  assert.match(trace,/PASS menu paste/)
-  assert.equal(readdirSync(drafts).length,2)
-  const recovered=spawnSync(exe,[],{encoding:'utf8',timeout:40000})
-  console.log(recovered.stderr)
-  assert.equal(recovered.status,0)
-  for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name))
-  assert.match(recovered.stderr,/PASS close diagram keeps window/)
-  assert.deepEqual(readdirSync(drafts),[])
-  assert.equal(readFileSync(source,'utf8'),initial)
 } finally {rmSync(dir,{recursive:true,force:true})}
 
 function test(testExports,testMenu,testSync,testLibrary) {
@@ -368,6 +370,27 @@ function test(testExports,testMenu,testSync,testLibrary) {
         return
       }
       if (f?.fileHandle?.name === 'save-close.drawio') {
+        if (mxClient.IS_WIN) {
+          for (const [code, expected] of [[48,'customZoom'],[188,'subscript']]) {
+            const action=ui.actions.get(expected)
+            const old=action.funct
+            let calls=0
+            action.funct=()=>calls++
+            try {
+              const event=new KeyboardEvent('keydown',{ctrlKey:true,keyCode:code,which:code})
+              ui.keyHandler.resolveFunction(event)?.(event)
+            } finally { action.funct=old }
+            if (calls!==1) throw Error('Windows shortcut mismatch '+expected)
+          }
+          const probe = Object.create(graph)
+          const wheel = (deltaY,timeStamp) => probe.isTrackpadWheelEvent({
+            deltaMode:0, deltaX:0, deltaY, wheelDeltaX:0, wheelDeltaY:-120, timeStamp
+          })
+          probe.lastWheelTime = null
+          if (!wheel(120,0) || !wheel(40,50) || wheel(40,500) || wheel(120,550))
+            throw Error('Windows wheel gesture classification mismatch')
+          await invoke('report',{message:'PASS Windows shortcuts and wheel gesture classification'})
+        }
         ui.editor.autosave=false
         window.testChoice='save'
         const handle=f.fileHandle, write=handle.createWritable, fail=f.handleFileError, show=ui.showError
@@ -439,15 +462,29 @@ function test(testExports,testMenu,testSync,testLibrary) {
         ui.saveFile=saveFile
         if (f.autosaveThread == null || !f.isModified()) throw Error('autosave stopped after cancelled save')
         await invoke('report',{message:'PASS close resumes autosave'})
-        window.testChoice=new Promise(resolve=>setTimeout(async()=>{
+        const delayedChoice=()=>new Promise(resolve=>setTimeout(async()=>{
           await window.checkLiveBusy('close choice')
           await invoke('report',{message:f.isModified()?'PASS delayed discard':'FAIL saved during prompt'})
           resolve('discard')
         },f.autosaveDelay+800))
+        window.testChoice=mxClient.IS_WIN ? null : delayedChoice()
         const save = f.save
         let saves = 0
         f.save = function(...args) { saves++; return save.apply(this,args) }
-        await ui.actions.get('close').funct()
+        if (mxClient.IS_WIN) {
+          const press = async key => {
+            const pending = ui.actions.get('close').funct()
+            for (let i=0; i<100 && !ui.dialog; i++) await new Promise(r=>setTimeout(r,20))
+            const button = [...document.querySelectorAll('.geDialog button')].find(b=>b.textContent===mxResources.get(key))
+            if (!button) throw Error('missing close option '+key)
+            if (key==='discardChanges') await delayedChoice()
+            button.click()
+            await pending
+          }
+          await press('cancel')
+          if (ui.getCurrentFile() !== f || !f.isModified()) throw Error('cancel lost edits')
+          await press('discardChanges')
+        } else await ui.actions.get('close').funct()
         if (saves || ui.getCurrentFile() === f) throw Error('discard triggered save or failed to close')
         await invoke('report',{message:'PASS discard without save'})
         await window.desktopClose()

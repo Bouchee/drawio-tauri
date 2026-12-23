@@ -230,7 +230,7 @@
         if (enabled && pdfName(file?.fileHandle?.name)) file.clearAutosave()
       })
     }
-    window.desktopClose = async (keepWindow = false) => {
+    window.desktopClose = async (keepWindow = false, confirmDiscard = null) => {
       if (closing || savePending()) return
       closing = true
       let paused
@@ -265,7 +265,7 @@
           file.clearAutosave()
           const title = file.getTitle() || 'Diagram.drawio'
           if (EditorUi.draftSaveDelay > 0) await drafts.checkpoint(file)
-          const choice = await invoke('close_choice',{title})
+          const choice = confirmDiscard ? await confirmDiscard() : await invoke('close_choice',{title})
           if (file !== ui.getCurrentFile()) return
           if (choice === 'save') {
             if (!await ui.saveFile(false)) return

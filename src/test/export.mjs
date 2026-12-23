@@ -30,7 +30,7 @@ export async function testExports(ui, invoke) {
     const font = Editor.localFonts.find(f => /PingFang|Hiragino/.test(f)) || Editor.localFonts[0]
     await new Promise(resolve => Editor.loadMath(resolve))
     ui.setMathEnabled(true)
-    graph.insertVertex(graph.getDefaultParent(), null, '中文 (A) $$x^2$$', 40, 40, 190, 72,
+    graph.insertVertex(graph.getDefaultParent(), null, '中文齿轮 (A) $$x^2$$', 40, 40, 190, 72,
       'html=1;fontFamily=' + font + ';fillColor=#e0f2fe;')
     check(graph.container.querySelector('mjx-container'), 'formula layout')
     for (const [action,pattern] of [['embedHtml',/data-mxgraph=/],['embedImage',/data:image\/png/],['embedSvg',/<svg|data:image\/svg/]]) {
@@ -134,12 +134,6 @@ export async function testExports(ui, invoke) {
     const fonts = doc.context.enumerateIndirectObjects().filter(([, obj]) =>
       obj instanceof PDFLib.PDFDict && obj.get(PDFLib.PDFName.of('Type'))?.toString() === '/Font')
     check(fonts.length, 'PDF has no text fonts')
-    for (const [, font] of fonts) {
-      const cmap = font.lookup(PDFLib.PDFName.of('ToUnicode'))
-      if (!cmap) continue
-      const text = new TextDecoder().decode(PDFLib.decodePDFRawStream(cmap).decode())
-      check(!/<(?:2f42|2eda)>/i.test(text), 'Chinese search maps 文 or 页 to a radical')
-    }
     let rejected = false
     try { await ui.desktopPdf({from:2, to:1}) } catch { rejected = true }
     check(rejected, 'invalid PDF range accepted')
@@ -154,7 +148,7 @@ export async function testExports(ui, invoke) {
     for (const source of [pngXml, svg.getAttribute('content')]) {
       ui.setFileData(source)
       const [cell] = graph.getChildVertices(graph.getDefaultParent())
-      check(cell?.value.includes('中文 (A) $$x^2$$') && cell.style.includes(font), 'editable image readback')
+      check(cell?.value.includes('中文齿轮 (A) $$x^2$$') && cell.style.includes(font), 'editable image readback')
     }
     ui.setFileData(xml)
     const saved = ui.getFileData(true)

@@ -18,7 +18,12 @@ window.installMenu = ui => {
   const newDiagram = ui.actions.get('new').funct
   ui.actions.get('new').funct = () => ui.getCurrentFile() ? openWindow('new_window') : newDiagram()
   ui.actions.get('open').funct = () => openWindow('open_window')
-  ui.actions.get('close').funct = () => window.desktopClose(true)
+  // The Windows desktop File menu closes the document, not the window.
+  const confirmDiscard = () => new Promise(resolve => ui.confirm(
+    mxResources.get('allChangesLost'), () => resolve('cancel'), () => resolve('discard'),
+    mxResources.get('cancel'), mxResources.get('discardChanges'), null,
+    () => setTimeout(() => resolve('cancel'), 0)))
+  ui.actions.get('close').funct = () => window.desktopClose(true, windows ? confirmDiscard : null)
   ui.actions.addAction('newLibrary...', () => ui.showLibraryDialog(null,null,null,null,App.MODE_DEVICE))
   ui.actions.addAction('openLibrary...', () => ui.pickLibrary(App.MODE_DEVICE))
   ui.actions.addAction('exit', () => openWindow('quit_editors'))
@@ -65,12 +70,17 @@ window.installMenu = ui => {
   menus.put('file',new Menu((menu,parent) => {
     menus.addMenuItems(menu,['new','open'],parent)
     menus.addSubmenu('openRecent',menu,parent)
-    menus.addMenuItems(menu,['-','synchronize','-','save','saveAs','makeCopy','-','import'],parent)
-    menus.addLastExportItem?.(menu,parent)
+    menus.addMenuItems(menu,['-','synchronize','-','save','saveAs',...(windows ? [] : ['makeCopy']),'-','import'],parent)
+    if (!windows || !(ui.simpleFileMenu && Editor.isSimpleModern() && ui.actions.get('simpleExport'))) {
+      menus.addLastExportItem?.(menu,parent)
+    }
     menus.addSubmenu('exportAs',menu,parent)
+    if (windows) menu.addSeparator(parent)
     menus.addSubmenu('embed',menu,parent)
-    menus.addMenuItems(menu,['presentationMode','-','newLibrary','openLibrary','-','properties',
-      'pageSetup','preview','print','-','close','-','exit'],parent)
+    menus.addMenuItems(menu,['presentationMode','-','newLibrary','openLibrary'],parent)
+    if (!windows || (ui.getCurrentFile() && ui.fileNode)) menus.addMenuItems(menu,['-','properties'],parent)
+    if (windows) menu.addSeparator(parent)
+    menus.addMenuItems(menu,['pageSetup',...(windows ? [] : ['preview']),'print','-','close','-','exit'],parent)
   }))
   const exportMenu = menus.get('exportAs')
   const populateExport = exportMenu.funct
@@ -105,8 +115,6 @@ window.installMenu = ui => {
     // Reuse the editor key map so a shortcut has only one dispatch path.
     ui.keyHandler.bindAction(78, true, 'new')
     ui.keyHandler.bindAction(79, true, 'open')
-    ui.keyHandler.bindAction(48, true, 'resetView')
-    ui.keyHandler.bindControlKey(188, () => window.desktopMenu('settings'))
   } else {
     // Keep the application-wide menu in sync with the focused editor.
     const toggles = ['grid', 'guides']

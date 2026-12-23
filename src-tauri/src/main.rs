@@ -172,18 +172,23 @@ async fn close_choice(window: WebviewWindow, title: String) -> String {
         .set_title("是否保存更改？")
         .set_description(title)
         .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-            "保存".into(),
-            "不保存".into(),
+            if cfg!(windows) { "保存(&S)" } else { "保存" }.into(),
+            if cfg!(windows) { "放弃更改(&D)" } else { "不保存" }.into(),
             "取消".into(),
         ))
         .show()
         .await;
+    close_action(result).into()
+}
+
+fn close_action(result: rfd::MessageDialogResult) -> &'static str {
     match result {
-        rfd::MessageDialogResult::Custom(v) if v == "保存" => "save",
-        rfd::MessageDialogResult::Custom(v) if v == "不保存" => "discard",
+        rfd::MessageDialogResult::Yes => "save",
+        rfd::MessageDialogResult::No => "discard",
+        rfd::MessageDialogResult::Custom(v) if v == "保存" || v == "保存(&S)" => "save",
+        rfd::MessageDialogResult::Custom(v) if v == "不保存" || v == "放弃更改(&D)" => "discard",
         _ => "cancel",
     }
-    .into()
 }
 #[tauri::command]
 fn close_editor(window: WebviewWindow) -> Result<(), String> {
@@ -439,6 +444,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_and_custom_close_buttons_agree() {
+        use rfd::MessageDialogResult::*;
+        assert_eq!(close_action(Yes), "save");
+        assert_eq!(close_action(No), "discard");
+        assert_eq!(close_action(Custom("保存".into())), "save");
+        assert_eq!(close_action(Custom("不保存".into())), "discard");
+        assert_eq!(close_action(Custom("保存(&S)".into())), "save");
+        assert_eq!(close_action(Custom("放弃更改(&D)".into())), "discard");
+        assert_eq!(close_action(Cancel), "cancel");
+        assert_eq!(close_action(Custom("取消".into())), "cancel");
+    }
 
     #[test]
     fn launch_paths_preserve_valid_inputs_and_report_bad_names() {

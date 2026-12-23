@@ -17,26 +17,6 @@ window.installExports = ui => {
     Editor.webpSupported = true
   }
 
-  // Both PDF engines can map a shared glyph to a Kangxi radical instead of the
-  // source character (e.g. 文 → ⽂). Correct only unambiguous single-code mappings.
-  function restoreSearchText(pdf, svg) {
-    const key = PDFLib.PDFName.of('ToUnicode')
-    for (const [, obj] of pdf.context.enumerateIndirectObjects()) {
-      if (!(obj instanceof PDFLib.PDFDict) || !obj.has(key)) continue
-      const stream = obj.lookup(key)
-      if (!(stream instanceof PDFLib.PDFRawStream)) continue
-      const data = PDFLib.decodePDFRawStream(stream).decode()
-      const cmap = new TextDecoder().decode(data)
-      const fixed = cmap.replace(/^(<([\da-f]+)>[ \t]*(?:<\2>[ \t]*)?)<(2f[\da-f]{2}|2eda)>$/gim, (mapping, prefix, code, hex) => {
-        const radical = String.fromCharCode(parseInt(hex, 16))
-        const text = radical === '⻚' ? '页' : radical.normalize('NFKC')
-        return text !== radical && !svg.includes(radical) && svg.includes(text)
-          ? prefix + '<' + text.charCodeAt(0).toString(16) + '>' : mapping
-      })
-      if (fixed !== cmap) obj.set(key, pdf.context.register(pdf.context.flateStream(fixed)))
-    }
-  }
-
   async function encodePdf(sheets, xml) {
     if (!window.PDFLib) {
       await new Promise((resolve, reject) => {
@@ -50,11 +30,11 @@ window.installExports = ui => {
     const pdf = await PDFLib.PDFDocument.create()
     if (xml) pdf.setSubject(encodeURIComponent(xml).replaceAll('(', '%28').replaceAll(')', '%29'))
     const targets = new Map()
-    for (const {svg, width, height, transparent, factor, notes, pageId} of sheets) {
+    for (const {svg, labels, width, height, transparent, factor, notes, pageId} of sheets) {
       const bytes = await invoke('capture_pdf', {svg, width, height, transparent})
       const source = await PDFLib.PDFDocument.load(bytes)
       if (source.getPageCount() !== 1) throw Error('Unexpected PDF sheet count')
-      restoreSearchText(source, svg)
+      restoreSearchText(source, labels)
       const [page] = await pdf.copyPages(source, [0])
       // Normalize native PDF points to draw.io's 100 drawing units per inch.
       page.scale(width * factor * 0.72 / page.getWidth(), height * factor * 0.72 / page.getHeight())
@@ -112,7 +92,16 @@ window.installExports = ui => {
     const root = graph.getSvg(background, 1, tight ? border : 0, false, null, true,
       null, null, null, graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid)
     ui.editor.addFontCss(root)
-    if (graph.mathEnabled) ui.editor.addMathCss(root)
+    if (graph.mathEnabled) {
+      ui.editor.addMathCss(root)
+      // The upstream PDF text layer measures the rendered MathJax nodes in the DOM.
+      document.body.appendChild(root)
+      try {
+        Editor.addMathTextLayer(root)
+      } finally {
+        root.remove()
+      }
+    }
     await new Promise(resolve => ui.editor.convertImages(root, resolve))
     const drawingWidth = parseInt(root.getAttribute('width'))
     const drawingHeight = parseInt(root.getAttribute('height'))
@@ -138,6 +127,10 @@ window.installExports = ui => {
       if (href?.startsWith('data:page/id,')) links.push({target:href.slice('data:page/id,'.length),
         left:x, top:y, right:x + state.width / graph.view.scale, bottom})
     })
+    const labels = Array.from(root.querySelectorAll('foreignObject, text'))
+      .filter(node => !node.parentElement?.closest('foreignObject') &&
+        !(node.localName === 'text' && node.parentElement?.querySelector('foreignObject')))
+      .map(node => node.textContent)
     const sheets = []
     root.setAttribute('width', width)
     root.setAttribute('height', height)
@@ -150,7 +143,7 @@ window.installExports = ui => {
           target:link.target, left:Math.max(0, link.left / tileWidth - x), top:Math.max(0, link.top / tileHeight - y),
           right:Math.min(1, link.right / tileWidth - x), bottom:Math.min(1, link.bottom / tileHeight - y)
         })).filter(link => link.left < link.right && link.top < link.bottom)
-        sheets.push({title:tab.getName(), pageId:tab.getId(), svg:mxUtils.getXml(root),
+        sheets.push({title:tab.getName(), pageId:tab.getId(), labels, svg:mxUtils.getXml(root),
           width, height, factor, transparent, notes:pageNotes, links:pageLinks})
       }
     }
