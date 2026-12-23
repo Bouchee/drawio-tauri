@@ -6,13 +6,6 @@ use tauri::{
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let action =
         |id: &str, label: &str, key: &str| MenuItem::with_id(app, id, label, true, Some(key));
-    #[cfg(windows)]
-    let app_menu = SubmenuBuilder::with_id(app, "application", "draw.io Tauri")
-        .about(None)
-        .item(&action("settings", "设置…", "Ctrl+Comma")?)
-        .text("exit", "退出")
-        .build()?;
-    #[cfg(target_os = "macos")]
     let app_menu = SubmenuBuilder::with_id(app, "application", "draw.io Tauri")
         .about(None)
         .separator()
@@ -85,9 +78,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .check("guides", "参考线")
         .text("fontBook", "打开字体册…")
         .separator();
-    #[cfg(windows)]
-    let view = view.text("fullscreen", "切换全屏").build()?;
-    #[cfg(target_os = "macos")]
     let view = view.fullscreen_with_text("切换全屏").build()?;
     let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "窗口")
         .minimize_with_text("最小化")

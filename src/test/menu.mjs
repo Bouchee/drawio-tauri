@@ -3,6 +3,8 @@ export async function testMenu(ui, invoke) {
   const layer = graph.getDefaultParent()
   const label = '窗口间复制 🎨'
   const check = (ok, step) => { if (!ok) throw new Error('menu: ' + step) }
+  check(ui.isOffline() && ui.getNetworkStatus() == null, 'local mode without network warning')
+  check(ui.smShareBtn && !ui.smShareBtn.classList.contains('geSmWarning'), 'local share button')
   check(!isLocalStorage && ui.menus.get('language'), 'language menu enabled')
   check(ui.actions.get('scratchpad') && ui.isScratchpadEnabled(), 'scratchpad available')
   for (const id of ['autoBkp','drafts','plugins','googleFonts','desktopZoomIn','desktopZoomOut',

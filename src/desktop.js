@@ -86,6 +86,17 @@
       return
     }
     editorUi = ui
+    // WebView2 can anchor the initial Fusion layout below the search field.
+    if (mxClient.IS_WIN && Editor.isSimpleModern() && ui.sidebar?.wrapper) {
+      requestAnimationFrame(() => {
+        const panel = ui.sidebar.wrapper
+        const input = panel.querySelector('#geOmniSearch')
+        if (mxSettings.settings.search && panel.scrollTop > 0 && input?.offsetWidth &&
+            input.getBoundingClientRect().top < panel.getBoundingClientRect().top) {
+          panel.scrollTop = 0
+        }
+      })
+    }
     let liveReady = false
     report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
     const syncTitle = () => invoke('set_title',{title: document.title})

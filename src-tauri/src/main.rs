@@ -9,6 +9,7 @@ mod draft;
 mod export;
 mod library;
 mod mac;
+#[cfg(target_os = "macos")]
 mod menu;
 mod sync;
 use sync::Document;
@@ -292,9 +293,9 @@ fn main() {
             }
         });
     }));
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::build).on_menu_event(menu::dispatch);
     builder
-        .menu(menu::build)
-        .on_menu_event(menu::dispatch)
         .manage(mac::Launch::from_args(&args))
         .manage(Store::default())
         .manage(live::Focus::default())
@@ -341,6 +342,7 @@ fn main() {
             mac::download_diagram,
             #[cfg(target_os = "macos")]
             menu::copy_png,
+            #[cfg(target_os = "macos")]
             menu::update_menu,
             export::local_fonts,
             export::encode_webp,

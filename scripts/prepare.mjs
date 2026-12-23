@@ -38,6 +38,9 @@ const bootstrap = out+'/js/bootstrap.js'
 // local scratchpad. Assert the upstream guards still exist after upgrades.
 const editor = out+'/js/app.min.js'
 const allowDesktop = '(isLocalStorage||!window.desktopCli)'
+// Offline mode disables cloud services. It is not a network fault for local desktop files.
+replace(editor,/(prototype\.getNetworkStatus=function\(\)\{var \w+=null;if\()this\.isOffline\(!0\)/,
+  '$1this.isOffline(!0)&&!this.isStandaloneApp()')
 // Match desktop defaults without resetting an explicit autosave preference.
 replace(editor,/(autosave[:=])!EditorUi\.isElectronApp/g,'$1false')
 // Dialog help still goes through the native external-link confirmation.

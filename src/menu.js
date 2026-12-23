@@ -1,4 +1,5 @@
 window.installMenu = ui => {
+  const windows = location.hostname === 'tauri.localhost'
   const graph = ui.editor.graph
   const invoke = window.__TAURI__.core.invoke
   const editingText = () => {
@@ -92,34 +93,50 @@ window.installMenu = ui => {
     if (action?.isEnabled()) return action.funct()
   }
 
-  // Keep the application-wide menu in sync with the focused editor.
-  const toggles = ['grid', 'guides']
-  const dynamic = ['undo', 'redo', 'duplicate', 'group', 'ungroup', 'copyAsImage', ...toggles]
-  let pending = false
-  function syncMenu() {
-    if (pending) return
-    pending = true
-    queueMicrotask(() => {
-      pending = false
-      const text = editingText()
-      const enabled = dynamic.filter(id => text
-        ? id === 'undo' || id === 'redo'
-        : !ui.dialog && ui.actions.get(id)?.isEnabled())
-      if (!ui.dialog && settings()) enabled.push('settings')
-      const checked = toggles.filter(id => ui.actions.get(id)?.isSelected())
-      invoke('update_menu', {enabled, checked}).catch(console.error)
-    })
+  if (windows) {
+    // A fresh blank editor has no pending edits. Subsequent status belongs to DrawioFile.
+    const blank = ui.getCurrentFile()
+    if (blank && !blank.fileHandle && ui.isCurrentPageEmpty()) {
+      ui.updateStatus(() => {
+        if (ui.getCurrentFile() === blank && !blank.isModified() && !blank.savingFile &&
+            !blank.inConflictState && !ui.fileLoadedError) blank.addAllSavedStatus()
+      })
+    }
+    // Reuse the editor key map so a shortcut has only one dispatch path.
+    ui.keyHandler.bindAction(78, true, 'new')
+    ui.keyHandler.bindAction(79, true, 'open')
+    ui.keyHandler.bindAction(48, true, 'resetView')
+    ui.keyHandler.bindControlKey(188, () => window.desktopMenu('settings'))
+  } else {
+    // Keep the application-wide menu in sync with the focused editor.
+    const toggles = ['grid', 'guides']
+    const dynamic = ['undo', 'redo', 'duplicate', 'group', 'ungroup', 'copyAsImage', ...toggles]
+    let pending = false
+    function syncMenu() {
+      if (pending) return
+      pending = true
+      queueMicrotask(() => {
+        pending = false
+        const text = editingText()
+        const enabled = dynamic.filter(id => text
+          ? id === 'undo' || id === 'redo'
+          : !ui.dialog && ui.actions.get(id)?.isEnabled())
+        if (!ui.dialog && settings()) enabled.push('settings')
+        const checked = toggles.filter(id => ui.actions.get(id)?.isSelected())
+        invoke('update_menu', {enabled, checked}).catch(console.error)
+      })
+    }
+    for (const id of dynamic) ui.actions.get(id)?.addListener('stateChanged', syncMenu)
+    ui.addListener('gridEnabledChanged', syncMenu)
+    ui.addListener('guidesEnabledChanged', syncMenu)
+    ui.editor.addListener('fileLoaded', syncMenu)
+    ui.editor.addListener('showDialog', syncMenu)
+    ui.editor.addListener('hideDialog', syncMenu)
+    window.addEventListener('focus', syncMenu)
+    document.addEventListener('focusin', syncMenu)
+    document.addEventListener('focusout', syncMenu)
+    syncMenu()
   }
-  for (const id of dynamic) ui.actions.get(id)?.addListener('stateChanged', syncMenu)
-  ui.addListener('gridEnabledChanged', syncMenu)
-  ui.addListener('guidesEnabledChanged', syncMenu)
-  ui.editor.addListener('fileLoaded', syncMenu)
-  ui.editor.addListener('showDialog', syncMenu)
-  ui.editor.addListener('hideDialog', syncMenu)
-  window.addEventListener('focus', syncMenu)
-  document.addEventListener('focusin', syncMenu)
-  document.addEventListener('focusout', syncMenu)
-  syncMenu()
 
   // Leave normal Cmd+C editable. Use AppKit for PNG because canvas rendering
   // can outlive the user gesture required by WKWebView's clipboard API.
@@ -131,7 +148,7 @@ window.installMenu = ui => {
         null, null, null, border ?? 10, null, null, theme ?? (Editor.isDarkMode() ? 'dark' : 'light'),
         null, cells.length ? cells : null))
       const data = ui.createImageDataUri(canvas, xml, 'png').split(',')[1]
-      if (location.hostname === 'tauri.localhost') {
+      if (windows) {
         const png = new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], {type:'image/png'})
         return await navigator.clipboard.write([new ClipboardItem({'image/png':png})])
       }
