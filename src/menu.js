@@ -6,7 +6,7 @@ window.installMenu = ui => {
     const el = document.activeElement
     return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
   }
-  const openWindow = command => invoke(command).catch(error => ui.handleError({message: String(error)}))
+  const openWindow = (command,args) => invoke(command,args).catch(error => ui.handleError({message: String(error)}))
   // WebKit blocks window.open. Send only the document data, never the source handle.
   ui.actions.get('makeCopy').funct = () => {
     const file = ui.getCurrentFile()
@@ -17,7 +17,7 @@ window.installMenu = ui => {
   }
   const newDiagram = ui.actions.get('new').funct
   ui.actions.get('new').funct = () => ui.getCurrentFile() ? openWindow('new_window') : newDiagram()
-  ui.actions.get('open').funct = () => openWindow('open_window')
+  ui.actions.get('open').funct = () => openWindow('open_window',{source:ui.getCurrentFile()?.fileHandle?.id ?? null})
   // The Windows desktop File menu closes the document, not the window.
   const confirmDiscard = () => new Promise(resolve => ui.confirm(
     mxResources.get('allChangesLost'), () => resolve('cancel'), () => resolve('discard'),

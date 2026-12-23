@@ -44,6 +44,16 @@ window.installDocumentSave = (ui, drafts) => {
         }
         if (!saveAs && !file.isModified()) return await finish()
       }
+      if (!saveAs && !file.invalidFileHandle && file.fileHandle?.queryPermission) {
+        const permission = await file.fileHandle.queryPermission({mode:'readwrite'})
+        if (!current()) return false
+        if (permission !== 'granted') {
+          saveAs = await new Promise(resolve => ui.confirm('当前文件不可写，是否另存为？',
+            () => resolve(true), () => resolve(false), mxResources.get('saveAs'), mxResources.get('cancel'),
+            null, () => setTimeout(() => resolve(false), 0)))
+          if (!saveAs || !current()) return false
+        }
+      }
       if (saveAs || !file.fileHandle || file.invalidFileHandle) {
         const name = file.getTitle() || ui.defaultFilename
         const opts = ui.createFileSystemOptions(/\.\w+$/.test(name) ? name : name + '.drawio')

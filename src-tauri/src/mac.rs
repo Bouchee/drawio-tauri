@@ -2,7 +2,7 @@ use crate::cli::Args;
 #[cfg(target_os = "macos")]
 use objc2_app_kit::NSWindow;
 #[cfg(target_os = "macos")]
-use objc2_foundation::{NSLocale, NSString};
+use objc2_foundation::NSLocale;
 use std::process::Command;
 use tauri::{Manager, Url, WebviewWindow, WebviewWindowBuilder};
 
@@ -83,23 +83,16 @@ pub fn build(
     if let Some(zoom) = launch.zoom {
         builder = builder.initialization_script(format!("window.initialInterfaceZoom={zoom};"));
     }
-    let window = builder.build()?;
+    let window = builder.visible(false).build()?;
+    if let Err(e) = crate::placement::restore(&window) {
+        eprintln!("Window restore: {e}");
+    }
+    window.show()?;
     if let Some(zoom) = launch.zoom {
         if let Err(err) = window.set_zoom(zoom) {
             eprintln!("Interface zoom: {err}");
         }
     }
-    #[cfg(target_os = "macos")]
-    let editor = window.clone();
-    #[cfg(target_os = "macos")]
-    window.run_on_main_thread(move || {
-        if let Ok(ptr) = editor.ns_window() {
-            // AppKit owns the frame and adjusts it for changes in screen geometry.
-            let native = unsafe { &*ptr.cast::<NSWindow>() };
-            let name = NSString::from_str(&format!("DrawioEditor-{n}"));
-            native.setFrameAutosaveName(&name);
-        }
-    })?;
     Ok(())
 }
 

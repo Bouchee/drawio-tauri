@@ -27,7 +27,9 @@
         descriptor = undefined
         await invoke('release_document',{id}).catch(report)
       },
-      async queryPermission() { return 'granted' },
+      async queryPermission({mode} = {}) {
+        return mode !== 'readwrite' || await invoke('writable',{id}) ? 'granted' : 'denied'
+      },
       async isSameEntry(other) { return other.id === id },
       async getFile(library = false) {
         if (released) throw Error('Unknown document')
@@ -63,9 +65,10 @@
       }
     }
   }
-  window.showOpenFilePicker = async () => [handle(await invoke('pick',{name:null}))]
+  const source = () => editorUi?.getCurrentFile()?.fileHandle?.id ?? null
+  window.showOpenFilePicker = async () => [handle(await invoke('pick',{name:null,source:source()}))]
   window.showSaveFilePicker = async ({suggestedName} = {}) =>
-    handle(await invoke('pick',{name:suggestedName || 'Diagram.drawio'}))
+    handle(await invoke('pick',{source:source(),name:suggestedName || 'Diagram.drawio'}))
   window.desktopReady = ui => {
     if (!window.desktopCli || !window.cliSvg) window.installMac(ui)
     if (window.desktopCli) {

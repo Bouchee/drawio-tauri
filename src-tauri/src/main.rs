@@ -1,8 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod cli;
+mod dialogs;
 mod document;
 mod live;
 mod live_ipc;
+mod placement;
 use clap::Parser;
 mod company;
 mod draft;
@@ -39,6 +41,8 @@ struct Files {
     copy: Option<Snapshot>,
     draft: Option<Draft>,
     ready: bool,
+    placement: placement::Placement,
+    pending_frame: Option<tauri::async_runtime::JoinHandle<()>>,
 }
 // Visio 2003 XML (VDX/VSX) cannot be converted by the offline importer.
 fn diagram_path(path: &Path) -> bool {
@@ -85,17 +89,15 @@ fn drafts(app: &tauri::AppHandle) -> PathBuf {
 
 #[tauri::command]
 async fn pick(
+    source: Option<usize>,
     name: Option<String>,
     window: WebviewWindow,
     store: State<'_, Store>,
 ) -> Result<Option<Entry>, String> {
-    let dialog = rfd::AsyncFileDialog::new();
-    let selected = if let Some(name) = name {
-        let name = Path::new(&name)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("Invalid filename")?;
-        dialog.set_file_name(name).save_file().await
+    let _guard = dialogs::Dialog::begin()?;
+    let dialog = dialogs::picker(&window, name.as_deref(), source, &store)?;
+    let selected = if name.is_some() {
+        dialog.save_file().await
     } else {
         dialog.pick_file().await
     };
@@ -172,8 +174,18 @@ async fn close_choice(window: WebviewWindow, title: String) -> String {
         .set_title("是否保存更改？")
         .set_description(title)
         .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-            if cfg!(windows) { "保存(&S)" } else { "保存" }.into(),
-            if cfg!(windows) { "放弃更改(&D)" } else { "不保存" }.into(),
+            if cfg!(windows) {
+                "保存(&S)"
+            } else {
+                "保存"
+            }
+            .into(),
+            if cfg!(windows) {
+                "放弃更改(&D)"
+            } else {
+                "不保存"
+            }
+            .into(),
             "取消".into(),
         ))
         .show()
@@ -186,12 +198,17 @@ fn close_action(result: rfd::MessageDialogResult) -> &'static str {
         rfd::MessageDialogResult::Yes => "save",
         rfd::MessageDialogResult::No => "discard",
         rfd::MessageDialogResult::Custom(v) if v == "保存" || v == "保存(&S)" => "save",
-        rfd::MessageDialogResult::Custom(v) if v == "不保存" || v == "放弃更改(&D)" => "discard",
+        rfd::MessageDialogResult::Custom(v) if v == "不保存" || v == "放弃更改(&D)" => {
+            "discard"
+        }
         _ => "cancel",
     }
 }
 #[tauri::command]
 fn close_editor(window: WebviewWindow) -> Result<(), String> {
+    if let Err(e) = placement::save(&window) {
+        eprintln!("Window state: {e}");
+    }
     window.destroy().map_err(|e| e.to_string())
 }
 fn open_editor(
@@ -238,9 +255,9 @@ async fn new_window(app: tauri::AppHandle, copy: Option<Snapshot>) -> Result<(),
     )
 }
 #[tauri::command]
-async fn open_window(window: WebviewWindow) -> Result<(), String> {
-    if let Some(file) = rfd::AsyncFileDialog::new()
-        .set_parent(&window)
+async fn open_window(window: WebviewWindow, source: Option<usize>) -> Result<(), String> {
+    let _guard = dialogs::Dialog::begin()?;
+    if let Some(file) = dialogs::picker(&window, None, source, &window.state::<Store>())?
         .pick_file()
         .await
     {
@@ -279,6 +296,9 @@ fn main() {
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        if dialogs::active() {
+            return;
+        }
         let Ok(args) = cli::Args::try_parse_from(argv) else {
             return;
         };
@@ -376,12 +396,27 @@ fn main() {
             snapshot,
             close_choice,
             new_window,
+            dialogs::writable,
             open_window,
             close_editor
         ])
         .on_window_event(|window, event| {
             let state = window.state::<Store>();
             match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    if let Some(w) = window.get_webview_window(window.label()) {
+                        if let Some(files) = state.lock().unwrap().get_mut(window.label()) {
+                            // Windows moves the frame before it reports the maximized state.
+                            if let Some(previous) = files.pending_frame.take() {
+                                previous.abort();
+                            }
+                            files.pending_frame = Some(tauri::async_runtime::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                                let _ = placement::capture(&w);
+                            }));
+                        }
+                    }
+                }
                 tauri::WindowEvent::Focused(true) => {
                     if state.lock().unwrap().contains_key(window.label()) {
                         window.state::<live::Focus>().record(window.label());
@@ -430,7 +465,7 @@ fn main() {
                 }
             }
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Opened { urls } => {
+            tauri::RunEvent::Opened { urls } if !dialogs::active() => {
                 for path in urls.iter().filter_map(|u| u.to_file_path().ok()) {
                     if let Err(e) = open_editor(app, Some(path), None) {
                         eprintln!("{e}")

@@ -114,9 +114,29 @@ impl Document {
         Ok(false)
     }
 
+    pub(crate) fn writable(&self) -> bool {
+        if self.backup {
+            return false;
+        }
+        match fs::metadata(&self.path) {
+            Ok(meta) => {
+                meta.is_file()
+                    && !meta.permissions().readonly()
+                    && fs::OpenOptions::new().write(true).open(&self.path).is_ok()
+            }
+            Err(err) => err.kind() == io::ErrorKind::NotFound && self.baseline.is_none(),
+        }
+    }
+
     pub(crate) fn save(&mut self, bytes: &[u8], keep_backup: bool) -> io::Result<()> {
         if self.backup {
             return Err(io::Error::other("Backup is read-only"));
+        }
+        if self.path.is_file() && !self.writable() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "文件不可写，请另存为",
+            ));
         }
         let written = commit(&self.path, self.baseline.as_deref(), bytes, keep_backup)?;
         self.baseline = Some(bytes.to_owned());
@@ -314,6 +334,26 @@ mod tests {
         assert!(doc.changed()?);
         assert!(doc.save(b"stale", false).is_err());
         assert_eq!(fs::read(path)?, b"external");
+        Ok(())
+    }
+
+    #[test]
+    fn readonly_document_cannot_be_replaced() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("locked.drawio");
+        fs::write(&path, b"original")?;
+        let mut files = Files::default();
+        let id = files.register(path.clone()).unwrap().id;
+        let doc = files.document(id).unwrap();
+        assert!(doc.writable());
+        let original = fs::metadata(&path)?.permissions();
+        let mut locked = original.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(&path, locked)?;
+        assert!(!doc.writable());
+        assert!(doc.save(b"changed", false).is_err());
+        fs::set_permissions(&path, original)?;
+        assert_eq!(fs::read(path)?, b"original");
         Ok(())
     }
 

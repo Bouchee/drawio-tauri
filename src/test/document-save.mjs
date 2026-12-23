@@ -71,3 +71,30 @@ test('manual save waits for autosave and checks the active document',async () =>
     assert.equal(clears,switched?0:1)
   }
 })
+
+test('Read-only Save offers Save As without changing the original on cancellation',async () => {
+  for (const accept of [false,true,null]) {
+    const original = {queryPermission:async ({mode}) => {
+      assert.equal(mode,'readwrite')
+      return 'denied'
+    }}
+    const file = Object.assign(new LocalFile(),{fileHandle:original,getTitle:()=>'original.drawio',isModified:()=>true})
+    let picked = false
+    window.showSaveFilePicker = async () => { picked = true; throw new DOMException('Cancelled','AbortError') }
+    const ui = {
+      saveFile(){},getCurrentFile:()=>file,editor:{graph:{stopEditing(){}}},
+      confirm(message,yes,no,okLabel,cancelLabel,closable,close){
+        assert.equal(okLabel,'saveAs')
+        assert.equal(cancelLabel,'cancel')
+        close()
+        if (accept !== null) accept ? yes() : no()
+      },
+      createFileSystemOptions(name){ return {suggestedName:name} }
+    }
+    window.installDocumentSave(ui,{})
+    assert.equal(await ui.saveFile(false),false)
+    assert.equal(picked,Boolean(accept))
+    assert.equal(file.fileHandle,original)
+    assert(file.isModified())
+  }
+})
