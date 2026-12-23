@@ -15,11 +15,6 @@ export async function testSync(ui, invoke) {
   }
   const paths = await invoke('recent_files')
   check(paths[0]?.endsWith('/同步.drawio'), 'recent list')
-  if (window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label !== 'main') {
-    check(cell('a')?.value === 'Local' && cell('b')?.value === 'Remote' && !file().isModified(), 'reopened saved merge')
-    await invoke('report',{message:'PASS recent reopen'})
-    return
-  }
   let rejected = false
   try { await invoke('open_recent',{path: paths[0]+'.not-registered'}) } catch { rejected = true }
   check(rejected, 'unknown path refused')
@@ -117,7 +112,18 @@ export async function testSync(ui, invoke) {
     await window.desktopMenu('recoverBackup')
     check(!file().fileHandle && file().isModified() && cell('a').value === 'A' &&
       cell('b').value === 'Remote', 'backup as independent copy '+error)
-    await invoke('open_recent',{path:paths[0]})
+    const confirm = ui.confirm
+    const original = file()
+    try {
+      ui.confirm = (msg,cancel) => cancel()
+      await ui.openRecent(paths[0])
+      check(file() === original && file().isModified(),'recent cancel')
+      ui.confirm = (msg,cancel,discard) => discard()
+      await ui.openRecent(paths[0])
+      for(let i=0;i<100 && !file()?.fileHandle;i++) await new Promise(r => setTimeout(r,20))
+      check(cell('a')?.value === 'Local' && cell('b')?.value === 'Remote' && !file().isModified(),'recent in same window')
+      await invoke('report',{message:'PASS recent reopen'})
+    } finally { ui.confirm = confirm }
     await invoke('report',{message:'PASS sync'})
   } finally {
     ui.showError = showError

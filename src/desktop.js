@@ -17,7 +17,7 @@
     // A handle has one immutable baseline. Synchronization registers a new handle.
     let descriptor, released = false, committed = false
     const describe = (bytes, modified) => new File([bytes], name,
-      {lastModified: modified, type: /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : pdfName(name) ? 'application/pdf' : ''})
+      {lastModified: modified, type: /\.jpe?g$/i.test(name) ? 'image/jpeg' : /\.gif$/i.test(name) ? 'image/gif' : /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : pdfName(name) ? 'application/pdf' : ''})
     return {
       kind: 'file', name, id, path:entry.path,
       get committed() { return committed },
@@ -66,9 +66,9 @@
     }
   }
   const source = () => editorUi?.getCurrentFile()?.fileHandle?.id ?? null
-  window.showOpenFilePicker = async () => [handle(await invoke('pick',{name:null,source:source()}))]
-  window.showSaveFilePicker = async ({suggestedName} = {}) =>
-    handle(await invoke('pick',{source:source(),name:suggestedName || 'Diagram.drawio'}))
+  window.showOpenFilePicker = async ({purpose='open'} = {}) => [handle(await invoke('pick',{name:null,purpose}))]
+  window.showSaveFilePicker = async ({suggestedName,purpose='save'} = {}) =>
+    handle(await invoke('pick',{purpose,source:source(),name:suggestedName || 'Diagram.drawio'}))
   window.desktopReady = ui => {
     if (!window.desktopCli || !window.cliSvg) window.installMac(ui)
     if (window.desktopCli) {
@@ -133,7 +133,7 @@
     ui.saveLocalFile = async (data, filename, mime, encoded) => {
       let file
       try {
-        file = await window.showSaveFilePicker({suggestedName:filename})
+        file = await window.showSaveFilePicker({suggestedName:filename,purpose:'export'})
         const writer = await file.createWritable()
         await writer.write(encoded ? ui.base64ToBlob(data,mime) : data)
         await writer.close()
@@ -194,8 +194,47 @@
         await source?.release?.()
       }
     }
+    async function recover(source) {
+      const list = await invoke('file_drafts',{id:source.id})
+      if (!list.length) return false
+      const {index,restore} = await new Promise(resolve => {
+        const choose = restore => i => {
+          ui.hideDialog()
+          resolve({index:Number(i || 0),restore})
+        }
+        const dlg = new DraftDialog(ui,mxResources.get('unsavedChanges'),
+          list.length === 1 ? list[0].data : null,choose(true),choose(false),null,null,null,
+          list.length > 1 ? list : null)
+        const size = ui.getDraftLayoutSize?.(dlg,640,480) || {width:640,height:480}
+        ui.showDialog(dlg.container,size.width,size.height,true,false)
+        dlg.init()
+      })
+      if (restore) {
+        const xml = list[index].data
+        window.diagramImport.model(xml,source.name)
+        const desc = await source.getFile()
+        const file = new LocalFile(ui,xml,source.name,false,source,desc,
+          await source.queryPermission({mode:'readwrite'}) === 'granted')
+        ui.fileLoaded(file)
+        if (ui.fileLoadedError || ui.getCurrentFile() !== file) throw Error('无法恢复草稿')
+        ui.setMode(App.MODE_DEVICE)
+        file.setModified(true)
+        file.addUnsavedStatus()
+        liveReady = true
+      }
+      await invoke('choose_draft',{index,restore})
+      return restore
+    }
     window.desktopOpen = async entry => {
       const source = handle(entry)
+      if (!foreign(entry.name)) {
+        try { if (await recover(source)) return }
+        catch (error) {
+          await invoke('choose_draft',{index:null,restore:false}).catch(report)
+          ui.handleError({message:String(error)})
+          if (ui.getCurrentFile()?.fileHandle === source) return
+        }
+      }
       if (!pdfName(entry.name) && !foreign(entry.name)) {
         return ui.loadFileSystemEntry(source,null,(e,title) => {
           liveReady = true
@@ -259,7 +298,10 @@
           // DrawioFile.close autosaves a modified file when fileLoaded replaces it.
           if (discard) file.setModified(false)
           ui.fileLoaded(blank)
-          if (!ui.fileLoadedError && ui.getCurrentFile() === blank) await file?.fileHandle?.release?.()
+          if (!ui.fileLoadedError && ui.getCurrentFile() === blank) {
+            await file?.fileHandle?.release?.()
+            return true
+          }
         }
         const modified = file?.isModified()
         if (modified) {
@@ -277,7 +319,7 @@
           if (choice !== 'discard') return
         }
         await drafts.clear()
-        await finish(modified)
+        return await finish(modified)
       } catch (e) { ui.handleError({message:String(e)}) }
       finally {
         closing = false

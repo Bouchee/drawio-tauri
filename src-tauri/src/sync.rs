@@ -1,4 +1,4 @@
-use super::{drafts, editor, open_editor, Entry, Files, Store};
+use super::{drafts, editor, Entry, Files, Store};
 use crate::document::{backup_path, commit, snapshot, stamp, Version};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::time::UNIX_EPOCH;
@@ -200,7 +200,12 @@ pub(crate) fn clear_recent(app: AppHandle) -> Result<(), String> {
     update_recent(&recent_path(&app), None).map_err(|e| e.to_string())
 }
 #[tauri::command]
-pub(crate) async fn open_recent(app: AppHandle, path: PathBuf) -> Result<(), String> {
+pub(crate) fn open_recent(
+    app: AppHandle,
+    window: WebviewWindow,
+    store: State<Store>,
+    path: PathBuf,
+) -> Result<Entry, String> {
     if !load_recent(&recent_path(&app))
         .map_err(|e| e.to_string())?
         .contains(&path)
@@ -208,7 +213,7 @@ pub(crate) async fn open_recent(app: AppHandle, path: PathBuf) -> Result<(), Str
     {
         return Err("最近文件已移走或从列表中清除".into());
     }
-    open_editor(&app, Some(path), None)
+    editor(&mut store.lock().unwrap(), &window)?.register(path)
 }
 
 #[tauri::command]

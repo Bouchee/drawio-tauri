@@ -13,7 +13,7 @@ window.installSync = (ui, handle) => {
   refresh()
   ui.menus.put('openRecent',new Menu((menu,parent) => {
     for (const path of paths) {
-      menu.addItem(path,null,() => invoke('open_recent',{path}).catch(fail),parent)
+      menu.addItem(path,null,() => ui.openRecent(path).catch(fail),parent)
     }
     menu.addSeparator(parent)
     menu.addItem(mxResources.get('reset'),null,() => invoke('clear_recent').then(refresh).catch(fail),parent)
@@ -29,7 +29,7 @@ window.installSync = (ui, handle) => {
     for (const path of paths) {
       const button = mxUtils.button(path, () => {
         ui.hideDialog()
-        invoke('open_recent', {path}).catch(fail)
+        ui.openRecent(path).catch(fail)
       })
       button.className = 'geBtn'
       button.style.cssText = 'display:block;max-width:98%;overflow:hidden;text-overflow:ellipsis;text-align:left;direction:rtl'
@@ -145,7 +145,7 @@ window.installSync = (ui, handle) => {
   ui.synchronizeCurrentFile = () => sync(true)
   ui.actions.get('synchronize').funct = ui.synchronizeCurrentFile
   ui.actions.addAction('recentFiles', () => recent().catch(fail))
-  ui.actions.addAction('recoverBackup', () => sync(true, false, true))
+  ui.actions.addAction('recoverBackup', () => sync(true, false, true)).label = mxResources.get('restoreBackupCopy') || '恢复上一版…'
   // Each webview owns its timer. Resolve the current handle again after Save As.
   let timer
   const watch = () => {

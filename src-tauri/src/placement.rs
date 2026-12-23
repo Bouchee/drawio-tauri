@@ -21,13 +21,10 @@ pub struct Placement {
 
 impl Frame {
     fn fit(mut self, area: &tauri::PhysicalRect<i32, u32>) -> Self {
-        let fit = |pos: i32, size: u32, border: u32, start: i32, span: u32| {
+        let fit = |_pos: i32, size: u32, border: u32, start: i32, span: u32| {
             let space = span.saturating_sub(border).max(1);
             let size = size.clamp(1, space);
-            (
-                pos.clamp(start, start.saturating_add_unsigned(space - size)),
-                size,
-            )
+            (start.saturating_add_unsigned((space - size) / 2), size)
         };
         (self.x, self.width) = fit(
             self.x,
@@ -46,12 +43,17 @@ impl Frame {
         self
     }
 
-    fn overlap(&self, area: &tauri::PhysicalRect<i32, u32>) -> u64 {
+    fn visible(&self, area: &tauri::PhysicalRect<i32, u32>, scale: f64) -> bool {
         let axis = |p: i32, n: u32, q: i32, m: u32| {
             ((p as i64 + n as i64).min(q as i64 + m as i64) - p.max(q) as i64).max(0) as u64
         };
-        axis(self.x, self.width, area.position.x, area.size.width)
-            * axis(self.y, self.height, area.position.y, area.size.height)
+        axis(self.x, self.width, area.position.x, area.size.width) >= (100. * scale) as u64
+            && axis(
+                self.y,
+                (40. * scale) as u32,
+                area.position.y,
+                area.size.height,
+            ) >= (20. * scale) as u64
     }
 }
 
@@ -115,25 +117,30 @@ pub fn save(w: &WebviewWindow) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn restore(w: &WebviewWindow) -> tauri::Result<()> {
+pub fn restore(w: &WebviewWindow, new_diagram: bool) -> tauri::Result<()> {
     let saved: Placement = std::fs::read(path(w))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     capture(w)?;
-    if let Some(frame) = saved
+    if let Some(mut frame) = saved
         .normal
         .filter(|f| f.width > 0 && f.height > 0 && f.border_x < 512 && f.border_y < 512)
     {
         let screens = w.available_monitors()?;
         let target = screens
             .iter()
-            .max_by_key(|s| frame.overlap(s.work_area()))
-            .filter(|s| frame.overlap(s.work_area()) > 0)
-            .cloned()
-            .or(w.primary_monitor()?);
-        if let Some(screen) = target {
-            let f = frame.fit(screen.work_area());
+            .find(|s| frame.visible(s.work_area(), s.scale_factor()));
+        let primary = w.primary_monitor()?;
+        if let Some(screen) = target.or(primary.as_ref()) {
+            if new_diagram {
+                frame.width = (1600. * screen.scale_factor()) as u32;
+            }
+            let f = if target.is_some() {
+                frame
+            } else {
+                frame.fit(screen.work_area())
+            };
             w.set_position(PhysicalPosition::new(f.x, f.y))?;
             w.set_size(PhysicalSize::new(f.width, f.height))?;
             if let Some(files) = w.state::<Store>().lock().unwrap().get_mut(w.label()) {
@@ -164,8 +171,14 @@ fn detached_and_negative_displays() {
         border_x: 16,
         border_y: 40,
     };
-    assert_eq!(f.overlap(&area), 0);
+    assert!(!f.visible(&area, 1.));
     f = f.fit(&area);
     assert_eq!((f.x, f.y, f.width, f.height), (-1280, 30, 1264, 660));
-    assert!(f.overlap(&area) > 0);
+    assert!(f.visible(&area, 1.));
+    f.width = 600;
+    f.height = 400;
+    let centered = f.fit(&area);
+    assert_eq!((centered.x, centered.y), (-948, 160));
+    f.y = 9;
+    assert!(!f.visible(&area, 1.));
 }

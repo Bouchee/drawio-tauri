@@ -48,6 +48,7 @@ impl Policy {
 }
 
 struct Sources {
+    decided: std::collections::HashSet<&'static str>,
     policy: Policy,
     known: std::collections::HashSet<&'static str>,
 }
@@ -55,6 +56,7 @@ struct Sources {
 impl Sources {
     fn new() -> Self {
         Self {
+            decided: Default::default(),
             policy: Policy {
                 desktop: json!({}),
                 editor: json!({"defaults":{},"enforced":{},"incomplete":false,"decided":[]}),
@@ -66,8 +68,31 @@ impl Sources {
 
     fn failed(&mut self) {
         eprintln!("Could not load a draw.io configuration source");
+        self.decided.clear();
         self.policy.editor["incomplete"] = json!(true);
         self.policy.editor["decided"] = json!([]);
+    }
+
+    fn cache(&mut self, path: &Path) -> std::io::Result<()> {
+        if self.policy.editor["incomplete"] == true {
+            if let Some(saved) = read(path) {
+                for (_, key) in DESKTOP {
+                    if !self.decided.contains(key)
+                        && saved[key]["value"].is_boolean()
+                        && saved[key]["locked"].is_boolean()
+                    {
+                        self.policy.desktop[key] = saved[key].clone();
+                    }
+                }
+            }
+        } else if path.exists() || self.policy.desktop != json!({}) {
+            let dir = path.parent().unwrap();
+            std::fs::create_dir_all(dir)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            serde_json::to_writer(&mut tmp, &self.policy.desktop)?;
+            tmp.persist(path)?;
+        }
+        Ok(())
     }
 
     fn layer(&mut self, value: Value) {
@@ -84,6 +109,7 @@ impl Sources {
             for (key, v) in items {
                 if let Some((_, name)) = DESKTOP.iter().find(|(k, _)| *k == key) {
                     if v.is_boolean() {
+                        self.decided.insert(*name);
                         self.policy.desktop[*name] = json!({"value":v,"locked":mode=="enforced"});
                     }
                 } else if !v.is_null() && self.known.contains(key.as_str()) {
@@ -230,11 +256,31 @@ impl Sources {
     }
 }
 
-pub fn load() -> Policy {
+pub fn load(cache: &Path) -> Policy {
     let mut sources = Sources::new();
     sources.policy(&json!({"ConfigFile":std::env::var("DRAWIO_CONFIG_FILE").ok(),"Config":std::env::var("DRAWIO_CONFIG").ok()}));
     sources.system();
+    if let Err(err) = sources.cache(cache) {
+        eprintln!("Policy cache: {err}");
+    }
     sources.policy
+}
+
+#[test]
+fn transient_failure_keeps_policy_until_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.json");
+    let mut s = Sources::new();
+    s.layer(json!({"enforced":{"enableStoreBkp":true,"enableSpellCheck":true}}));
+    s.cache(&path).unwrap();
+    let mut failure = Sources::new();
+    failure.failed();
+    failure.layer(json!({"enableSpellCheck":false}));
+    failure.cache(&path).unwrap();
+    assert_eq!(failure.policy.desktop["desktop.backup"]["locked"], true);
+    assert_eq!(failure.policy.desktop["desktop.spellCheck"]["value"], false);
+    Sources::new().cache(&path).unwrap();
+    assert_eq!(read(&path).unwrap(), json!({}));
 }
 
 #[test]

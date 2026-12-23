@@ -16,7 +16,9 @@ try {
   writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
   const web = resolve('src-tauri/target/smoke-web')
   const bridge = web+'/desktop.js'
-  writeFileSync(bridge,readFileSync(bridge,'utf8').replace('const invoke = window.__TAURI__.core.invoke',
+  writeFileSync(bridge,readFileSync(bridge,'utf8')
+    .replace('dlg.init()', "dlg.init(); dlg.container.querySelector('.gePrimaryBtn').click()")
+    .replace('const invoke = window.__TAURI__.core.invoke',
     `const invoke = (cmd,data) => {
       if (cmd === 'close_choice') return window.testChoice
       if (cmd === 'snapshot' && data.data === null && window.failClear) return Promise.reject(Error('clear failed'))
@@ -89,7 +91,7 @@ try {
     const saved = readFileSync(launch,'utf8')
     // A launch layout is an ordinary edit and follows the editor's autosave preference.
     if (saved !== input) {
-      assert.equal(readFileSync(dir+'/.启动布局.drawio.bkp','utf8'),input)
+      assert.equal(readFileSync(dir+'/.$启动布局.drawio.bkp','utf8'),input)
       const rows = [...saved.matchAll(/<mxGeometry\b[^>]*\by="([^"]+)"/g)]
       assert.equal(rows.length,2)
       assert.notEqual(rows[0][1],rows[1][1])
@@ -104,7 +106,7 @@ try {
     checkRun(['-xe','--crop','-s','1.75','-b','17','-o',pdf,xml],/^/)
     const beforePdf=readFileSync(pdf)
     checkRun([pdf],/PASS PDF save/)
-    assert.deepEqual(readFileSync(dir+'/.编辑.drawio.pdf.bkp'),beforePdf)
+    assert.deepEqual(readFileSync(dir+'/.$编辑.drawio.pdf.bkp'),beforePdf)
     assert.equal(readFileSync(pdf).subarray(0,5).toString(),'%PDF-')
     const savedXml=dir+'/saved.xml'
     checkRun(['-x','-u','-o',savedXml,pdf],/^/)
@@ -130,8 +132,8 @@ try {
       } else assert.match(run.stderr,new RegExp('PASS '+stage))
       assert.match(readFileSync(file,'utf8'),/mxfile|mxGraphModel/)
     }
-    const before = readFileSync(dir+'/.回读.drawio.bkp')
-    assert.match(readFileSync(dir+'/.回读.drawio.bkp','utf8'), /mxfile|mxGraphModel/)
+    const before = readFileSync(dir+'/.$回读.drawio.bkp')
+    assert.match(readFileSync(dir+'/.$回读.drawio.bkp','utf8'), /mxfile|mxGraphModel/)
     writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+[2,3,4].map(id=>'<mxCell id="'+id+'" vertex="1" parent="1" value="Tauri 中文"><mxGeometry width="80" height="20" as="geometry"/></mxCell>').join('')+'</root></mxGraphModel>')
     const child = spawn('src-tauri/target/smoke/drawio-tauri',[file],{timeout:15000})
     let log = ''
@@ -142,7 +144,7 @@ try {
     assert.equal(await new Promise(resolve=>child.on('exit',resolve)),0,log)
     assert.match(log,/PASS external/)
     assert.equal(readFileSync(file,'utf8'),'external')
-    assert.deepEqual(readFileSync(dir+'/.回读.drawio.bkp'),before)
+    assert.deepEqual(readFileSync(dir+'/.$回读.drawio.bkp'),before)
     console.log('PASS external')
   }
   if (!process.argv.includes('--close-only')) {
@@ -155,9 +157,10 @@ try {
     crash.stderr.on('data', chunk=>{trace+=chunk;process.stderr.write(chunk)})
     const exited=new Promise(resolve=>crash.on('exit',(_,signal)=>resolve(signal)))
     const drafts=dir+'/drafts'
+    const named=()=>readdirSync(dir).filter(n=>n.startsWith('.$恢复测试.drawio') && n.endsWith('.dtmp'))
     for(let i=0;i<300;i++) {
       if (crash.exitCode!=null || crash.signalCode) break
-      try { if(trace.includes('PASS menu paste') && readdirSync(drafts).filter(n=>n.endsWith('.json')).length===2) break }
+      try { if(trace.includes('PASS menu paste') && readdirSync(drafts).filter(n=>n.endsWith('.json')).length===1 && named().length===1) break }
       catch(error) { if(error.code!=='ENOENT') throw error }
       await new Promise(resolve=>setTimeout(resolve,100))
     }
@@ -165,13 +168,16 @@ try {
     assert.equal(await exited,'SIGKILL')
     assert.match(trace,/PASS menu copy/)
     assert.match(trace,/PASS menu paste/)
-    assert.equal(readdirSync(drafts).length,2)
-    const recovered=spawnSync(exe,[],{encoding:'utf8',timeout:40000})
+    assert.equal(readdirSync(drafts).length,1)
+    assert.equal(named().length,1)
+    assert.match(readFileSync(dir+'/'+named()[0],'utf8'),/^\s*<(mxfile|mxGraphModel)/)
+    const recovered=spawnSync(exe,[source],{encoding:'utf8',timeout:40000})
     console.log(recovered.stderr)
     assert.equal(recovered.status,0)
     for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name))
     assert.match(recovered.stderr,/PASS close diagram keeps window/)
     assert.deepEqual(readdirSync(drafts),[])
+    assert.deepEqual(named(),[])
     assert.equal(readFileSync(source,'utf8'),initial)
   }
 } finally {rmSync(dir,{recursive:true,force:true})}
@@ -500,7 +506,8 @@ function test(testExports,testMenu,testSync,testLibrary) {
         return
       }
       const restored=graph.getChildVertices(parent).find(c=>['existing','untitled'].includes(c.value))
-      if(restored && f.isModified() && !f.fileHandle) {
+      if(restored && f.isModified()) {
+        if ((restored.value === 'existing') !== !!f.fileHandle) throw Error('wrong recovery binding')
         await invoke('report',{message:'PASS recovery '+restored.value})
         const closeFile = ui.actions.get('close')
         window.testChoice='cancel'

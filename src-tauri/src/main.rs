@@ -40,6 +40,7 @@ struct Files {
     pending: Option<Entry>,
     copy: Option<Snapshot>,
     draft: Option<Draft>,
+    candidates: Vec<Draft>,
     ready: bool,
     placement: placement::Placement,
     pending_frame: Option<tauri::async_runtime::JoinHandle<()>>,
@@ -89,18 +90,22 @@ fn drafts(app: &tauri::AppHandle) -> PathBuf {
 
 #[tauri::command]
 async fn pick(
+    purpose: dialogs::Purpose,
     source: Option<usize>,
     name: Option<String>,
     window: WebviewWindow,
     store: State<'_, Store>,
 ) -> Result<Option<Entry>, String> {
     let _guard = dialogs::Dialog::begin()?;
-    let dialog = dialogs::picker(&window, name.as_deref(), source, &store)?;
+    let dialog = dialogs::picker(&window, name.as_deref(), source, &store, purpose)?;
     let selected = if name.is_some() {
         dialog.save_file().await
     } else {
         dialog.pick_file().await
     };
+    if let Some(ref file) = selected {
+        purpose.remember(&window, file.path());
+    }
     selected
         .map(|file| editor(&mut store.lock().unwrap(), &window)?.register(file.path().to_owned()))
         .transpose()
@@ -141,12 +146,18 @@ fn snapshot(
     window: WebviewWindow,
     store: State<Store>,
     data: Option<Snapshot>,
+    source: Option<usize>,
     preserve: Option<bool>,
 ) -> Result<(), String> {
     let mut map = store.lock().unwrap();
     let files = editor(&mut map, &window)?;
     if let Some(data) = data {
-        Draft::write(&drafts(window.app_handle()), &mut files.draft, data)
+        if let Some(id) = source {
+            let path = files.document(id)?.path.clone();
+            Draft::write_named(&path, &mut files.draft, &data.xml)
+        } else {
+            Draft::write(&drafts(window.app_handle()), &mut files.draft, data)
+        }
     } else if preserve == Some(true) {
         files.draft = None;
         Ok(())
@@ -223,10 +234,10 @@ fn open_editor(
     if let Some(path) = path {
         files.pending = Some(files.register(path)?);
     }
-    build_editor(app, files)
+    build_editor(app, files, false)
 }
 
-fn build_editor(app: &tauri::AppHandle, files: Files) -> Result<(), String> {
+fn build_editor(app: &tauri::AppHandle, files: Files, new_diagram: bool) -> Result<(), String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut config = app.config().app.windows[0].clone();
@@ -238,7 +249,7 @@ fn build_editor(app: &tauri::AppHandle, files: Files) -> Result<(), String> {
         .lock()
         .unwrap()
         .insert(config.label.clone(), files);
-    if let Err(e) = mac::build(app, &config, n) {
+    if let Err(e) = mac::build(app, &config, n, new_diagram) {
         app.state::<Store>().lock().unwrap().remove(&config.label);
         return Err(e.to_string());
     }
@@ -252,15 +263,23 @@ async fn new_window(app: tauri::AppHandle, copy: Option<Snapshot>) -> Result<(),
             copy,
             ..Default::default()
         },
+        true,
     )
 }
 #[tauri::command]
 async fn open_window(window: WebviewWindow, source: Option<usize>) -> Result<(), String> {
     let _guard = dialogs::Dialog::begin()?;
-    if let Some(file) = dialogs::picker(&window, None, source, &window.state::<Store>())?
-        .pick_file()
-        .await
+    if let Some(file) = dialogs::picker(
+        &window,
+        None,
+        source,
+        &window.state::<Store>(),
+        dialogs::Purpose::Open,
+    )?
+    .pick_file()
+    .await
     {
+        dialogs::Purpose::Open.remember(&window, file.path());
         open_editor(window.app_handle(), Some(file.path().to_owned()), None)?;
     }
     Ok(())
@@ -321,10 +340,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu::build).on_menu_event(menu::dispatch);
     builder
-        .manage(mac::Launch::from_args(&args))
         .manage(Store::default())
         .manage(live::Focus::default())
         .setup(move |app| {
+            app.manage(mac::Launch::from_args(&args, app.handle()));
             if let Err(error) = live::start(app.handle().clone()) {
                 eprintln!("Live MCP disabled: {error}");
             }
@@ -394,6 +413,8 @@ fn main() {
             report,
             set_title,
             snapshot,
+            draft::file_drafts,
+            draft::choose_draft,
             close_choice,
             new_window,
             dialogs::writable,
@@ -522,13 +543,13 @@ mod tests {
         doc.save(b"second", true).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"second");
         assert_eq!(
-            fs::read(dir.path().join(".中文.drawio.bkp")).unwrap(),
+            fs::read(dir.path().join(".$中文.drawio.bkp")).unwrap(),
             b"first"
         );
         doc.save(b"third", false).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"third");
         assert_eq!(
-            fs::read(dir.path().join(".中文.drawio.bkp")).unwrap(),
+            fs::read(dir.path().join(".$中文.drawio.bkp")).unwrap(),
             b"first"
         );
         fs::write(&path, b"external").unwrap();
@@ -550,7 +571,7 @@ mod tests {
         fs::write(&path, b"original").unwrap();
         let mut files = Files::default();
         files.register(path.clone()).unwrap();
-        std::os::unix::fs::symlink(&path, dir.path().join(".safe.drawio.bkp")).unwrap();
+        std::os::unix::fs::symlink(&path, dir.path().join(".$safe.drawio.bkp")).unwrap();
         assert!(files
             .document(0)
             .unwrap()

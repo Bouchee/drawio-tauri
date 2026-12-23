@@ -37,7 +37,7 @@ window.installLibraries = (ui,handle) => {
   ui.pickLibrary = async mode => {
     if ((mode ?? ui.mode) !== App.MODE_DEVICE) return pick(mode)
     try {
-      await ui.openDesktopLibrary((await window.showOpenFilePicker())[0])
+      await ui.openDesktopLibrary((await window.showOpenFilePicker({purpose:'openLibrary'}))[0])
     } catch (e) { fail(e) }
   }
 
@@ -60,7 +60,7 @@ window.installLibraries = (ui,handle) => {
     try {
       const xml = ui.createLibraryDataFromImages(images)
       target = previous && name === file.getTitle() ? previous :
-        await window.showSaveFilePicker({suggestedName:name || 'Library.xml'})
+        await window.showSaveFilePicker({purpose:'saveLibrary',suggestedName:name || 'Library.xml'})
       const writer = await target.createWritable()
       await writer.write(xml)
       await writer.close()

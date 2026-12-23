@@ -186,7 +186,7 @@ fn pages(host: &Path) {
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path();
         let p = &tmp.join("多页.drawio");
-        let bkp = &tmp.join(".多页.drawio.bkp");
+        let bkp = &tmp.join(".$多页.drawio.bkp");
         fs::write(bkp, "existing backup").unwrap();
         let one = format!(
             r#"<diagram id="a" name="Alpha">{}</diagram>"#,
@@ -443,9 +443,9 @@ fn smoke(c: &mut Client, tmp: &Path, bin: &Path) {
         .bad("set_page", json!({"path":unread,"page":"0","content":XML}))
         .contains("get_page"));
     assert_eq!(bytes(&unread), init.as_bytes());
-    assert!(!tmp.join(".unread.drawio.bkp").exists());
+    assert!(!tmp.join(".$unread.drawio.bkp").exists());
     let p = &tmp.join("示例.drawio");
-    let b = &tmp.join(".示例.drawio.bkp");
+    let b = &tmp.join(".$示例.drawio.bkp");
     let clean = |s: String| {
         assert!(
             !s.contains("NOTE:") && !s.to_lowercase().contains("failed"),

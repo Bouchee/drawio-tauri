@@ -23,6 +23,14 @@ window.installMenu = ui => {
     mxResources.get('allChangesLost'), () => resolve('cancel'), () => resolve('discard'),
     mxResources.get('cancel'), mxResources.get('discardChanges'), null,
     () => setTimeout(() => resolve('cancel'), 0)))
+  ui.openRecent = async path => {
+    const entry = await invoke('open_recent',{path})
+    if (!await window.desktopClose(true,confirmDiscard)) {
+      await invoke('release_document',{id:entry.id})
+      return
+    }
+    await window.desktopOpen(entry)
+  }
   ui.actions.get('close').funct = () => window.desktopClose(true, windows ? confirmDiscard : null)
   ui.actions.addAction('newLibrary...', () => ui.showLibraryDialog(null,null,null,null,App.MODE_DEVICE))
   ui.actions.addAction('openLibrary...', () => ui.pickLibrary(App.MODE_DEVICE))
@@ -48,7 +56,15 @@ window.installMenu = ui => {
   ui.actions.put('desktopZoomIn',new Action('zoomIn',() => scaleTo(steps.find(x => x > zoom + 0.01) ?? 5)))
   ui.actions.put('desktopZoomOut',new Action('zoomOut',() => scaleTo(steps.findLast(x => x < zoom - 0.01) ?? 0.25)))
   ui.actions.put('desktopResetZoom',new Action('actualSize',() => scaleTo(1)))
-  ui.actions.get('import').funct = () => ui.importLocalFile(true)
+  ui.actions.get('import').funct = async () => {
+    let handle
+    try {
+      ;[handle] = await window.showOpenFilePicker({purpose:'import'})
+      ui.importFiles([await handle.getFile(true)],null,null,ui.maxImageSize)
+    } catch (error) {
+      if (error?.name !== 'AbortError') ui.handleError({message:String(error)})
+    } finally { await handle?.release() }
+  }
   for (const [id,key] of Object.entries({new:'N',open:'O',turn:'R'})) {
     ui.actions.get(id).shortcut = Editor.ctrlKey + '+' + key
   }
@@ -70,6 +86,7 @@ window.installMenu = ui => {
   menus.put('file',new Menu((menu,parent) => {
     menus.addMenuItems(menu,['new','open'],parent)
     menus.addSubmenu('openRecent',menu,parent)
+    if (windows) menus.addMenuItem(menu,'recoverBackup',parent)
     menus.addMenuItems(menu,['-','synchronize','-','save','saveAs',...(windows ? [] : ['makeCopy']),'-','import'],parent)
     if (!windows || !(ui.simpleFileMenu && Editor.isSimpleModern() && ui.actions.get('simpleExport'))) {
       menus.addLastExportItem?.(menu,parent)

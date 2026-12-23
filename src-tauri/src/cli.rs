@@ -118,7 +118,7 @@ pub struct Options {
     html_lightbox: bool,
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     html_fit: bool,
-    #[arg(long,default_value_t=false,action=clap::ArgAction::Set)]
+    #[arg(long,default_value_t=false,action=clap::ArgAction::Set,value_parser=clap::builder::BoolishValueParser::new())]
     pub mermaid_image: bool,
 }
 pub fn mark(stage: &str) {

@@ -34,7 +34,7 @@ window.installMac = ui => {
   }
 
   const graph = ui.editor.graph
-  const spellEnabled = () => window.desktopSetting('desktop.spellCheck',true)
+  const spellEnabled = () => window.desktopSetting('desktop.spellCheck',location.hostname !== 'tauri.localhost')
   const updateSpellCheck = () => {
     if (graph.cellEditor.textarea) graph.cellEditor.textarea.spellcheck = spellEnabled()
   }

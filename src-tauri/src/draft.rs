@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, Seek, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -66,6 +66,84 @@ impl Draft {
         *current = Some(Self { path, file });
         Ok(())
     }
+    pub fn write_named(path: &Path, current: &mut Option<Self>, xml: &str) -> io::Result<()> {
+        let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(xml.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.as_file().try_lock().map_err(io::Error::from)?;
+        let stem = crate::document::backup_path(path).with_extension("");
+        // Publish before releasing the previous lock, including on Windows.
+        for n in 0..10000 {
+            let mut name = stem.as_os_str().to_owned();
+            if n > 0 {
+                name.push(format!("_{n}"));
+            }
+            name.push(".dtmp");
+            let dest = PathBuf::from(name);
+            match tmp.persist_noclobber(&dest) {
+                Ok(file) => {
+                    #[cfg(windows)]
+                    crate::document::hide_sidecar(&dest);
+                    if let Err(error) = Self::clear(current) {
+                        drop(file);
+                        fs::remove_file(dest)?;
+                        return Err(error);
+                    }
+                    *current = Some(Self { path: dest, file });
+                    return Ok(());
+                }
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => tmp = e.file,
+                Err(e) => return Err(e.error),
+            }
+        }
+        Err(io::Error::other("Too many drafts"))
+    }
+    fn named(path: &Path) -> io::Result<Vec<(Self, serde_json::Value)>> {
+        let stem = crate::document::backup_path(path).with_extension("");
+        let prefix = stem.file_name().unwrap().to_string_lossy();
+        let mut result = vec![];
+        for entry in fs::read_dir(path.parent().ok_or(io::ErrorKind::InvalidInput)?)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(suffix) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix(prefix.as_ref()))
+                .and_then(|s| s.strip_suffix(".dtmp"))
+            else {
+                continue;
+            };
+            if !(suffix.is_empty()
+                || suffix
+                    .strip_prefix('_')
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(mut file) = fs::File::open(&path) else {
+                continue;
+            };
+            if file.try_lock().is_err() {
+                continue;
+            }
+            let mut data = String::new();
+            if file.read_to_string(&mut data).is_err() || !data.trim_start().starts_with('<') {
+                continue;
+            }
+            let meta = file.metadata()?;
+            let millis = |t: io::Result<std::time::SystemTime>| {
+                t.ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            };
+            result.push((Self{file,path},serde_json::json!({"data":data,"created":millis(meta.created()),"modified":millis(meta.modified())})));
+        }
+        result.sort_by_key(|(_, value)| std::cmp::Reverse(value["modified"].as_u64()));
+        Ok(result)
+    }
     pub fn recover(dir: &Path) -> io::Result<Vec<Self>> {
         if !dir.exists() {
             return Ok(vec![]);
@@ -84,6 +162,66 @@ impl Draft {
         }
         Ok(drafts)
     }
+}
+#[tauri::command]
+pub fn file_drafts(
+    window: tauri::WebviewWindow,
+    store: tauri::State<crate::Store>,
+    id: usize,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut map = store.lock().unwrap();
+    let files = crate::editor(&mut map, &window)?;
+    files.candidates.clear();
+    let found = Draft::named(&files.document(id)?.path).map_err(|e| e.to_string())?;
+    let (locks, values) = found.into_iter().unzip();
+    files.candidates = locks;
+    Ok(values)
+}
+
+#[tauri::command]
+pub fn choose_draft(
+    window: tauri::WebviewWindow,
+    store: tauri::State<crate::Store>,
+    index: Option<usize>,
+    restore: bool,
+) -> Result<(), String> {
+    let mut map = store.lock().unwrap();
+    let files = crate::editor(&mut map, &window)?;
+    let mut list = std::mem::take(&mut files.candidates);
+    if let Some(i) = index {
+        if i >= list.len() {
+            return Err("Unknown draft".into());
+        }
+        let mut selected = Some(list.swap_remove(i));
+        if restore {
+            if files.draft.is_some() {
+                return Err("Editor already has a draft".into());
+            }
+            files.draft = selected;
+        } else {
+            Draft::clear(&mut selected).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sibling_drafts_are_xml_and_isolated() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("图.drawio");
+    let mut a = None;
+    let mut b = None;
+    Draft::write_named(&path, &mut a, "<mxfile/>")?;
+    assert!(dir.path().join(".$图.drawio.dtmp").exists());
+    Draft::write_named(&path, &mut b, "<mxfile/>")?;
+    assert!(Draft::named(&path)?.is_empty());
+    Draft::write_named(&path, &mut a, "<mxGraphModel/>")?;
+    drop(a);
+    let found = Draft::named(&path)?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1["data"], "<mxGraphModel/>");
+    Draft::clear(&mut b)?;
+    Ok(())
 }
 #[test]
 fn recovers_only_closed_sessions() {

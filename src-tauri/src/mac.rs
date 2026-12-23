@@ -14,9 +14,9 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn from_args(args: &Args) -> Self {
+    pub fn from_args(args: &Args, app: &tauri::AppHandle) -> Self {
         Self {
-            settings: crate::company::load(),
+            settings: crate::company::load(&crate::drafts(app).with_file_name("desktop-policy.json")),
             zoom: args.zoom,
             transform:
                 serde_json::json!({"normalize":args.options.normalize,"layout":args.options.layout,"mermaidImage":args.options.mermaid_image})
@@ -66,6 +66,7 @@ pub fn build(
     app: &tauri::AppHandle,
     config: &tauri::utils::config::WindowConfig,
     n: usize,
+    new_diagram: bool,
 ) -> tauri::Result<()> {
     let launch = app.state::<Launch>();
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
@@ -87,8 +88,11 @@ pub fn build(
     if let Some(zoom) = launch.zoom {
         builder = builder.initialization_script(format!("window.initialInterfaceZoom={zoom};"));
     }
+    if new_diagram {
+        builder = builder.inner_size(1600., config.height);
+    }
     let window = builder.visible(false).build()?;
-    if let Err(e) = crate::placement::restore(&window) {
+    if let Err(e) = crate::placement::restore(&window, new_diagram) {
         eprintln!("Window restore: {e}");
     }
     window.show()?;

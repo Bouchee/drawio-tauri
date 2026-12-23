@@ -36,13 +36,13 @@ test('window polling follows Save As, releases on hide and does not affect a sec
       addEventListener:(name,fn) => { events[name] = fn }
     }
     runInNewContext(script('sync'),{
-      window, Menu:class {},
+      window, mxResources:{get:key=>key}, Menu:class {},
       setInterval(fn,ms){assert.equal(ms,1500); timers.add(fn); return fn},
       clearInterval:fn => timers.delete(fn)
     })
     window.installSync({
       getCurrentFile:()=>file, editor:{addListener(){},graph:{isEditing:()=>false}},
-      menus:{put(){}}, actions:{get:()=>({}),addAction(){}}
+      menus:{put(){}}, actions:{get:()=>({}),addAction(){return {}}}
     })
     return {events,calls,file,timers,tick:()=>Promise.all([...timers].map(fn=>fn()))}
   }

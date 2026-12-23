@@ -90,8 +90,20 @@ pub(crate) fn snapshot(path: &Path) -> io::Result<(Option<Version>, Option<Vec<u
     Ok((version, bytes))
 }
 
+#[cfg(windows)]
+pub(crate) fn hide_sidecar(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let attrs = GetFileAttributesW(name.as_ptr());
+        if attrs != INVALID_FILE_ATTRIBUTES {
+            SetFileAttributesW(name.as_ptr(), attrs | FILE_ATTRIBUTE_HIDDEN);
+        }
+    }
+}
 pub(crate) fn backup_path(path: &Path) -> PathBuf {
-    let mut name = std::ffi::OsString::from(".");
+    let mut name = std::ffi::OsString::from(".$");
     name.push(path.file_name().unwrap());
     name.push(".bkp");
     path.with_file_name(name)
@@ -155,7 +167,9 @@ pub(crate) fn commit(
             if stamp(path)? != version {
                 return Err(io::Error::other("File changed during backup. Use Save As."));
             }
-            previous.persist(backup)?;
+            previous.persist(&backup)?;
+            #[cfg(windows)]
+            hide_sidecar(&backup);
         }
         if stamp(path)? != version {
             return Err(io::Error::other(

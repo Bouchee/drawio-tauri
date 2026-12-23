@@ -6,7 +6,7 @@ window.createDrafts = (ui, snapshot) => {
   function enqueue(file, data, preserve = false) {
     const result = pending.then(async () => {
       if (file && owner === file && saved?.title === data.title && saved.xml === data.xml) return
-      await snapshot({data,preserve})
+      await snapshot({data,preserve,source:file?.fileHandle?.id ?? null})
       owner = file
       saved = data
       warned = false

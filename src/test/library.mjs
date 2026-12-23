@@ -17,7 +17,7 @@ export function checkLibraries(dir,run) {
     assert.equal(readFileSync(input,'utf8'),text)
     assert.match(readFileSync(library,'utf8'),/A8Shape/)
     assert.match(readFileSync(library,'utf8'),/LaterEdit/)
-    const backup = readFileSync(dir+'/.测试库.xml.bkp','utf8')
+    const backup = readFileSync(dir+'/.$测试库.xml.bkp','utf8')
     assert.match(backup,/A8Shape/)
     assert.doesNotMatch(backup,/LaterEdit/)
   }
