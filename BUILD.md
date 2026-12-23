@@ -79,6 +79,28 @@ The window and export tests require a macOS desktop session. The smoke test
 opens temporary diagrams, uses a private pasteboard and terminates a test process
 to verify draft recovery. It substitutes file pickers and close confirmations.
 
+## Windows x64 installer on Windows
+
+Use Windows x64 with Git Bash, Node.js, npm, the Rust GNU toolchain, and MinGW-w64.
+Put Git Bash and the MinGW-w64 compiler, assembler and resource compiler on PATH.
+Install the signed Windows edition of draw.io 33.0.6. Keep the drawio submodule at the pinned revision.
+
+Run these commands in PowerShell. Adjust the installation directory if needed.
+
+```powershell
+$env:DRAWIO_FUSION_APP = 'C:\Program Files\draw.io'
+$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
+npm ci
+npm run prepare:web
+npm test
+npm run smoke -- --windows --close-only
+npm run build:windows
+```
+
+The build checks the publisher, product version, signed archive header hash and individual resource hashes.
+If verification fails, check the installation path and version. The build requires the original signed files.
+The installer and checksum are in `release/`. The focused smoke test checks Windows shortcuts, wheel classification and unsaved changes.
+
 ## Windows x64 installer from macOS
 
 Use the same signed Fusion input and npm dependencies as above. On the Mac, run:

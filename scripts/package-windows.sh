@@ -12,7 +12,9 @@ rustc --edition=2021 --target "$target" -C linker="$CARGO_TARGET_X86_64_PC_WINDO
 node scripts/windows-installer.mjs
 node_modules/.bin/tauri build --target "$target" --bundles nsis
 mkdir -p release
+hash=(shasum -a 256)
+if command -v sha256sum >/dev/null; then hash=(sha256sum); fi
 for file in src-tauri/target/"$target"/release/bundle/nsis/*-setup.exe; do
   cp "$file" release/
-  (cd release && shasum -a 256 "$(basename "$file")" | tee "$(basename "$file").sha256")
+  (cd release && "${hash[@]}" "$(basename "$file")" | tee "$(basename "$file").sha256")
 done

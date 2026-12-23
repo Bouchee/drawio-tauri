@@ -28,4 +28,9 @@ replace('Function .onInstSuccess\n','Function .onInstSuccess\n  Call OpenDefault
 replace('Function SetMultiUserInstallLocation\n', 'Function SetMultiUserInstallLocation\n  ${If} $MultiUser.InstallMode == "CurrentUser"\n    StrCpy $INSTDIR "$LOCALAPPDATA\\${PRODUCTNAME}"\n  ${EndIf}\n')
 replace('  ; Delete the app directory and its content from disk', '  !insertmacro UnregisterOptions\n  ; Delete the app directory and its content from disk')
 replace('  !insertmacro MULTIUSER_UNINIT', '  !insertmacro MULTIUSER_UNINIT\n    ReadRegStr $0 HKLM "${UNINSTKEY}" "InstallLocation"\n    ${If} $0 == \'$\\"$INSTDIR$\\"\'\n      Call un.MultiUser.InstallMode.AllUsers\n    ${Else}\n      Call un.MultiUser.InstallMode.CurrentUser\n    ${EndIf}')
+if (process.platform === 'win32') {
+  const options = readFileSync('src-tauri/windows/options.nsh','utf8')
+  template = template.replace('!include "${TAURIDIR}/windows/options.nsh"', () =>
+    options.replace(/\$\{TAURIDIR\}\/(windows|target)\//g, (_, dir) => '${TAURIDIR}\\' + dir + '\\'))
+}
 writeFileSync('src-tauri/target/windows-installer.nsi',template)

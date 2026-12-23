@@ -23,7 +23,7 @@ npm run build
 
 Drag **draw.io Tauri** to **Applications**. The disk image and its SHA-256 checksum are in `release/`.
 
-For Windows x64, build the NSIS installer on the same Mac with `npm run build:windows`.
+Build the Windows x64 installer [on Windows](BUILD.md#windows-x64-installer-on-windows) or on the same Mac with `npm run build:windows`.
 See [BUILD.md](BUILD.md#windows-x64-installer-from-macos) for prerequisites, installation scopes and CLI setup.
 Both installers are built locally. GitHub releases contain source and build instructions.
 

@@ -33,9 +33,7 @@ fn fetch(name: &str, url: &str, sha: &str) -> PathBuf {
     path
 }
 fn main() {
-    let app = PathBuf::from(env::args_os().nth(1).expect("app path"))
-        .canonicalize()
-        .unwrap();
+    let app = std::path::absolute(env::args_os().nth(1).expect("app path")).unwrap();
     let windows = env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--windows"));
     let (bin, out, node, sha, target) = if windows {
         (
@@ -85,6 +83,7 @@ fn main() {
             .arg(format!("{node}/{src}"))
             .stdout(Stdio::from(fs::File::create_new(dest).unwrap())));
     }
+    #[cfg(unix)]
     run(Command::new("chmod").arg("755").arg(&js));
     fs::copy(
         format!("mcp/native/target/{target}/release/drawio-mcp{suffix}"),
@@ -101,19 +100,41 @@ fn main() {
     ] {
         fs::copy(src, out.join(Path::new(src).file_name().unwrap())).unwrap();
     }
-    run(Command::new("rsync")
-        .args([
-            "-a",
-            "--exclude=*.md",
-            "--exclude=*.xsd",
-            "--exclude=icon-search.js",
-            "--exclude=selection.js",
+    #[cfg(windows)]
+    for (src, dest, excludes) in [
+        (
             "mcp/shared",
-        ])
-        .arg(&out));
-    run(Command::new("cp")
-        .args(["-R", "mcp/mcp-tool-server/src"])
-        .arg(server));
+            out.join("shared"),
+            &["/XF", "*.md", "*.xsd", "icon-search.js", "selection.js"][..],
+        ),
+        ("mcp/mcp-tool-server/src", server.join("src"), &[][..]),
+    ] {
+        let status = Command::new("robocopy")
+            .arg(src)
+            .arg(dest)
+            .args(["/E", "/R:1", "/W:1"])
+            .args(excludes)
+            .status()
+            .unwrap();
+        // Robocopy uses codes below 8 for successful copies and differences.
+        assert!(matches!(status.code(), Some(0..=7)), "{status}");
+    }
+    #[cfg(unix)]
+    {
+        run(Command::new("rsync")
+            .args([
+                "-a",
+                "--exclude=*.md",
+                "--exclude=*.xsd",
+                "--exclude=icon-search.js",
+                "--exclude=selection.js",
+                "mcp/shared",
+            ])
+            .arg(&out));
+        run(Command::new("cp")
+            .args(["-R", "mcp/mcp-tool-server/src"])
+            .arg(server));
+    }
     for name in ["libavoid-node.mjs", "libavoid.wasm", "LICENSE"] {
         fs::copy(
             Path::new("mcp/mcp-tool-server/vendor/libavoid").join(name),
