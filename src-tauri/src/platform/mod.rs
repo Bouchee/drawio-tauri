@@ -1,6 +1,10 @@
-use crate::cli::Args;
 #[cfg(target_os = "macos")]
-use objc2_app_kit::NSWindow;
+pub(crate) mod macos;
+pub(crate) mod placement;
+#[cfg(windows)]
+mod windows;
+
+use crate::cli::Args;
 #[cfg(target_os = "macos")]
 use objc2_foundation::NSLocale;
 use std::process::Command;
@@ -24,42 +28,6 @@ impl Launch {
             inputs: args.inputs.len(),
         }
     }
-}
-
-// WebKit reports pixel deltas for both devices. Forward AppKit's precision
-// flag on device/window changes and at gesture start after a page reload.
-#[cfg(target_os = "macos")]
-pub fn install_wheel_monitor(app: tauri::AppHandle) {
-    use objc2_app_kit::{NSEvent, NSEventMask, NSEventPhase};
-    use std::{cell::Cell, ptr::NonNull};
-
-    let last = Cell::new(None);
-    let monitor = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
-        // AppKit passes a live event for the duration of this local callback.
-        let wheel = unsafe { event.as_ref() };
-        let key = (wheel.windowNumber(), wheel.hasPreciseScrollingDeltas());
-        if last.get() != Some(key) || wheel.phase().contains(NSEventPhase::Began) {
-            for window in app.webview_windows().values() {
-                if let Ok(ptr) = window.ns_window() {
-                    let native = unsafe { &*ptr.cast::<NSWindow>() };
-                    if native.windowNumber() == key.0 {
-                        if window
-                            .eval(format!("window.desktopPrecise={}", key.1))
-                            .is_ok()
-                        {
-                            last.set(Some(key));
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-        event.as_ptr()
-    });
-    // The monitor lives for the editor application's lifetime and forwards every event.
-    unsafe {
-        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &monitor)
-    };
 }
 
 pub fn build(
@@ -89,38 +57,16 @@ pub fn build(
         builder = builder.initialization_script(format!("window.initialInterfaceZoom={zoom};"));
     }
     let window = builder.visible(false).build()?;
-    if let Err(e) = crate::placement::restore(&window, new_diagram) {
+    if let Err(e) = placement::restore(&window, new_diagram) {
         eprintln!("Window restore: {e}");
     }
     #[cfg(windows)]
-    crate::windows_image_menu::install(&window)?;
+    windows::image_menu::install(&window)?;
     window.show()?;
     if let Some(zoom) = launch.zoom {
         if let Err(err) = window.set_zoom(zoom) {
             eprintln!("Interface zoom: {err}");
         }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn shell_open(target: &str) -> Result<(), String> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-    let value: Vec<_> = target.encode_utf16().chain([0]).collect();
-    // SAFETY: value remains NUL-terminated and alive until ShellExecuteW returns.
-    let status = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            null(),
-            value.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if status as usize <= 32 {
-        return Err(format!("ShellExecuteW: {}", status as usize));
     }
     Ok(())
 }
@@ -172,7 +118,7 @@ pub async fn open_external(
         .await;
     if choice == rfd::MessageDialogResult::Ok {
         #[cfg(windows)]
-        shell_open(url.as_str())?;
+        windows::shell_open(url.as_str())?;
         #[cfg(target_os = "macos")]
         Command::new("/usr/bin/open")
             .arg(url.as_str())

@@ -1,4 +1,4 @@
-use super::{drafts, editor, Entry, Store};
+use crate::{drafts, editor, Entry, Store};
 use std::{
     collections::hash_map::DefaultHasher,
     fs,

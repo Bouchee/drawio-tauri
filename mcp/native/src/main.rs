@@ -5,10 +5,10 @@ mod embedded;
 mod pages;
 mod tools;
 use std::{env, io::Write, path::PathBuf, process::Stdio};
-#[path = "../../../src-tauri/src/document.rs"]
+#[path = "../../../src-tauri/src/document/storage.rs"]
 mod document;
 mod live;
-#[path = "../../../src-tauri/src/live_ipc.rs"]
+#[path = "../../../src-tauri/src/live/ipc.rs"]
 mod live_ipc;
 mod worker;
 use tokio::{process::Command, sync::Mutex};

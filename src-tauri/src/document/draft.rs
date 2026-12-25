@@ -72,7 +72,7 @@ impl Draft {
         tmp.write_all(xml.as_bytes())?;
         tmp.as_file().sync_all()?;
         tmp.as_file().try_lock().map_err(io::Error::from)?;
-        let stem = crate::document::backup_path(path).with_extension("");
+        let stem = super::storage::backup_path(path).with_extension("");
         // Publish before releasing the previous lock, including on Windows.
         for n in 0..10000 {
             let mut name = stem.as_os_str().to_owned();
@@ -84,7 +84,7 @@ impl Draft {
             match tmp.persist_noclobber(&dest) {
                 Ok(file) => {
                     #[cfg(windows)]
-                    crate::document::hide_sidecar(&dest);
+                    super::storage::hide_sidecar(&dest);
                     if let Err(error) = Self::clear(current) {
                         drop(file);
                         fs::remove_file(dest)?;
@@ -100,7 +100,7 @@ impl Draft {
         Err(io::Error::other("Too many drafts"))
     }
     fn named(path: &Path) -> io::Result<Vec<(Self, serde_json::Value)>> {
-        let stem = crate::document::backup_path(path).with_extension("");
+        let stem = super::storage::backup_path(path).with_extension("");
         let prefix = stem.file_name().unwrap().to_string_lossy();
         let mut result = vec![];
         for entry in fs::read_dir(path.parent().ok_or(io::ErrorKind::InvalidInput)?)? {

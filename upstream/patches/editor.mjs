@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict'
+import {replace} from './helpers.mjs'
+
+export function patchEditor(out) {
+  // Keep browser document storage off. Enable local configuration, preferences and the
+  // local scratchpad. Assert the upstream guards still exist after upgrades.
+  const editor = out+'/js/app.min.js'
+  const allowDesktop = '(isLocalStorage||!window.desktopCli)'
+  replace(editor,/isLocalStorage(?=\)try\{var \w+=localStorage\.getItem\("\.drawio-config"\);[^;]*\.language)/,allowDesktop)
+  replace(editor,/(null==urlParams\.lang&&)isLocalStorage(?=&&[^;]{0,55}mxSettings\.settings\.language)/g,'$1'+allowDesktop)
+  // Let Init.js resolve the system locale and saved language just as in Electron.
+  replace(editor,/window\.mxIsElectron(?=&&\(\w+=urlParams\.appLang,)/,'!window.desktopCli')
+  // Use Editor.featureDefaults for desktop, including theme, config and URL overrides.
+  replace(editor,/(Editor\.getFeaturePlatform=function\(\)\{return )window\.mxIsElectron(?=\?"desktop")/,'$1!window.desktopCli')
+  // Keep the built-in Help input and Fusion's search hook. Register the desktop actions when Help opens.
+  replace(editor,/(this\.put\("help",new Menu\(mxUtils\.bind\(this,function\(\w+,\w+\)\{if\(mxClient\.IS_CHROMEAPP\|\|!)\w+\.isOffline\(\)/,'$1window.desktopCli')
+  replace(editor,/EditorUi\.isElectronApp(?=\?\(\w+\.actions\.addAction\("website\.\.\.")/,'!window.desktopCli')
+  replace(editor,/\w+\.actions\.addAction\("check4Updates",function\(\)\{\w+\.checkForUpdates\(\)\}\),\w+\.actions\.addAction\("restartToUpdate",function\(\)\{\w+\.installUpdate\(\)\}\),/,'')
+  replace(editor,/"1"!=urlParams\.disableUpdate&&this\.addMenuItems\(\w+,\[[^\]]+"restartToUpdate":"check4Updates","-"\],\w+\),/,'')
+  // Offline mode disables cloud services. It is not a network fault for local desktop files.
+  replace(editor,/(prototype\.getNetworkStatus=function\(\)\{var \w+=null;if\()this\.isOffline\(!0\)/,
+    '$1this.isOffline(!0)&&!this.isStandaloneApp()')
+  replace(editor,/EditorUi\.isElectronApp(?=\?\w+\.openLink\("[^"]+drawio-desktop\/wiki\/Getting-Support")/,'!window.desktopCli')
+  // Editor.js and Menus.js both expose the same math help link on desktop.
+  replace(editor,/EditorUi\.isElectronApp(?=\)&&[^;]{0,80}\/faq\/math-typesetting")/g,'!window.desktopCli')
+  // Match desktop defaults without resetting an explicit autosave preference.
+  replace(editor,/(autosave[:=])!EditorUi\.isElectronApp/g,'$1false')
+  replace(editor,/mxClient\.IS_CHROMEAPP\|\|\s*EditorUi\.isElectronApp(?=\)this\.editor\.addListener\("autosaveChanged")/,'!window.desktopCli')
+  // Dialog help still goes through the native external-link confirmation.
+  replace(editor,/\b\w+\.isOffline\(\)(?=\|\|\s*(?:null==\w+\|\|)?\w+\.appendChild\(\w+\.createHelpIcon\()/g,'window.desktopCli')
+  // Named export presets use the same desktop preferences as the last export.
+  replace(editor,/isLocalStorage(?=&&0<=mxUtils\.indexOf\(EditorUi\.exportPresetFormats,)/,allowDesktop)
+  // Enable both the configuration dialog and its startup reader.
+  replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\?\w+\.actions\.addAction\("configuration\.\.\.")/,allowDesktop)
+  replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\)\{var \w+=localStorage\.getItem\(Editor\.configurationKey\))/,allowDesktop)
+  replace(editor,/isLocalStorage(?=\)\{\w+\.updateOfflineLanguages\(\))/,allowDesktop)
+  replace(editor,/isLocalStorage(?=&&\s*"undefined"!==typeof JSON\)try\{delete mxSettings\.settings\.isNew)/,allowDesktop)
+  replace(editor,/isLocalStorage(?=&&\s*"undefined"!==typeof JSON&&mxSettings\.parse)/,allowDesktop)
+  replace(editor,/isLocalStorage(?=&&localStorage\.removeItem\(mxSettings\.key\))/,allowDesktop)
+  replace(editor,/isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP\)[^;]{0,65}"scratchpad")/g,allowDesktop)
+  replace(editor,/isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP\)&&window\.setTimeout\(mxUtils\.bind\(this,\s*function\(\)\{try\{var \w+=decodeURIComponent)/,allowDesktop)
+  // Register the upstream embedding dialogs without enabling browser cloud storage.
+  replace(editor,/d\.isOffline\(\)\|\|(?="1"==urlParams.embed\|\|\s*\(d.actions.addAction\("microsoftOffice)/,'window.desktopCli||')
+  replace(editor,/c\.isOffline\(\)\|\|(?=\("1"!=urlParams.embed&&c.actions.put\("embedNotion)/,'window.desktopCli||')
+  replace(editor,/c\.isOffline\(\)\|\|(?=this.addMenuItems\(\w+,\s*\["embedIframe"\])/,'window.desktopCli||')
+  // Menus.js includes Embed under Export As in desktop Fusion.
+  replace(editor,/\w+\.isOffline\(\)(?=\|\|\s*\(\w+\.addSeparator\(\w+\),\w+\.menus\.addSubmenu\("embed")/,'window.desktopCli')
+  // Select the desktop menu branches without installing Electron IPC handlers.
+  // Menus.js places desktop preferences before Configuration in Simple and before Math in Classic.
+  replace(editor,/EditorUi\.isElectronApp&&((?:\w+\.menus|this)\.addMenuItems\(\w+,)x(,\w+\))/g,
+    'this.desktopItems&&$1this.desktopItems$2')
+  replace(editor,/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItem\(\w+,"plugins",)/,'!window.desktopCli')
+  replace(editor,/EditorUi\.isElectronApp(?=\|\|"draw.io"!=\w+\.getServiceName\(\)\|\|\w+\.addItem\(mxResources\.get\("openInNewWindow"\))/g,'!window.desktopCli')
+  replace(editor,/window\.mxIsElectron(?=\|\|\(\w+\.actions\.addAction\("dataSources\.\.\.")/,'!window.desktopCli')
+  // Keep the three original FilenameDialogs. Only the native bridge may fetch their URLs.
+  const urlMenus = []
+  replace(editor,/this\.put\("(importFrom|openFrom|openLibraryFrom)",new Menu[\s\S]*?mxResources\.get\("url"\)\);/g,
+    (menu,mode) => {
+      urlMenus.push(mode)
+      const gate = /(\w+)\.isOffline\(\)\|\|(?=\(\w+\.addSeparator\(\w+\),\w+\.addItem\(mxResources\.get\("url"\))/
+      const callback = /(new FilenameDialog\((\w+),"",mxResources\.get\("(?:import|open)"\),)function\(\w+\)\{[\s\S]*\}(?=,mxResources\.get\("url"\)\);$)/
+      assert.match(menu,gate)
+      assert.match(menu,callback)
+      return menu.replace(gate,'$1.desktopUrlImport&&').replace(callback,'$1url=>$2.desktopUrlImport("'+mode+'",url)')
+    })
+  assert.deepEqual(urlMenus,['importFrom','openFrom','openLibraryFrom'])
+  replace(editor,/EditorUi\.isElectronApp(?=\?\(c.menus.addMenuItems\(\w+,\["new","open"\])/,'!window.desktopCli')
+  replace(editor,/EditorUi\.isElectronApp(?=\|\|"atlassian"==c.getServiceName\(\)\?c.menus.addMenuItems\(\w+,\["import"\])/,'!window.desktopCli')
+  replace(editor,/c\.isOfflineApp\(\)(?=\?"upload":"makeCopy")/,'window.desktopCli')
+  replace(editor,/!c\.isOffline\(\)(?=\)\);if\(\(isLocalStorage\|\|!window.desktopCli\))/,'!window.desktopCli')
+  replace(editor,/c\.insertTemplateEnabled&&\s*!c\.isOffline\(\)/g,'c.insertTemplateEnabled')
+  replace(editor,/if\(null!=h&&null!=h\.fileObject&&null!=h\.fileObject\.path\)\{[^}]+pathFilename[^}]+\}/,
+    fields => fields.replaceAll('h.fileObject','h.fileHandle'))
+  replace(editor,/EditorUi\.isElectronApp(?=\)\{var \w+=a\.getPdfFileProperties\(a\.fileNode\)\.notes)/,'!window.desktopCli')
+  // Print help opens in the system browser, like the desktop math help link.
+  replace(editor,/\w+\.isOffline\(\)(?=&&!mxClient\.IS_CHROMEAPP[^;]{0,130}\/print-diagram)/g,'window.desktopCli')
+  // Expose the desktop Notes control and pass its value to the local PDF bridge.
+  replace(editor,/(\.lastPrintIcons:!1;null!=\w+&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
+  replace(editor,/(\.icons=\w+\.checked&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
+  const fusion = out+'/js/fusion.min.js'
+  replace(fusion,/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItems\(\w+,\["plugins"\],)/,'!window.desktopCli')
+  replace(fusion,/(\.isSimpleOmnibox\(\)&&\(mxClient\.IS_CHROMEAPP\|\|!)this\.isOffline\(\)/,'$1window.desktopCli')
+  replace(fusion,/(\w+)\.insertTemplateEnabled&&!\1\.isOffline\(\)/g,'$1.insertTemplateEnabled')
+  replace(fusion,/h\.isOffline\(\)(?=\|\|\(this.simpleEmbedItem)/,'window.desktopCli')
+}

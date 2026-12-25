@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 globalThis.window = {}
-await import('../drafts.js')
+await import('../bridge/drafts.js')
 
 test('drafts track file identity, title and committed writes in order', async () => {
   const doc = name => ({name,getTitle() { return this.name },isModified:() => true})

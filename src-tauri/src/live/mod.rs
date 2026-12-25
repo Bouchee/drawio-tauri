@@ -1,4 +1,6 @@
-use crate::live_ipc::{address, check, QUERIES};
+mod ipc;
+
+use ipc::{address, check, QUERIES};
 use std::{
     io,
     sync::{mpsc, Mutex},
@@ -63,7 +65,7 @@ fn serve(app: &AppHandle, stream: &mut UnixStream) -> Result<String, Box<dyn std
     stream.read_exact(&mut query)?;
     let mut bytes = Vec::new();
     stream
-        .take(crate::live_ipc::MAX_ARGS as u64 + 1)
+        .take(ipc::MAX_ARGS as u64 + 1)
         .read_to_end(&mut bytes)?;
     request(app, query[0], &bytes)
 }
@@ -72,7 +74,7 @@ fn request(app: &AppHandle, index: u8, bytes: &[u8]) -> Result<String, Box<dyn s
     let name = QUERIES
         .get(index as usize)
         .ok_or("Unknown editor operation")?;
-    if bytes.len() > crate::live_ipc::MAX_ARGS {
+    if bytes.len() > ipc::MAX_ARGS {
         return Err("Editor request too large".into());
     }
     let args = serde_json::from_slice::<serde_json::Value>(bytes)?;
@@ -164,7 +166,7 @@ pub fn start(app: AppHandle) -> io::Result<()> {
                             let exchange = async {
                                 let index = stream.read_u8().await?;
                                 let len = stream.read_u32().await? as usize;
-                                if len > crate::live_ipc::MAX_ARGS {
+                                if len > ipc::MAX_ARGS {
                                     return Err(io::Error::other("Editor request too large"));
                                 }
                                 let mut bytes = vec![0; len];

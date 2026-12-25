@@ -21,9 +21,9 @@ The signed main process supplies the native close prompt and button order. Elect
 
 Before running Cargo directly, run `npm run prepare:web`. It extracts the editor
 keys from the signed company-config.js for Rust. Review any key changes before
-updating the allowlist digest in scripts/fusion.mjs. The native loader retains
+updating the allowlist digest in upstream/extract.mjs. The native loader retains
 its source permissions and separate desktop settings.
-When updating the editor, check the extraction boundaries in scripts/prepare.mjs.
+When updating the editor, start with [upstream/prepare.mjs](upstream/prepare.mjs) and check the extraction boundaries in [upstream/patches/](upstream/patches/).
 Run the asset tests against the new release on both platforms. Verify native
 menus with a blank window, a bound file and a modal dialog.
 If the official app is elsewhere, set `DRAWIO_FUSION_APP` to its full `.app` path.
@@ -61,7 +61,7 @@ test "$(cat drawio/VERSION)" = "$(node -p "require('./package.json').version")" 
 npm ci
 npm run build
 app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/draw.io Tauri.app"
-node src/test/assets.mjs dist "$app"
+node tests/assets.mjs dist "$app"
 open "$app"
 ```
 
@@ -89,7 +89,7 @@ The disk image contains local Fusion resources. Keep it out of public source rel
 npm test
 npm --prefix mcp test
 npm run smoke
-node src/test/cli.mjs "$app/Contents/MacOS/drawio-tauri"
+node tests/cli.mjs "$app/Contents/MacOS/drawio-tauri"
 ```
 
 The window and export tests require a macOS desktop session. The smoke test

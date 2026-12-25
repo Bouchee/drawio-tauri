@@ -19,7 +19,7 @@ pub struct Placement {
     fullscreen: bool,
 }
 
-include!("../gen/window-bounds.rs");
+include!("../../gen/window-bounds.rs");
 
 type Rect = tauri::PhysicalRect<i32, u32>;
 

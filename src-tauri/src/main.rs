@@ -1,26 +1,17 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod cli;
-mod dialogs;
-mod document;
-mod live;
-mod live_ipc;
-mod placement;
-use clap::Parser;
 mod company;
-mod draft;
+mod document;
 mod export;
-#[cfg(target_os = "macos")]
-mod image_menu;
-mod library;
-mod mac;
-#[cfg(target_os = "macos")]
-mod menu;
-mod sync;
-#[cfg(windows)]
-mod windows_image_menu;
-use sync::Document;
+mod live;
+mod platform;
 
+use clap::Parser;
+use document::{dialogs, draft, library, Document};
 use draft::{Draft, Snapshot};
+#[cfg(target_os = "macos")]
+use platform::macos::{image_menu, menu};
+use platform::placement;
 use serde::Serialize;
 use std::collections::HashMap;
 #[cfg(test)]
@@ -271,7 +262,7 @@ fn build_editor(app: &tauri::AppHandle, files: Files, new_diagram: bool) -> Resu
         .lock()
         .unwrap()
         .insert(config.label.clone(), files);
-    if let Err(e) = mac::build(app, &config, n, new_diagram) {
+    if let Err(e) = platform::build(app, &config, n, new_diagram) {
         app.state::<Store>().lock().unwrap().remove(&config.label);
         return Err(e.to_string());
     }
@@ -346,12 +337,12 @@ fn main() {
         .manage(Store::default())
         .manage(live::Focus::default())
         .setup(move |app| {
-            app.manage(mac::Launch::from_args(&args, app.handle()));
+            app.manage(platform::Launch::from_args(&args, app.handle()));
             if let Err(error) = live::start(app.handle().clone()) {
                 eprintln!("Live MCP disabled: {error}");
             }
             #[cfg(target_os = "macos")]
-            mac::install_wheel_monitor(app.handle().clone());
+            platform::macos::install_wheel_monitor(app.handle().clone());
             #[cfg(target_os = "macos")]
             image_menu::install();
             for path in args.inputs {
@@ -382,12 +373,12 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            mac::interface_zoom,
-            mac::editor_fullscreen,
-            mac::developer_tools,
-            mac::quit_editors,
-            mac::open_external,
-            mac::download_diagram,
+            platform::interface_zoom,
+            platform::editor_fullscreen,
+            platform::developer_tools,
+            platform::quit_editors,
+            platform::open_external,
+            platform::download_diagram,
             #[cfg(target_os = "macos")]
             menu::copy_png,
             #[cfg(target_os = "macos")]
@@ -406,15 +397,15 @@ fn main() {
             library::forget_library,
             pick,
             export::capture_pdf,
-            sync::read_document,
-            sync::write_document,
-            sync::changed,
-            sync::refresh_document,
-            sync::recent_files,
-            sync::open_recent,
-            sync::clear_recent,
-            sync::backup_document,
-            sync::release_document,
+            document::read_document,
+            document::write_document,
+            document::changed,
+            document::refresh_document,
+            document::recent_files,
+            document::open_recent,
+            document::clear_recent,
+            document::backup_document,
+            document::release_document,
             ready,
             report,
             set_title,

@@ -7,7 +7,7 @@ globalThis.LocalFile = class {}
 globalThis.Editor = {addRetryToError() {}}
 globalThis.App = {MODE_DEVICE:'device'}
 globalThis.mxResources = {get:key=>key}
-await import('../document-save.js')
+await import('../bridge/document-save.js')
 
 test('Save As commits ownership only after writing, even with late callbacks',async () => {
   for (const outcome of ['failed','saved','post-write error','timeout']) {

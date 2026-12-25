@@ -4,7 +4,16 @@ An independent desktop client for editing `.drawio` files on Apple Silicon and W
 It runs draw.io 33.0.9 in WKWebView or WebView2. Rust handles local files,
 recovery, native menus and command-line exports.
 
-**Source release** · [Build instructions](BUILD.md) · [中文使用指南](docs/usage.zh-CN.md) · [Releases](https://github.com/Bouchee/drawio-tauri/releases)
+**Source release** · [Build instructions](BUILD.md) · [中文使用指南](docs/usage.zh-CN.md) · [四层目录与维护入口](docs/architecture.zh-CN.md) · [Releases](https://github.com/Bouchee/drawio-tauri/releases)
+
+## Source layout
+
+- **Upstream** — `drawio/` pins the official editor. `upstream/` verifies the signed desktop app, extracts its assets and applies focused patches.
+- **Bridge** — `bridge/` connects the editor to Tauri commands and events.
+- **Host** — `src-tauri/` owns desktop windows, native menus, local files, printing and the CLI.
+- **Extensions** — `mcp/` contains the MCP host and its separately tracked upstream algorithms.
+
+Desktop tests live in `tests/`. Packaging and integration scripts live in `scripts/`.
 
 ## Build
 

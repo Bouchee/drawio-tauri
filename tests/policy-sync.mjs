@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 
-const script = name => readFileSync(new URL('../'+name+'.js', import.meta.url),'utf8')
+const script = name => readFileSync(new URL('../bridge/'+name+'.js', import.meta.url),'utf8')
 
 test('defaults respect the user and enforced editor values survive failure then revert', () => {
   const values = new Map([['.configuration','{"defaultGridSize":11}']])
@@ -14,7 +14,7 @@ test('defaults respect the user and enforced editor values survive failure then 
   }
   const apply = (defaults={}, enforced={}, incomplete=false) => {
     const editorPolicy = {defaults,enforced,incomplete,decided:[]}
-    runInNewContext(readFileSync(new URL('../../dist/company.js',import.meta.url),'utf8'),{window:{editorPolicy},localStorage})
+    runInNewContext(readFileSync(new URL('../dist/company.js',import.meta.url),'utf8'),{window:{editorPolicy},localStorage})
     return JSON.parse(values.get('.configuration'))
   }
   assert.deepEqual(apply({defaultGridSize:21,zoomWheel:true}),{defaultGridSize:11,zoomWheel:true})

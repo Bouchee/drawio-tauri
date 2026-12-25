@@ -1,5 +1,9 @@
+pub(crate) mod dialogs;
+pub(crate) mod draft;
+pub(crate) mod library;
+pub(crate) mod storage;
+
 use super::{drafts, editor, Entry, Files, Store};
-use crate::document::{backup_path, commit, snapshot, stamp, Version};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::time::UNIX_EPOCH;
 use std::{
@@ -9,6 +13,7 @@ use std::{
 };
 #[cfg(test)]
 use std::{io::Write, time::SystemTime};
+use storage::{backup_path, commit, snapshot, stamp, Version};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 pub(crate) struct Document {
@@ -244,7 +249,7 @@ pub(crate) fn write_document(
     };
     let mut map = store.lock().unwrap();
     let doc = editor(&mut map, &window)?.document(id)?;
-    let launch = window.state::<crate::mac::Launch>();
+    let launch = window.state::<crate::platform::Launch>();
     if launch.settings.protects(&doc.path) {
         return Err("mx:readOnly".into());
     }

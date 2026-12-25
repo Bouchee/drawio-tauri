@@ -5,12 +5,12 @@
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
-    "prepare:web": "node scripts/prepare.mjs",
+    "prepare:web": "node upstream/prepare.mjs",
     "start": "npm run prepare:web && cargo run --manifest-path src-tauri/Cargo.toml",
     "build": "tauri build --target aarch64-apple-darwin",
     "postbuild": "bash scripts/package-dmg.sh",
-    "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test src/test/conversion.mjs src/test/drafts.mjs src/test/document-save.mjs src/test/pdf-text.mjs src/test/policy-sync.mjs",
-    "smoke": "node scripts/prepare.mjs --smoke && node src/test/smoke.mjs",
+    "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test tests/conversion.mjs tests/drafts.mjs tests/document-save.mjs tests/pdf-text.mjs tests/policy-sync.mjs",
+    "smoke": "node upstream/prepare.mjs --smoke && node tests/smoke.mjs",
     "build:windows": "bash scripts/package-windows.sh"
   },
   "devDependencies": {

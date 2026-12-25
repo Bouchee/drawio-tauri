@@ -398,7 +398,7 @@ static TEST_FOCUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None
 
 pub fn dispatch(app: &AppHandle, event: MenuEvent) {
     if event.id().as_ref() == "quit" {
-        return crate::mac::quit_editors(app.clone());
+        return crate::platform::quit_editors(app.clone());
     }
     let focused = app
         .webview_windows()
