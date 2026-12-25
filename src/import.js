@@ -3,12 +3,12 @@ window.diagramImport = {
 
   pdf(url) {
     const xml = Editor.extractGraphModelFromPdf(url)
-    if (!xml) throw Error('该 PDF 未包含可编辑的 draw.io 图纸')
+    if (!xml) throw Error(mxResources.get('notADiagramFile'))
     return xml
   },
 
   async convert(ui, file, name, mermaidImage = false) {
-    if (/\.(vdx|vsx)$/i.test(name)) throw Error('离线导入不支持 Visio 2003 XML，请先转换为 VSDX')
+    if (/\.(vdx|vsx)$/i.test(name)) throw Error(mxResources.get('unsupportedFormat') + ' (Visio 2003 XML → VSDX)')
     if (EditorUi.isVisioFilename(name)) {
       return new Promise((resolve,reject) => ui.importVisio(file,resolve,reject,name))
     }
@@ -22,25 +22,29 @@ window.diagramImport = {
 
   model(xml, name) {
     const node = xml && Editor.extractGraphModel(mxUtils.parseXml(xml).documentElement,true)
-    if (!node) throw Error('无法导入 ' + name)
+    if (!node) throw Error(mxResources.get('errorLoadingFile') + ' ' + name)
     return node
   }
 }
 
-window.installUrlImport = (ui,asUrl) => {
-  const invoke = window.__TAURI__.core.invoke
-  async function load(mode, input) {
+window.installUrlImport = (ui,asUrl,invoke) => {
+  ui.desktopUrlImport = async (mode,input) => {
+    if (!input) return
     const current = ui.getCurrentFile()
+    const checkCurrent = () => {
+      if (ui.getCurrentFile() !== current) throw Error(mxResources.get('fileChanged'))
+    }
     try {
       const url = new URL(input)
-      const bytes = await invoke('download_diagram',{url:url.href})
-      if (ui.getCurrentFile() !== current) throw Error(mxResources.get('fileChanged'))
+      const bytes = await invoke('download_diagram',{url:url.href,language:mxClient.language})
+      checkCurrent()
       const name = decodeURIComponent(url.pathname.split('/').pop() || 'Diagram.drawio')
       const type = /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : 'text/xml'
       const file = new File([bytes],name,{type})
       if (mode === 'importFrom') return ui.importFiles([file],null,null,ui.maxImageSize)
       if (mode === 'openLibraryFrom') {
         const xml = await file.text()
+        checkCurrent()
         const node = mxUtils.parseXml(xml).documentElement
         if (node.nodeName !== 'mxlibrary' || !Array.isArray(JSON.parse(mxUtils.getTextContent(node)))) {
           throw Error(mxResources.get('notALibraryFile'))
@@ -55,26 +59,11 @@ window.installUrlImport = (ui,asUrl) => {
         const data = await asUrl(new Blob([bytes],{type:type === 'image/png' ? type : 'application/pdf'}))
         xml = type === 'image/png' ? ui.extractGraphModelFromPng(data) : window.diagramImport.pdf(data)
       } else xml = await file.text()
+      checkCurrent()
       const model = window.diagramImport.model(xml,name)
       ui.openLocalFile(mxUtils.getXml(model),name,true)
     } catch (error) {
       if (error !== 'AbortError') ui.handleError({message:String(error?.message || error)})
-    }
-  }
-  for (const mode of ['openFrom','importFrom','openLibraryFrom']) {
-    const prompt = () => {
-      const dialog = new FilenameDialog(ui,'',mxResources.get(mode === 'importFrom' ? 'import' : 'open'),
-        url => load(mode,url),mxResources.get('url'))
-      ui.showDialog(dialog.container,360,80,true,true)
-      dialog.init()
-    }
-    ui.actions.addAction(mode+'Url',prompt)
-    const menu = ui.menus.get(mode)
-    const populate = menu.funct
-    menu.funct = function(popup,parent) {
-      populate.apply(this,arguments)
-      popup.addSeparator(parent)
-      popup.addItem(mxResources.get('url')+'...',null,prompt,parent)
     }
   }
 }

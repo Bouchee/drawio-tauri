@@ -17,12 +17,12 @@ test('Save As commits ownership only after writing, even with late callbacks',as
     window.showSaveFilePicker = async()=>target
     let finish, timeout, clears=0
     const file = Object.assign(new LocalFile(),{
-      fileHandle:old,title:'old.drawio',getTitle(){ return this.title },
+      fileHandle:old,inConflictState:true,title:'old.drawio',getTitle(){ return this.title },
       save(revision,ok,fail){ finish=()=>outcome==='saved'?ok():fail(Error('injected')) },
       isModified:()=>false,handleFileSuccess(){},handleFileError(){}
     })
     const ui = {
-      saveFile(){},getCurrentFile:()=>file,clearStatus(){},setMode(){},createFileSystemOptions(){},
+      saveFile(){},getCurrentFile:()=>file,clearStatus(){},setMode(){},normalizeFilename:name=>name,
       editor:{graph:{stopEditing(){},isEditing:()=>false}},
       spinner:{spin(el,label,onTimeout){timeout=onTimeout;return true}}
     }
@@ -42,6 +42,7 @@ test('Save As commits ownership only after writing, even with late callbacks',as
     assert.equal(await result,outcome==='saved')
     assert.equal(pending(),false)
     assert.equal(file.fileHandle,committed?target:old)
+    assert.equal(file.inConflictState,!committed)
     assert.equal(file.title,committed?'new.drawio':'old.drawio')
     assert.deepEqual(released,[committed?'old':'new'])
     assert.equal(clears,outcome==='saved'?1:0)
@@ -84,12 +85,13 @@ test('Read-only Save offers Save As without changing the original on cancellatio
     const ui = {
       saveFile(){},getCurrentFile:()=>file,editor:{graph:{stopEditing(){}}},
       confirm(message,yes,no,okLabel,cancelLabel,closable,close){
+        assert.equal(message,'errorSavingFileReadOnlyMode')
         assert.equal(okLabel,'saveAs')
         assert.equal(cancelLabel,'cancel')
         close()
         if (accept !== null) accept ? yes() : no()
       },
-      createFileSystemOptions(name){ return {suggestedName:name} }
+      normalizeFilename:name=>name
     }
     window.installDocumentSave(ui,{})
     assert.equal(await ui.saveFile(false),false)

@@ -3,20 +3,77 @@ export async function testMenu(ui, invoke) {
   const layer = graph.getDefaultParent()
   const label = '窗口间复制 🎨'
   const check = (ok, step) => { if (!ok) throw new Error('menu: ' + step) }
+  check(!ui.isExternalDataComms() && !ui.getAiModels().length && ui.getAppVersion() === EditorUi.VERSION, 'official desktop defaults')
+  check(Editor.getFeaturePlatform() === 'desktop','desktop feature defaults')
   check(ui.isOffline() && ui.getNetworkStatus() == null, 'local mode without network warning')
   check(ui.smShareBtn && !ui.smShareBtn.classList.contains('geSmWarning'), 'local share button')
   check(!isLocalStorage && ui.menus.get('language'), 'language menu enabled')
   check(ui.actions.get('scratchpad') && ui.isScratchpadEnabled(), 'scratchpad available')
+  const menuLabels = id => {
+    const popup = new mxPopupMenu(() => {})
+    popup.showDisabled = true
+    try {
+      ui.menus.get(id).funct(popup,null)
+      return Array.from(popup.tbody.rows,row => row.cells[1]?.textContent)
+    } finally { popup.destroy() }
+  }
+  const help = menuLabels('help')
   for (const id of ['autoBkp','drafts','plugins','googleFonts','desktopZoomIn','desktopZoomOut',
     'desktopResetZoom','openDevTools','exit','newLibrary','openLibrary','website','embedHtml','embedImage',
     'embedSvg','embedIframe','embedNotion','googleDocs','googleSheets','googleSlides','microsoftOffice','liveImage']) {
     check(typeof ui.actions.get(id)?.funct === 'function',id)
   }
-  for (const id of ['desktopZoomIn','desktopZoomOut','desktopResetZoom']) await ui.actions.get(id).funct()
+  for (const id of ['openFrom','importFrom','openLibraryFrom']) {
+    check(!ui.actions.get(id+'Url') && menuLabels(id).filter(label => label === mxResources.get('url')+'...').length === 1,id)
+  }
+  check(!ui.actions.get('dataSources') && !ui.actions.get('refreshDataSources'),'desktop data source policy')
+  check(!menuLabels('currentPage').includes(mxResources.get('openInNewWindow')),'desktop page menu')
+  for (const id of ['extras','simpleSettings','allSettings']) {
+    const labels = menuLabels(id)
+    const order = ['googleFonts','spellCheck','autoBkp','drafts','plugins','configuration']
+    let last = -1
+    for (const key of order) {
+      const label = ui.actions.get(key).getTitle()
+      const pos = labels.indexOf(label)
+      check(pos > last && labels.lastIndexOf(label) === pos,id+' '+key)
+      last = pos
+    }
+  }
+  if (mxClient.IS_MAC) {
+    const rows = Object.create(null)
+    const tree = ui.menus.createAppMenus(rows)
+    const entry = window.desktopMenus.readMenus({menus:tree,layout:'mac'})
+    check(entry.menus.map(m => m.key).join(' ') === 'file edit view arrange help','upstream Fusion menu order')
+    check(entry.settings?.key === 'simpleSettings' && rows['edit/selectAll']?.activate,'native settings and selection')
+    const file = entry.menus[0].items
+    check(file.find(item => item.key === 'synchronize').enabled === !!ui.getCurrentFile()?.fileHandle,'sync follows file binding')
+    check(file.find(item => item.key === 'exportAs').items.some(item => item.key === 'embed'),'nested Embed')
+    check(!entry.menus[0].items.some(item => item.key === 'exit'),'no duplicate Quit')
+    await invoke('report',{message:'PASS upstream Fusion menu structure'})
+  }
+  const canvasScale = graph.view.scale
+  for (const id of ['desktopZoomIn','desktopZoomOut','desktopResetZoom']) {
+    const handler = ui[id]
+    let pending
+    ui[id] = () => pending = handler()
+    try { window.desktopMenu(id) } finally { ui[id] = handler }
+    check(pending instanceof Promise, id + ' dispatched to WebView')
+    await pending
+    check(graph.view.scale === canvasScale, id + ' preserves canvas zoom')
+  }
   const fullscreen = ui.actions.get('fullscreen')
   check(fullscreen.isVisible() && fullscreen.isSelected() === await invoke('editor_fullscreen',{toggle:false}), 'native fullscreen state')
-  check(ui.actions.get('searchHelp').isEnabled(), 'Fusion help search')
-  check(ui.getCurrentFile().isRenamable() === !ui.getCurrentFile().fileHandle, 'file-backed title')
+  check(!EmbedDialog.showPreviewOption && !EditDiagramDialog.showNewWindowOption &&
+    !PrintDialog.previewEnabled, 'upstream desktop dialogs')
+  check(ui.editor.diagramFileTypes.filter(t => t.extension === 'pdf').length === 1, 'PDF file type')
+  check(ui.createFileSystemFilters('pdf')[0].extensions[0] === 'pdf', 'prefer current file type')
+  check(ui.createLibraryFileSystemFilters()[0].extensions.join(',') === 'drawiolib,xml','library filters')
+  check(ui.normalizeFilename('v1.2') === 'v1.2.drawio' && ui.normalizeFilename('图纸.pdf') === '图纸.pdf', 'desktop extensions')
+  check(ui.getBaseFilename.call({getCurrentFile:()=>({getTitle:()=>'工作.drawio.PDF'})},true) === '工作','PDF export basename')
+  check(window.desktopIsUnsaved({isModified:()=>false,pdfSaves:[{modified:true}]}), 'pending PDF saves')
+  const searchHelp = ui.actions.get('searchHelp')
+  check(searchHelp.isEnabled() && help[0] === searchHelp.getTitle(), 'Fusion help search')
+  check(!ui.getCurrentFile().isRenamable(), 'desktop title')
   const unit = graph.view.unit
   graph.view.setUnit(unit === mxConstants.POINTS ? mxConstants.INCHES : mxConstants.POINTS)
   check(JSON.parse(localStorage.getItem(mxSettings.key))?.unit === graph.view.unit, 'persist units')
@@ -45,6 +102,9 @@ export async function testMenu(ui, invoke) {
   }
   async function select(cell) {
     graph.clearSelection()
+    // Fusion keeps the modal overlay during its closing animation.
+    for (let i=0; i<40 && ui.isAppMenuBlocked(); i++) await new Promise(resolve=>setTimeout(resolve,25))
+    check(!ui.isAppMenuBlocked(), 'dialog released canvas keyboard focus')
     // AppKit applies a focus request on a subsequent event-loop turn.
     await shortcut(false)
     for (let i=0; i<40 && !graph.isCellSelected(cell); i++) await new Promise(resolve=>setTimeout(resolve,25))
@@ -56,7 +116,7 @@ export async function testMenu(ui, invoke) {
   field.value = 'editing'
   document.body.appendChild(field)
   field.focus()
-  window.desktopMenu('selectAll')
+  window.desktopMenu('edit/selectAll')
   check(field.selectionStart === 0 && field.selectionEnd === field.value.length, 'text selection')
   check(!send('copy', data), 'leave native text editing alone')
   check(!send('paste', data), 'leave paste in focused input alone')
@@ -78,18 +138,45 @@ export async function testMenu(ui, invoke) {
       check(refusal?.includes('不支持此链接类型'), 'native link policy')
     } finally { ui.handleError = handleError }
     await invoke('report',{message:'PASS focus fonts and external link policy'})
+    const picker = window.showOpenFilePicker
+    try {
+      const model = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="embedded" vertex="1" parent="1"><mxGeometry width="35" height="15" as="geometry"/></mxCell></root></mxGraphModel>'
+      for (const embedded of [false,true]) {
+        const content = embedded ? ' content="'+encodeURIComponent(model)+'"' : ''
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"'+content+'><rect width="30" height="20"/></svg>'
+        let releases = 0
+        window.showOpenFilePicker = async () => [{
+          getFile:async () => new File([svg],'shape.SVG',{type:'image/svg+xml'}),release:() => releases++
+        }]
+        await ui.actions.get('import').funct()
+        for (let i=0; i<100 && !graph.getSelectionCell(); i++) await new Promise(resolve=>setTimeout(resolve,25))
+        const imported = graph.getSelectionCell()
+        check(releases === 1 && imported && (embedded ? imported.value === 'embedded' :
+          graph.getCellStyle(imported).shape === 'image' && imported.geometry.width === 60 && imported.geometry.height === 30),
+          'SVG import preserves '+(embedded ? 'embedded diagram' : 'viewport'))
+        graph.removeCells([imported])
+        graph.clearSelection()
+      }
+    } finally { window.showOpenFilePicker = picker }
     const cell = graph.insertVertex(layer, null, label, 20, 20, 140, 45)
     const spell = ui.actions.get('spellCheck')
     const previous = localStorage.getItem('desktop.spellCheck')
+    const alert = ui.alert
+    let notice
+    ui.alert = message => { notice = message }
     try {
       for (const enabled of [false, true]) {
-        if (spell.isSelected() !== enabled) spell.funct()
+        if (spell.isSelected() !== enabled) {
+          spell.funct()
+          check(notice === mxResources.get('restartForChangeRequired'), 'desktop spell check notice')
+        }
         graph.startEditingAtCell(cell)
         check(graph.cellEditor.textarea.spellcheck === enabled, 'label spellcheck')
         check(localStorage.getItem('desktop.spellCheck') === (enabled ? '1' : '0'), 'persist spellcheck')
         graph.stopEditing(true)
       }
     } finally {
+      ui.alert = alert
       if (previous == null) localStorage.removeItem('desktop.spellCheck')
       else localStorage.setItem('desktop.spellCheck', previous)
     }
@@ -115,7 +202,15 @@ export async function testMenu(ui, invoke) {
     graph.removeCells(extra)
     graph.setSelectionCell(cell)
     await invoke('report',{message:'PASS zoom handles, move and undo'})
-    const bytes = await window.desktopMenu('copyAsImage')
+    const writeImage = ui.writeImageToClipboardAsync
+    let pendingImage
+    ui.writeImageToClipboardAsync = function(...args) {
+      return pendingImage = writeImage.apply(this,args)
+    }
+    try { window.desktopMenu('copyAsImage') }
+    finally { ui.writeImageToClipboardAsync = writeImage }
+    check(pendingImage, 'upstream copyAsImage action dispatched')
+    const bytes = await pendingImage
     check(new Uint8Array(bytes).slice(0, 4).join(',') === '137,80,78,71', 'AppKit PNG')
     const image = new DataTransfer()
     image.setData('text/html', '<span>placeholder</span>')

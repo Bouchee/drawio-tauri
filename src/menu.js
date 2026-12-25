@@ -15,28 +15,17 @@ window.installMenu = ui => {
     const copy = {title:ui.getCopyFilename(file),xml:ui.getFileData(true)}
     return invoke('new_window',{copy}).catch(error => ui.handleError({message:String(error)}))
   }
-  const newDiagram = ui.actions.get('new').funct
-  ui.actions.get('new').funct = () => ui.getCurrentFile() ? openWindow('new_window') : newDiagram()
-  ui.actions.get('open').funct = () => openWindow('open_window',{source:ui.getCurrentFile()?.fileHandle?.id ?? null})
   // The Windows desktop File menu closes the document, not the window.
   const confirmDiscard = () => new Promise(resolve => ui.confirm(
     mxResources.get('allChangesLost'), () => resolve('cancel'), () => resolve('discard'),
     mxResources.get('cancel'), mxResources.get('discardChanges'), null,
     () => setTimeout(() => resolve('cancel'), 0)))
-  ui.openRecent = async path => {
-    const entry = await invoke('open_recent',{path})
-    if (!await window.desktopClose(true,confirmDiscard)) {
-      await invoke('release_document',{id:entry.id})
-      return
-    }
-    await window.desktopOpen(entry)
-  }
+  ui.pickFile = () => window.desktopClose(true,confirmDiscard,{})
+  ui.actions.get('open').funct = ui.pickFile
+  ui.openRecent = path => window.desktopClose(true,confirmDiscard,{path})
   ui.actions.get('close').funct = () => window.desktopClose(true, windows ? confirmDiscard : null)
-  ui.actions.addAction('newLibrary...', () => ui.showLibraryDialog(null,null,null,null,App.MODE_DEVICE))
-  ui.actions.addAction('openLibrary...', () => ui.pickLibrary(App.MODE_DEVICE))
   ui.actions.addAction('exit', () => openWindow('quit_editors'))
-  ui.actions.addAction('openDevTools', () => openWindow('developer_tools'))
-  ui.actions.addAction('website...', () => graph.openLink('https://www.drawio.com'))
+  ui.openDevTools = () => openWindow('developer_tools')
   const fullscreen = ui.actions.get('fullscreen')
   let active = false
   const syncFullscreen = toggle => invoke('editor_fullscreen',{toggle})
@@ -47,74 +36,72 @@ window.installMenu = ui => {
   fullscreen.setSelectedCallback(() => active)
   window.addEventListener('resize', () => syncFullscreen(false))
   syncFullscreen(false)
-  const steps = [0.25,0.33,0.5,0.67,0.75,0.8,0.9,1,1.1,1.25,1.5,1.75,2,2.5,3,4,5]
   let zoom = window.initialInterfaceZoom ?? 1
-  const scaleTo = scale => {
+  const scaleTo = direction => {
+    const scale = window.desktopMenus.getZoomFactor(zoom,direction)
     zoom = scale
     return invoke('interface_zoom',{scale}).catch(error => ui.handleError({message:String(error)}))
   }
-  ui.actions.put('desktopZoomIn',new Action('zoomIn',() => scaleTo(steps.find(x => x > zoom + 0.01) ?? 5)))
-  ui.actions.put('desktopZoomOut',new Action('zoomOut',() => scaleTo(steps.findLast(x => x < zoom - 0.01) ?? 0.25)))
-  ui.actions.put('desktopResetZoom',new Action('actualSize',() => scaleTo(1)))
+  ui.desktopZoomIn = () => scaleTo(1)
+  ui.desktopZoomOut = () => scaleTo(-1)
+  ui.desktopResetZoom = () => scaleTo(0)
+  window.installDesktopActions.call(ui,ui,windows,() => openWindow('new_window'))
   ui.actions.get('import').funct = async () => {
+    const current = ui.getCurrentFile()
+    if (!current) return
+    const checkFile = () => {
+      if (ui.getCurrentFile() !== current) throw Error(mxResources.get('fileChanged'))
+    }
     let handle
     try {
       ;[handle] = await window.showOpenFilePicker({purpose:'import'})
-      ui.importFiles([await handle.getFile(true)],null,null,ui.maxImageSize)
+      checkFile()
+      const file = await handle.getFile(true)
+      checkFile()
+      if (!/\.svg$/i.test(file.name)) return await ui.importFiles([file],null,null,ui.maxImageSize)
+      const data = await file.text()
+      checkFile()
+      if (ui.spinner.spin(document.body,mxResources.get('loading'))) {
+        try { window.importDesktopSvg(ui,current,file.name,data) }
+        catch (e) { ui.spinner.stop(); throw e }
+      }
     } catch (error) {
       if (error?.name !== 'AbortError') ui.handleError({message:String(error)})
     } finally { await handle?.release() }
   }
-  for (const [id,key] of Object.entries({new:'N',open:'O',turn:'R'})) {
-    ui.actions.get(id).shortcut = Editor.ctrlKey + '+' + key
-  }
+  // WebKit omits the desktop rotation shortcut for Safari.
+  if (!windows) ui.actions.get('turn').shortcut = Editor.ctrlKey + '+R'
   const menus = ui.menus
-  ui.actions.get('support').funct = () => ui.openLink('https://github.com/jgraph/drawio-desktop/wiki/Getting-Support')
-  ui.isSimpleHelpSearchAvailable = () => !!ui.isSimpleOmnibox?.()
-  menus.put('help',new Menu((menu,parent) => {
-    if (ui.isSimpleHelpSearchAvailable()) menus.addMenuItem(menu,'searchHelp',parent)
-    else menu.addItem(mxResources.get('searchHelp')+'...',null,() => {
-      const dialog = new FilenameDialog(ui,'',mxResources.get('search'),term => {
-        if (term.trim()) ui.searchHelp(term.trim())
-      },mxResources.get('searchHelp'))
-      ui.showDialog(dialog.container,320,80,true,true)
-      dialog.init()
-    },parent)
-    menus.addMenuItems(menu,['-','keyboardShortcuts','quickStart','website','support','-',
-      'desktopResetZoom','desktopZoomIn','desktopZoomOut','-','openDevTools','-','about'],parent)
-  }))
-  menus.put('file',new Menu((menu,parent) => {
-    menus.addMenuItems(menu,['new','open'],parent)
-    menus.addSubmenu('openRecent',menu,parent)
-    if (windows) menus.addMenuItem(menu,'recoverBackup',parent)
-    menus.addMenuItems(menu,['-','synchronize','-','save','saveAs',...(windows ? [] : ['makeCopy']),'-','import'],parent)
-    if (!windows || !(ui.simpleFileMenu && Editor.isSimpleModern() && ui.actions.get('simpleExport'))) {
-      menus.addLastExportItem?.(menu,parent)
-    }
-    menus.addSubmenu('exportAs',menu,parent)
-    if (windows) menu.addSeparator(parent)
-    menus.addSubmenu('embed',menu,parent)
-    menus.addMenuItems(menu,['presentationMode','-','newLibrary','openLibrary'],parent)
-    if (!windows || (ui.getCurrentFile() && ui.fileNode)) menus.addMenuItems(menu,['-','properties'],parent)
-    if (windows) menu.addSeparator(parent)
-    menus.addMenuItems(menu,['pageSetup',...(windows ? [] : ['preview']),'print','-','close','-','exit'],parent)
-  }))
-  const exportMenu = menus.get('exportAs')
-  const populateExport = exportMenu.funct
-  exportMenu.funct = function(menu,parent) {
-    populateExport.apply(this,arguments)
-    menus.addSubmenu('embed',menu,parent)
+  if (!windows) {
+    window.installAppMenuHelpers(ui,{
+      registerMsgListener(name,listener) {
+        if (name === 'appMenuItem') window.activateMenuItem = listener
+      },
+      sendMessage(name,data) {
+        if (name === 'appMenuEdit') return document.execCommand(data)
+        if (name !== 'appMenu') return
+        const {getMenuLabels,readMenus} = window.desktopMenus
+        const entry = readMenus(data)
+        if (!entry) return
+        const labels = getMenuLabels(entry.language ?? urlParams.appLang)
+        invoke('update_menu',{menus:entry.menus,labels,blocked:entry.blocked}).catch(error => {
+          ui.lastAppMenu = null
+          console.error(error)
+        })
+      }
+    })
   }
+  window.installDesktopFileMenu.call(menus,ui)
   const settings = () => ['simpleSettings','configuration'].map(id => ui.actions.get(id))
     .find(action => action?.isVisible() && action.isEnabled())
   window.desktopMenu = command => {
-    if (editingText() && ['undo', 'redo', 'selectAll'].includes(command)) {
-      return document.execCommand(command)
+    if (command.includes('/')) {
+      const [group,key] = command.split('/')
+      return window.activateMenuItem({id:command,command:window.desktopMenus.getEditCommand(group,key)})
     }
+    if (editingText() && ['undo','redo','selectAll'].includes(command)) return document.execCommand(command)
     if (ui.dialog) return
     if (command === 'settings') return settings()?.funct()
-    if (command === 'pdfAutosave') return ui.desktopPdfAutosave()
-    if (command === 'fontBook') return openWindow('font_book')
     if (command === 'new') return openWindow('new_window')
     const action = ui.actions.get(command)
     if (action?.isEnabled()) return action.funct()
@@ -129,61 +116,78 @@ window.installMenu = ui => {
             !blank.inConflictState && !ui.fileLoadedError) blank.addAllSavedStatus()
       })
     }
-    // Reuse the editor key map so a shortcut has only one dispatch path.
-    ui.keyHandler.bindAction(78, true, 'new')
-    ui.keyHandler.bindAction(79, true, 'open')
   } else {
-    // Keep the application-wide menu in sync with the focused editor.
-    const toggles = ['grid', 'guides']
-    const dynamic = ['undo', 'redo', 'duplicate', 'group', 'ungroup', 'copyAsImage', ...toggles]
-    let pending = false
-    function syncMenu() {
-      if (pending) return
-      pending = true
-      queueMicrotask(() => {
-        pending = false
-        const text = editingText()
-        const enabled = dynamic.filter(id => text
-          ? id === 'undo' || id === 'redo'
-          : !ui.dialog && ui.actions.get(id)?.isEnabled())
-        if (!ui.dialog && settings()) enabled.push('settings')
-        const checked = toggles.filter(id => ui.actions.get(id)?.isSelected())
-        invoke('update_menu', {enabled, checked}).catch(console.error)
-      })
-    }
-    for (const id of dynamic) ui.actions.get(id)?.addListener('stateChanged', syncMenu)
-    ui.addListener('gridEnabledChanged', syncMenu)
-    ui.addListener('guidesEnabledChanged', syncMenu)
-    ui.editor.addListener('fileLoaded', syncMenu)
-    ui.editor.addListener('showDialog', syncMenu)
-    ui.editor.addListener('hideDialog', syncMenu)
-    window.addEventListener('focus', syncMenu)
-    document.addEventListener('focusin', syncMenu)
-    document.addEventListener('focusout', syncMenu)
-    syncMenu()
+    // The Tauri menu bar is shared by windows. Return ownership even if this tree did not change.
+    window.addEventListener('focus',() => { ui.lastAppMenu = null })
+    ui.installAppMenu()
+    ui.addListener('languageChanged',() => ui.scheduleAppMenuUpdate())
+    for (const event of ['showDialog','hideDialog']) ui.editor.addListener(event,() => ui.scheduleAppMenuUpdate())
   }
 
-  // Leave normal Cmd+C editable. Use AppKit for PNG because canvas rendering
-  // can outlive the user gesture required by WKWebView's clipboard API.
-  ui.copyImage = async (cells, xml, scale = 4, border = 10, transparent, theme) => {
-    try {
-      const canvas = await new Promise((resolve, reject) => ui.editor.exportToCanvas(
-        resolve, null, null, null, reject, null, null, scale ?? 4,
-        transparent ?? (graph.background == null || graph.background === mxConstants.NONE),
-        null, null, null, border ?? 10, null, null, theme ?? (Editor.isDarkMode() ? 'dark' : 'light'),
-        null, cells.length ? cells : null))
-      const data = ui.createImageDataUri(canvas, xml, 'png').split(',')[1]
-      if (windows) {
-        const png = new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], {type:'image/png'})
-        return await navigator.clipboard.write([new ClipboardItem({'image/png':png})])
-      }
-      return await invoke('copy_png', {data})
-    } catch (error) {
-      ui.handleError({message: error?.message || String(error)})
+  // Use the editor's copyAsImage action and renderer. Only the final PNG write
+  // needs AppKit when WKWebView has lost the keyboard gesture.
+  if (!windows) {
+    const write = ui.writeImageToClipboardAsync
+    ui.writeImageToClipboardAsync = function(createImage,type,success,error) {
+      if (type !== 'image/png') return write.apply(this,arguments)
+      return new Promise(createImage).then(url =>
+        invoke('copy_png',{data:url.slice(url.indexOf(',')+1)}).then(bytes => {
+          success?.()
+          return bytes
+        }, e => error(e,url)), () => {}) // createImage reports its own errors
     }
+
+    // WebKit supplies the text commands. Offer only the upstream image section.
+    let token = 0, items
+    graph.addListener(mxEvent.EDITING_STOPPED, () => { items = null })
+    window.desktopImageMenu = (id,index) => {
+      if (id !== token || !items || (index !== 0 && index !== 1)) return
+      const action = items[index]
+      items = null
+      action.click()
+    }
+    window.addEventListener('contextmenu', event => {
+      const image = event.target
+      if (!items && !(image instanceof HTMLImageElement)) return
+      token = (token + 1) >>> 0 || 1
+      items = null
+      const src = image instanceof HTMLImageElement && image.src
+      const match = src && /^data:(image\/(png|jpeg|gif|webp|svg\+xml))(?:;charset=utf-8)?(?:;base64)?,/i.exec(src)
+      const file = ui.getCurrentFile()
+      const cell = graph.cellEditor.editingCell
+      const id = token
+      const live = () => id === token && !ui.dialog && file && file === ui.getCurrentFile() && file.isEditable() &&
+        graph.isEnabled() && graph.isEditing() && cell === graph.cellEditor.editingCell &&
+        graph.cellEditor.isContentEditing() && graph.cellEditor.textarea?.contains(image) &&
+        image.isConnected && image.isContentEditable && image.src === src && (image.currentSrc || src) === src
+      if (event.isTrusted && !event.defaultPrevented && match && image.naturalWidth && live()) {
+        const fail = error => ui.handleError({message:String(error || mxResources.get('invalidOrMissingFile'))})
+        const template = window.desktopMenus.getContextMenuTemplate({mediaType:'image',selectionText:'',srcURL:src}, {
+          isDestroyed: () => !live(),
+          async downloadURL(url) {
+            const type = match[2].toLowerCase()
+            const ext = type === 'svg+xml' ? 'svg' : type === 'jpeg' ? 'jpg' : type
+            try {
+              // Only the embedded data URL above is accepted. Preserve binary percent escapes.
+              if (url !== src) return
+              const blob = await (await fetch(src)).blob()
+              if (live()) await ui.saveLocalFile(blob,'download.'+ext,match[1],false)
+            } catch (error) { fail(error) }
+          },
+          copyImageAt() {
+            ui.editor.convertImageToDataUri(src, png => {
+              if (!live()) return
+              if (!png.startsWith('data:image/png;base64,')) return fail()
+              ui.writeImageToClipboardAsync(resolve => resolve(png),'image/png',null,fail)
+            },fail,1,true)
+          }
+        },false)
+        items = template.slice(-2)
+      }
+      const labels = items ? items.map(item => item.label.replaceAll('&','')) : []
+      invoke('image_menu',{labels,token}).catch(console.error)
+    })
   }
-  ui.actions.get('copyAsImage').funct = () => ui.copyImage(
-    mxUtils.sortCells(graph.model.getTopmostCells(graph.getSelectionCells())))
 
   // Cocoa can dispatch a menu click without the Meta keydown that arms draw.io's clipboard element.
   const canvas = () => !ui.dialog && !editingText() && graph.isEnabled() && !graph.isMouseDown

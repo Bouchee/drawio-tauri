@@ -1,12 +1,20 @@
 window.installLibraries = (ui,handle) => {
   const invoke = window.__TAURI__.core.invoke
-  const fail = e => {
-    if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)})
+  const fail = (e,title) => {
+    if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)},title)
   }
   const pick = ui.pickLibrary.bind(ui)
   const save = ui.saveLibrary.bind(ui)
   const close = ui.closeLibrary.bind(ui)
   const existing = hash => ui.openLibraries?.find(item => item.file.getHash() === hash)?.file
+
+  // Keep LocalLibrary's storage policy. DesktopLibrary.getHash exposes the path.
+  function desktopLibrary(source,xml,hash) {
+    const file = new LocalLibrary(ui,xml,source.name)
+    file.desktopSource = source
+    file.getHash = () => hash
+    return file
+  }
 
   async function open(source,hash,data) {
     try {
@@ -15,14 +23,11 @@ window.installLibraries = (ui,handle) => {
       if (root.nodeName !== 'mxlibrary' || !Array.isArray(JSON.parse(mxUtils.getTextContent(root)))) {
         throw Error(mxResources.get('notALibraryFile'))
       }
-      const file = new LocalLibrary(ui,xml,source.name)
       hash ??= await invoke('remember_library',{id:source.id})
       const prior = existing(hash)
-      if (prior?.isModified()) throw Error('请先保存已修改的图形库')
-      file.desktopSource = source
-      file.getHash = () => hash
-      ui.loadLibrary(file)
-      if (prior?.desktopSource) await prior.desktopSource.release()
+      if (prior?.isModified()) throw Error(mxResources.get('unsavedChanges'))
+      ui.loadLibrary(desktopLibrary(source,xml,hash))
+      if (prior?.desktopSource && prior.desktopSource !== source) await prior.desktopSource.release()
     } catch (e) {
       await source.release()
       throw e
@@ -35,10 +40,10 @@ window.installLibraries = (ui,handle) => {
   }
 
   ui.pickLibrary = async mode => {
-    if ((mode ?? ui.mode) !== App.MODE_DEVICE) return pick(mode)
+    if (ui.getModeForNewFile(mode) !== App.MODE_DEVICE) return pick(mode)
     try {
       await ui.openDesktopLibrary((await window.showOpenFilePicker({purpose:'openLibrary'}))[0])
-    } catch (e) { fail(e) }
+    } catch (e) { fail(e,mxResources.get('errorLoadingFile')) }
   }
 
   ui.closeLibrary = async file => {
@@ -52,25 +57,28 @@ window.installLibraries = (ui,handle) => {
   }
 
   ui.saveLibrary = async (name,images,file,mode,noSpin,noReload,done) => {
-    if (file ? !(file instanceof LocalLibrary) : (mode ?? ui.mode) !== App.MODE_DEVICE) {
+    if (file ? !(file instanceof LocalLibrary) : ui.getModeForNewFile(mode) !== App.MODE_DEVICE) {
       return save(name,images,file,mode,noSpin,noReload,done)
     }
     const previous = file?.desktopSource
-    let target
+    let target, replaced
     try {
       const xml = ui.createLibraryDataFromImages(images)
       target = previous && name === file.getTitle() ? previous :
-        await window.showSaveFilePicker({purpose:'saveLibrary',suggestedName:name || 'Library.xml'})
+        await window.showSaveFilePicker({purpose:'saveLibrary',suggestedName:name || ui.defaultLibraryName + '.xml'})
+      if (target !== previous && target.path && ui.openLibraries?.some(({file:other}) =>
+        other !== file && other.desktopSource?.path === target.path && other.isModified())) {
+        throw Error(mxResources.get('unsavedChanges'))
+      }
       const writer = await target.createWritable()
       await writer.write(xml)
       await writer.close()
       if (target !== previous) {
         const hash = await invoke('remember_library',{id:target.id})
-        if (file && hash !== file.getHash()) await ui.closeLibrary(file)
-        if (previous && hash === file.getHash()) await previous.release()
-        file = new LocalLibrary(ui,xml,target.name)
-        file.desktopSource = target
-        file.getHash = () => hash
+        replaced = file && hash === file.getHash() ? file : existing(hash)
+        if (replaced !== file && replaced?.isModified()) throw Error(mxResources.get('unsavedChanges'))
+        if (file && replaced !== file) await ui.closeLibrary(file)
+        file = desktopLibrary(target,xml,hash)
         noReload = false
       }
       file.setData(xml)
@@ -78,9 +86,10 @@ window.installLibraries = (ui,handle) => {
       file.setModified(ui.createLibraryDataFromImages(images) !== xml)
       if (!noSpin) ui.hideDialog(true)
       if (!noReload) ui.libraryLoaded(file,images)
+      if (replaced?.desktopSource && replaced.desktopSource !== target) await replaced.desktopSource.release()
     } catch (e) {
       if (target && target !== previous) await target.release()
-      fail(e)
+      fail(e,mxResources.get('errorSavingFile'))
     } finally { done?.() }
   }
 

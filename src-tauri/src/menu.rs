@@ -1,132 +1,362 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 use tauri::{
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, SubmenuBuilder, WINDOW_SUBMENU_ID},
+    menu::{
+        CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, SubmenuBuilder,
+        HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
+    },
     AppHandle, Manager, Wry,
 };
 
-pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
-    let action =
-        |id: &str, label: &str, key: &str| MenuItem::with_id(app, id, label, true, Some(key));
-    let app_menu = SubmenuBuilder::with_id(app, "application", "draw.io Tauri")
-        .about(None)
-        .separator()
-        .item(&action("settings", "设置…", "CmdOrCtrl+Comma")?)
-        .separator()
-        .services()
-        .separator()
-        .hide()
-        .hide_others()
-        .show_all()
-        .separator()
-        .quit()
-        .build()?;
-    let file = SubmenuBuilder::new(app, "文件")
-        .item(&action("new", "新建窗口", "CmdOrCtrl+N")?)
-        .item(&action("open", "打开…", "CmdOrCtrl+O")?)
-        .text("openFromUrl", "从网址打开图纸…")
-        .text("importFromUrl", "从网址导入…")
-        .text("openLibraryFromUrl", "从网址打开图形库…")
-        .text("newLibrary", "新建本地图形库…")
-        .text("openLibrary", "打开本地图形库…")
-        .text("recentFiles", "最近打开…")
-        .text("synchronize", "同步磁盘文件…")
-        .text("recoverBackup", "恢复上一版…")
-        .text("pdfAutosave", "PDF 自动保存设置…")
-        .close_window_with_text("关闭窗口")
-        .separator()
-        .item(&action("save", "保存", "CmdOrCtrl+S")?)
-        .item(&action("saveAs", "另存为…", "CmdOrCtrl+Shift+S")?)
-        .text("makeCopy", "创建图纸副本")
-        .separator()
-        .text("exportPng", "导出 PNG…")
-        .text("exportSvg", "导出 SVG…")
-        .text("exportPdf", "导出 PDF…")
-        .text("preview", "预览…")
-        .item(&action("print", "打印…", "CmdOrCtrl+P")?)
-        .build()?;
-    let edit = SubmenuBuilder::with_id(app, "editing", "编辑")
-        .item(&action("undo", "撤销", "CmdOrCtrl+Z")?)
-        .item(&action("redo", "重做", "CmdOrCtrl+Shift+Z")?)
-        .separator()
-        .cut_with_text("剪切")
-        .copy_with_text("复制")
-        .item(&action(
-            "copyAsImage",
-            "复制为 PNG 图片",
-            "CmdOrCtrl+Alt+X",
-        )?)
-        .paste_with_text("粘贴")
-        .item(&action("duplicate", "创建副本", "CmdOrCtrl+D")?)
-        .item(&action("turn", "旋转", "CmdOrCtrl+R")?)
-        .item(&action("group", "组合", "CmdOrCtrl+G")?)
-        .item(&action("ungroup", "取消组合", "CmdOrCtrl+Shift+U")?)
-        .item(&action("selectAll", "全选", "CmdOrCtrl+A")?)
-        .build()?;
-    let view = SubmenuBuilder::with_id(app, "view", "显示")
-        .item(&action("zoomIn", "放大", "CmdOrCtrl+Equal")?)
-        .item(&action("zoomOut", "缩小", "CmdOrCtrl+Minus")?)
-        .item(&action("resetView", "实际大小", "CmdOrCtrl+0")?)
-        .text("fitWindow", "适应窗口")
-        .separator()
-        .item(&CheckMenuItem::with_id(
+type Labels = HashMap<String, String>;
+
+#[derive(Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    id: String,
+    key: String,
+    label: String,
+    accelerator: String,
+    items: Option<Vec<Entry>>,
+    enabled: Option<bool>,
+    checked: bool,
+    checkable: bool,
+    separator: bool,
+}
+
+// Only editor paths can become commands. Bare IDs belong to the native host.
+fn valid_entries<'a>(items: &'a [Entry], parent: &str, seen: &mut HashSet<&'a str>) -> bool {
+    items.iter().all(|item| {
+        if item.separator {
+            return !parent.is_empty();
+        }
+        let path = if parent.is_empty() {
+            item.items.is_some() && item.id == item.key && !item.id.contains('/')
+        } else {
+            item.id
+                .strip_prefix(parent)
+                .is_some_and(|tail| tail.starts_with('/') && tail.len() > 1)
+        };
+        path && !item.id.is_empty()
+            && !item.label.is_empty()
+            && seen.insert(&item.id)
+            && item
+                .items
+                .as_ref()
+                .is_none_or(|children| valid_entries(children, &item.id, seen))
+    })
+}
+
+#[derive(Default, PartialEq)]
+struct Bar {
+    owner: String,
+    menus: Vec<Entry>,
+    labels: Labels,
+    blocked: bool,
+}
+
+// app-menu.js normalizes shortcuts before IPC. Accept only its Command combinations.
+fn accelerator(value: &str) -> Option<String> {
+    let rest = value.strip_prefix("Command+")?;
+    let key = rest.strip_prefix("Control+").unwrap_or(rest);
+    let key = key.strip_prefix("Alt+").unwrap_or(key);
+    let key = key.strip_prefix("Shift+").unwrap_or(key);
+    matches!(key.as_bytes(), [b'A'..=b'Z' | b'0'..=b'9' | b',' | b'.']).then(|| {
+        value
+            .replace("Command+", "Cmd+")
+            .replace("Control+", "Ctrl+")
+    })
+}
+
+impl Bar {
+    fn label<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
+        self.labels.get(key).map(String::as_str).unwrap_or(fallback)
+    }
+
+    fn zoom(&self, app: &AppHandle) -> tauri::Result<Submenu<Wry>> {
+        SubmenuBuilder::with_id(
             app,
-            "grid",
-            "网格",
-            true,
-            false,
-            Some("CmdOrCtrl+Shift+G"),
-        )?)
-        .check("guides", "参考线")
-        .text("fontBook", "打开字体册…")
-        .separator();
-    let view = view.fullscreen_with_text("切换全屏").build()?;
-    let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "窗口")
-        .minimize_with_text("最小化")
-        .maximize_with_text("缩放")
-        .build()?;
-    Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
+            "interfaceSize",
+            self.label("interfaceSize", "Interface Size"),
+        )
+        .text("desktopResetZoom", self.label("actualSize", "Actual Size"))
+        .text("desktopZoomIn", self.label("zoomIn", "Zoom In"))
+        .text("desktopZoomOut", self.label("zoomOut", "Zoom Out"))
+        .build()
+    }
+
+    fn submenu(
+        &self,
+        app: &AppHandle,
+        group: &Entry,
+        top: bool,
+        used: &mut HashSet<String>,
+    ) -> tauri::Result<Submenu<Wry>> {
+        let id = if top && group.key == "help" {
+            HELP_SUBMENU_ID
+        } else {
+            &group.id
+        };
+        let mut menu = SubmenuBuilder::with_id(app, id, group.label.replace('&', "&&"))
+            .enabled(top || group.enabled != Some(false));
+        let mut separator = false;
+        let mut any = false;
+        let mut close = false;
+        let mut fullscreen = self.label("fullScreen", "Toggle Full Screen");
+        for item in group.items.iter().flatten() {
+            if item.separator {
+                separator = any;
+                continue;
+            }
+            let key = item.key.as_str();
+            if matches!(key, "exit" | "simpleSettings") {
+                continue;
+            }
+            if top && group.key == "view" && key == "fullscreen" {
+                fullscreen = &item.label;
+                continue;
+            }
+            if separator {
+                menu = menu.separator();
+                separator = false
+            }
+            any = true;
+            if item.items.is_some() {
+                menu = menu.item(&self.submenu(app, item, false, used)?);
+                continue;
+            }
+            // Electron converts trailing dots to the standard Mac menu ellipsis.
+            let label = item.label.replace('&', "&&");
+            let label = match label.strip_suffix("...") {
+                Some(text) if group.key != "openRecent" => format!("{text}…"),
+                _ => label,
+            };
+            if top && group.key == "file" && key == "close" {
+                menu = menu.close_window_with_text(label);
+                close = true;
+                continue;
+            }
+            let edit = if top && group.key == "edit" { key } else { "" };
+            let shortcut = match edit {
+                "cut" => {
+                    menu = menu.cut_with_text(label);
+                    continue;
+                }
+                "copy" => {
+                    menu = menu.copy_with_text(label);
+                    continue;
+                }
+                "paste" => {
+                    menu = menu.paste_with_text(label).item(
+                        &PredefinedMenuItem::paste_and_match_style(
+                            app,
+                            Some(self.label("pasteAndMatchStyle", "Paste and Match Style")),
+                        )?,
+                    );
+                    continue;
+                }
+                "undo" => Some("Cmd+Z".to_owned()),
+                "redo" => Some("Cmd+Shift+Z".to_owned()),
+                "selectAll" => Some("Cmd+A".to_owned()),
+                _ => match key {
+                    "zoomIn" => Some("Cmd+Equal".to_owned()),
+                    "zoomOut" => Some("Cmd+Minus".to_owned()),
+                    _ => accelerator(&item.accelerator)
+                        .filter(|s| !matches!(s.as_str(), "Cmd+Z" | "Cmd+Shift+Z" | "Cmd+A")),
+                },
+            }
+            .filter(|s| used.insert(s.clone()));
+            let enabled = matches!(edit, "undo" | "redo" | "selectAll")
+                || (!self.blocked && item.enabled != Some(false));
+            menu = if item.checkable {
+                menu.item(&CheckMenuItem::with_id(
+                    app,
+                    item.id.as_str(),
+                    label,
+                    enabled,
+                    item.checked,
+                    shortcut,
+                )?)
+            } else {
+                menu.item(&MenuItem::with_id(
+                    app,
+                    item.id.as_str(),
+                    label,
+                    enabled,
+                    shortcut,
+                )?)
+            };
+        }
+        if top && group.key == "file" && !close {
+            if any {
+                menu = menu.separator()
+            }
+            menu = menu.close_window_with_text(self.label("close", "Close Window"));
+        }
+        if top && group.key == "view" {
+            if any {
+                menu = menu.separator()
+            }
+            menu = menu.item(&self.zoom(app)?).fullscreen_with_text(fullscreen);
+        }
+        menu.build()
+    }
+
+    fn render(&self, app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+        let application = SubmenuBuilder::with_id(app, "application", "draw.io Tauri")
+            .about_with_text(
+                self.label("about", "About draw.io Tauri"),
+                Some(tauri::menu::AboutMetadata {
+                    // muda maps short_version to AppKit's build number.
+                    short_version: Some(String::new()),
+                    ..Default::default()
+                }),
+            )
+            .separator()
+            .item(&MenuItem::with_id(
+                app,
+                "settings",
+                self.label("settings", "Settings…"),
+                !self.blocked,
+                Some("Cmd+Comma"),
+            )?)
+            .separator()
+            .services_with_text(self.label("services", "Services"))
+            .separator()
+            .hide_with_text(self.label("hide", "Hide draw.io Tauri"))
+            .hide_others_with_text(self.label("hideOthers", "Hide Others"))
+            .show_all_with_text(self.label("showAll", "Show All"))
+            .separator()
+            // AppKit's predefined terminate: bypasses the editor's pending-save check.
+            .item(&MenuItem::with_id(
+                app,
+                "quit",
+                self.label("quit", "Quit draw.io Tauri"),
+                true,
+                Some("Cmd+Q"),
+            )?)
+            .build()?;
+        let mut window =
+            SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, self.label("window", "Window"))
+                .minimize_with_text(self.label("minimize", "Minimize"))
+                .maximize_with_text(self.label("zoom", "Zoom"));
+        if !self.menus.iter().any(|m| m.key == "view") {
+            window = window.separator().item(&self.zoom(app)?)
+        }
+        let mut window = Some(
+            window
+                .separator()
+                .bring_all_to_front_with_text(self.label("front", "Bring All to Front"))
+                .build()?,
+        );
+        let bar = Menu::with_items(app, &[&application])?;
+        let mut used = HashSet::from(
+            [
+                "Cmd+Q",
+                "Cmd+W",
+                "Cmd+H",
+                "Cmd+Alt+H",
+                "Cmd+Ctrl+F",
+                "Cmd+,",
+                "Cmd+M",
+                "Cmd+Alt+Shift+V",
+                "Cmd+X",
+                "Cmd+C",
+                "Cmd+V",
+            ]
+            .map(str::to_owned),
+        );
+        for group in &self.menus {
+            if group.key == "help" {
+                if let Some(window) = window.take() {
+                    bar.append(&window)?
+                }
+            }
+            bar.append(&self.submenu(app, group, true, &mut used)?)?;
+        }
+        if let Some(window) = window {
+            bar.append(&window)?
+        }
+        Ok(bar)
+    }
+}
+
+pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    app.manage(Mutex::new(Bar::default()));
+    Bar::default().render(app)
 }
 
 #[tauri::command]
 pub fn update_menu(
     window: tauri::WebviewWindow,
-    enabled: Vec<String>,
-    checked: Vec<String>,
+    menus: Vec<Entry>,
+    labels: Labels,
+    blocked: bool,
 ) -> Result<(), String> {
+    if !valid_entries(&menus, "", &mut HashSet::new()) {
+        return Err("Invalid editor menu".into());
+    }
+    let app = window.app_handle();
+    let bar = Bar {
+        owner: window.label().to_string(),
+        menus,
+        labels,
+        blocked,
+    };
     if !window.is_focused().map_err(|e| e.to_string())? {
+        #[cfg(debug_assertions)]
+        if std::env::var("DRAWIO_SMOKE_TEST").as_deref() == Ok("1") {
+            TEST_BARS.with(|bars| bars.borrow_mut().insert(bar.owner.clone(), bar));
+        }
         return Ok(());
     }
-    let menu = window.app_handle().menu().ok_or("Missing menu")?;
-    for (group, ids) in [
-        ("application", &["settings"][..]),
-        (
-            "editing",
-            &[
-                "undo",
-                "redo",
-                "duplicate",
-                "group",
-                "ungroup",
-                "copyAsImage",
-            ][..],
-        ),
-        ("view", &["grid", "guides"][..]),
-    ] {
-        let submenu = menu.get(group).ok_or("Missing submenu")?;
-        let submenu = submenu.as_submenu().ok_or("Invalid submenu")?;
-        for &id in ids {
-            let item = submenu.get(id).ok_or("Missing action")?;
-            let active = enabled.iter().any(|key| key == id);
-            if let Some(toggle) = item.as_check_menuitem() {
-                toggle
-                    .set_checked(checked.iter().any(|key| key == id))
-                    .map_err(|e| e.to_string())?;
-                toggle.set_enabled(active).map_err(|e| e.to_string())?;
-            } else if let Some(action) = item.as_menuitem() {
-                action.set_enabled(active).map_err(|e| e.to_string())?;
-            }
-        }
+    show(app, bar)
+}
+
+fn show(app: &AppHandle, bar: Bar) -> Result<(), String> {
+    let cache = app.state::<Mutex<Bar>>();
+    if *cache.lock().map_err(|e| e.to_string())? == bar {
+        return Ok(());
     }
+    let menu = bar.render(app).map_err(|e| e.to_string())?;
+    app.set_menu(menu).map_err(|e| e.to_string())?;
+    *cache.lock().map_err(|e| e.to_string())? = bar;
     Ok(())
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static TEST_BARS: std::cell::RefCell<HashMap<String,Bar>> = std::cell::RefCell::default();
+}
+
+#[test]
+fn editor_paths() {
+    let mut tree:Vec<Entry>=serde_json::from_str(r#"[{"id":"file","key":"file","label":"File","items":[{"id":"file/open","label":"Open"},{"separator":true},{"id":"file/save","label":"Save"}]}]"#).unwrap();
+    assert!(valid_entries(&tree, "", &mut HashSet::new()));
+    for id in ["settings", "quit", "edit/open", "file/open"] {
+        tree[0].items.as_mut().unwrap()[2].id = id.into();
+        assert!(!valid_entries(&tree, "", &mut HashSet::new()));
+    }
+}
+
+#[test]
+fn editor_shortcuts() {
+    assert_eq!(
+        accelerator("Command+Shift+S").as_deref(),
+        Some("Cmd+Shift+S")
+    );
+    assert_eq!(accelerator("Command+Alt+X").as_deref(), Some("Cmd+Alt+X"));
+    for key in [
+        "D",
+        "Ctrl+A",
+        "Command+Command+S",
+        "Command+Delete",
+        "Command+foo+A",
+    ] {
+        assert_eq!(accelerator(key), None)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -167,6 +397,9 @@ pub fn copy_png(data: String) -> Result<tauri::ipc::Response, String> {
 static TEST_FOCUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub fn dispatch(app: &AppHandle, event: MenuEvent) {
+    if event.id().as_ref() == "quit" {
+        return crate::mac::quit_editors(app.clone());
+    }
     let focused = app
         .webview_windows()
         .into_values()
@@ -180,6 +413,10 @@ pub fn dispatch(app: &AppHandle, event: MenuEvent) {
             .and_then(|id| app.get_webview_window(&id))
     });
     if let Some(window) = focused {
+        let bar = app.state::<Mutex<Bar>>();
+        if !bar.lock().is_ok_and(|bar| bar.owner == window.label()) {
+            return;
+        }
         let command = serde_json::json!(event.id().as_ref());
         if let Err(error) = window.eval(format!("window.desktopMenu?.({command})")) {
             eprintln!("Menu dispatch failed: {error}");
@@ -197,7 +434,7 @@ pub fn test_menu_key(window: tauri::WebviewWindow, settings: bool) -> Result<(),
     }
     let app =
         NSApplication::sharedApplication(objc2::MainThreadMarker::new().ok_or("Not main thread")?);
-    let menu = app.mainMenu().ok_or("Missing menu")?;
+
     // Opening a second window does not guarantee AppKit transferred focus.
     if app.keyWindow().is_some() && !window.is_focused().map_err(|e| e.to_string())? {
         window.set_focus().map_err(|e| e.to_string())?;
@@ -210,12 +447,23 @@ pub fn test_menu_key(window: tauri::WebviewWindow, settings: bool) -> Result<(),
     } else {
         // A locked session cannot grant key status. Supply only the missing focus, not the menu action.
         eprintln!("TEST simulated focus {}", window.label());
+        if let Some(bar) = TEST_BARS.with(|bars| bars.borrow_mut().remove(window.label())) {
+            show(window.app_handle(), bar)?;
+        }
         *TEST_FOCUS.lock().unwrap() = Some(window.label().into());
         0
     };
+    if !window
+        .state::<Mutex<Bar>>()
+        .lock()
+        .is_ok_and(|bar| bar.owner == window.label())
+    {
+        return Err("Wrong focused window".into());
+    }
     let key = NSString::from_str(if settings { "," } else { "a" });
     let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.0,number,None,&key,&key,false,if settings {43} else {0}).ok_or("No key event")?;
+    let menu = app.mainMenu().ok_or("Missing menu")?;
     if !menu.performKeyEquivalent(&event) {
         return Err("Missing menu shortcut".into());
     }

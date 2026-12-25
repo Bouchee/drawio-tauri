@@ -14,7 +14,7 @@ test('defaults respect the user and enforced editor values survive failure then 
   }
   const apply = (defaults={}, enforced={}, incomplete=false) => {
     const editorPolicy = {defaults,enforced,incomplete,decided:[]}
-    runInNewContext(script('company'),{window:{editorPolicy},localStorage})
+    runInNewContext(readFileSync(new URL('../../dist/company.js',import.meta.url),'utf8'),{window:{editorPolicy},localStorage})
     return JSON.parse(values.get('.configuration'))
   }
   assert.deepEqual(apply({defaultGridSize:21,zoomWheel:true}),{defaultGridSize:11,zoomWheel:true})
@@ -29,7 +29,9 @@ test('window polling follows Save As, releases on hide and does not affect a sec
     const calls = [], timers = new Set(), events = {}
     const file = {fileHandle:{id:1}}
     const window = {
+      installRecentMenu(){}, installRecovery(){},
       __TAURI__:{core:{invoke:async (name,args) => {
+        if (name === 'recent_files') return []
         if (name === 'changed') calls.push(args.id)
         return false
       }}},
@@ -43,7 +45,7 @@ test('window polling follows Save As, releases on hide and does not affect a sec
     window.installSync({
       getCurrentFile:()=>file, editor:{addListener(){},graph:{isEditing:()=>false}},
       menus:{put(){}}, actions:{get:()=>({}),addAction(){return {}}}
-    })
+    },null,window.__TAURI__.core.invoke)
     return {events,calls,file,timers,tick:()=>Promise.all([...timers].map(fn=>fn()))}
   }
   const a=editor(), b=editor()

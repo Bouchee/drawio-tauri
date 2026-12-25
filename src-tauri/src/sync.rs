@@ -72,7 +72,7 @@ impl Files {
     fn reopen(&mut self, id: usize, backup: bool) -> Result<Entry, String> {
         let doc = self.document(id)?;
         if doc.backup {
-            return Err("Backup is read-only".into());
+            return Err("mx:readOnly".into());
         }
         let path = if backup {
             doc.backup_path()
@@ -84,12 +84,7 @@ impl Files {
         let fresh = self.document(entry.id)?;
         if fresh.stamp.is_none() {
             self.docs.remove(&entry.id);
-            return Err(if backup {
-                "没有可恢复的备份"
-            } else {
-                "磁盘文件已移走"
-            }
-            .into());
+            return Err("mx:fileNotFound".into());
         }
         fresh.backup = backup;
         fresh.listed = true;
@@ -130,12 +125,12 @@ impl Document {
 
     pub(crate) fn save(&mut self, bytes: &[u8], keep_backup: bool) -> io::Result<()> {
         if self.backup {
-            return Err(io::Error::other("Backup is read-only"));
+            return Err(io::Error::other("mx:readOnly"));
         }
         if self.path.is_file() && !self.writable() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "文件不可写，请另存为",
+                "mx:errorSavingFileForbidden",
             ));
         }
         let written = commit(&self.path, self.baseline.as_deref(), bytes, keep_backup)?;
@@ -211,7 +206,7 @@ pub(crate) fn open_recent(
         .contains(&path)
         || stamp(&path).map_err(|e| e.to_string())?.is_none()
     {
-        return Err("最近文件已移走或从列表中清除".into());
+        return Err("mx:fileNotFoundOrDenied".into());
     }
     editor(&mut store.lock().unwrap(), &window)?.register(path)
 }
@@ -251,7 +246,7 @@ pub(crate) fn write_document(
     let doc = editor(&mut map, &window)?.document(id)?;
     let launch = window.state::<crate::mac::Launch>();
     if launch.settings.protects(&doc.path) {
-        return Err("Company configuration is read-only".into());
+        return Err("mx:readOnly".into());
     }
     let policy = &launch.settings.desktop["desktop.backup"];
     let backup = if policy["locked"] == true {

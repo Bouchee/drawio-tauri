@@ -1,7 +1,7 @@
 # draw.io Tauri for macOS and Windows
 
 An independent desktop client for editing `.drawio` files on Apple Silicon and Windows x64.
-It runs draw.io 33.0.6 in WKWebView or WebView2. Rust handles local files,
+It runs draw.io 33.0.9 in WKWebView or WebView2. Rust handles local files,
 recovery, native menus and command-line exports.
 
 **Source release** · [Build instructions](BUILD.md) · [中文使用指南](docs/usage.zh-CN.md) · [Releases](https://github.com/Bouchee/drawio-tauri/releases)
@@ -9,7 +9,7 @@ recovery, native menus and command-line exports.
 ## Build
 
 Install Xcode Command Line Tools, Rust stable, and Node.js with npm. Copy the
-[official draw.io 33.0.6 app](https://github.com/jgraph/drawio-desktop/releases/tag/v33.0.6)
+[official draw.io 33.0.9 app](https://github.com/jgraph/drawio-desktop/releases/tag/v33.0.9)
 to `/Applications`. The build reads Fusion resources and the HTML export module from the signed app.
 The finished client runs independently of Electron.
 
@@ -30,7 +30,7 @@ Both installers are built locally. GitHub releases contain source and build inst
 ## Working with diagrams
 
 - Open and save local diagrams, import Visio and Mermaid files, and manage local shape libraries.
-- Export SVG, PNG and vector PDF. Include the diagram data to reopen a PDF in the editor.
+- Export SVG, PNG and vector PDF. The PDF dialog includes editable diagram data by default. Clear **Include a copy of my diagram** before sharing a PDF without its source.
 - Recover unsaved work after a crash. Automatic backup keeps the previous version by default. Set the draft interval to zero to disable draft writes.
 
 Saving an editable PDF rewrites the document. Keep the original if it contains signatures or third-party annotations.
@@ -59,7 +59,7 @@ or application updates. For other platforms, see
 This project is independent of JGraph. The Tauri desktop code and native
 Rust MCP host use [GPL-3.0-only](LICENSE). The upstream draw.io MCP
 drawing modules use [AGPL-3.0-only](mcp/LICENSE).
-The [upstream editor](https://github.com/jgraph/drawio/tree/v33.0.6)
+The [upstream editor](https://github.com/jgraph/drawio/tree/v33.0.9)
 and third-party assets retain their respective licenses.
 
 ## Local MCP server

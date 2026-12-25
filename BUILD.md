@@ -3,12 +3,29 @@
 ## Prerequisites
 
 - An Apple Silicon Mac with Xcode Command Line Tools, Git, Rust stable and Node.js with npm.
-- The official [draw.io 33.0.6 macOS app](https://github.com/jgraph/drawio-desktop/releases/tag/v33.0.6).
+- The official [draw.io 33.0.9 macOS app](https://github.com/jgraph/drawio-desktop/releases/tag/v33.0.9).
   Copy `draw.io.app` from the disk image to `/Applications`.
 
-The public editor sources omit the Fusion theme. The build verifies the official
-app's signature, version and resource hashes before copying the required frontend
-files and the HTML export module into the local build. The source release contains no extracted Fusion files.
+Both platforms use the web assets from their signed desktop release. The build
+checks the signature, version and SHA-256 of each extracted file. It checks
+ElectronApp.js against the pinned editor and reuses its file actions, recent
+files, PDF autosave and menu events. Menus.js supplies desktop preferences,
+Help and zoom actions. The signed app supplies menu-labels.js, app-menu.js,
+company-storage.js, export-title.js, print-options.js, context-menu.js and html-export.js. The editor's own
+PrintDialog handles print and PDF options, presets and preview. The signed
+getPrintOptions function supplies paper dimensions and orientation. macOS
+passes the rendered PDF sheets to PDFKit. Windows calls WebView2 ShowPrintUI with
+COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM to open the Windows print dialog.
+CSS sets the page layout. The printer driver controls paper preferences.
+The signed main process supplies the native close prompt and button order. ElectronApp.js supplies the PDF reader fallback and desktop dialog flags. Keep extracted resources out of source releases.
+
+Before running Cargo directly, run `npm run prepare:web`. It extracts the editor
+keys from the signed company-config.js for Rust. Review any key changes before
+updating the allowlist digest in scripts/fusion.mjs. The native loader retains
+its source permissions and separate desktop settings.
+When updating the editor, check the extraction boundaries in scripts/prepare.mjs.
+Run the asset tests against the new release on both platforms. Verify native
+menus with a blank window, a bound file and a modal dialog.
 If the official app is elsewhere, set `DRAWIO_FUSION_APP` to its full `.app` path.
 
 The build uses macOS disk image tools and SetFile from Xcode Command Line Tools.
@@ -18,15 +35,15 @@ If the output already exists, use the new release/build.* directory printed by t
 ## Get the source
 
 For the current branch, follow the [README](README.md).
-For the 33.0.6 source archive, verify SHA256SUMS, extract the archive
+For the 33.0.9 source archive, verify SHA256SUMS, extract the archive
 and fetch the matching editor before proceeding to **Build and run**.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-tar -xzf drawio-tauri-33.0.6-source.tar.gz
-cd drawio-tauri-33.0.6
-git clone --depth 1 --branch v33.0.6 https://github.com/jgraph/drawio.git drawio
-test "$(git -C drawio rev-parse HEAD)" = d2c1132c3aa9419de52377d4e80412d9f55578e0
+tar -xzf drawio-tauri-33.0.9-source.tar.gz
+cd drawio-tauri-33.0.9
+git clone --depth 1 --branch v33.0.9 https://github.com/jgraph/drawio.git drawio
+test "$(git -C drawio rev-parse HEAD)" = cdf72adce764bcc945fab900b1213df3013418ec
 ```
 
 The packaging step builds the locked Rust MCP crate and verifies SHA-256 digests of the
@@ -58,8 +75,8 @@ To package an existing release build again, run `npm run postbuild`.
 
 ```sh
 cd release  # For repeated builds, use the printed output directory.
-shasum -a 256 -c drawio-tauri-33.0.6-macos-arm64.dmg.sha256
-open drawio-tauri-33.0.6-macos-arm64.dmg
+shasum -a 256 -c drawio-tauri-33.0.9-macos-arm64.dmg.sha256
+open drawio-tauri-33.0.9-macos-arm64.dmg
 cd ..
 ```
 
@@ -83,7 +100,7 @@ to verify draft recovery. It substitutes file pickers and close confirmations.
 
 Use Windows x64 with Git Bash, Node.js, npm, the Rust GNU toolchain, and MinGW-w64.
 Put Git Bash and the MinGW-w64 compiler, assembler and resource compiler on PATH.
-Install the signed Windows edition of draw.io 33.0.6. Keep the drawio submodule at the pinned revision.
+Install the signed Windows edition of draw.io 33.0.9. Keep the drawio submodule at the pinned revision.
 
 Run these commands in PowerShell. Adjust the installation directory if needed.
 
@@ -93,13 +110,13 @@ $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 npm ci
 npm run prepare:web
 npm test
-npm run smoke -- --windows --close-only
+npm run smoke -- --windows
 npm run build:windows
 ```
 
 The build checks the publisher, product version, signed archive header hash and individual resource hashes.
 If verification fails, check the installation path and version. The build requires the original signed files.
-The installer and checksum are in `release/`. The focused smoke test checks Windows shortcuts, wheel classification and unsaved changes.
+The installer and checksum are in `release/`. The Windows smoke test checks shortcuts, wheel classification, unsaved changes, libraries, synchronization, imports, and editable PDF export. Add --close-only for the shorter close and keyboard checks.
 
 ## Windows x64 installer from macOS
 

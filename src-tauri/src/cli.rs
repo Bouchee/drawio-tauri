@@ -37,6 +37,9 @@ pub struct Args {
     /// Per-file timeout in seconds (0 disables it)
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=86400))]
     timeout: u64,
+    /// Deprecated. An explicit --theme takes precedence.
+    #[arg(long,value_parser=["auto","light","dark"])]
+    svg_theme: Option<String>,
     #[command(flatten)]
     pub options: Options,
     pub inputs: Vec<PathBuf>,
@@ -98,8 +101,9 @@ pub struct Options {
     uncompressed: bool,
     #[arg(long,default_value="diagram",value_parser=["page","diagram"])]
     size: String,
-    #[arg(long,visible_alias="svg-theme",default_value="auto",value_parser=["auto","light","dark"])]
-    theme: String,
+    /// Theme of the exported image (default auto)
+    #[arg(long,value_parser=["auto","light","dark"])]
+    theme: Option<String>,
     #[arg(long,default_value="auto",value_parser=["auto","light","dark"])]
     html_theme: String,
     #[arg(long,default_value="auto",value_parser=["auto","blank","self"])]
@@ -199,6 +203,9 @@ fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
 impl Batch {
     fn plan(mut args: Args) -> io::Result<Self> {
         let opt = &mut args.options;
+        if opt.theme.is_none() {
+            opt.theme = args.svg_theme.take();
+        }
         if let Some(range) = &opt.range {
             let err = || invalid("Expected --page-range 1..3");
             let (a, b) = range.split_once("..").ok_or_else(err)?;
@@ -347,6 +354,7 @@ fn cli_job(
         .to_string_lossy()
         .to_string()
         .into();
+    value["outputName"] = serde_json::json!(job.output.file_name().unwrap().to_string_lossy());
     value["data"] = STANDARD
         .encode(fs::read(&job.input).map_err(|e| e.to_string())?)
         .into();

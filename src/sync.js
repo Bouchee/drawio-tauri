@@ -1,5 +1,4 @@
-window.installSync = (ui, handle) => {
-  const invoke = window.__TAURI__.core.invoke
+window.installSync = (ui, handle,invoke) => {
   const graph = ui.editor.graph
   const fail = error => ui.handleError({message: String(error?.message || error)})
   const active = file => ui.getCurrentFile() === file && !file.savingFile && !ui.dialog && !graph.isEditing() && !graph.isMouseDown
@@ -7,52 +6,46 @@ window.installSync = (ui, handle) => {
   let warned
 
   let paths = []
-  const refresh = () => invoke('recent_files').then(list => { paths = list }).catch(fail)
-  ui.editor.addListener('fileLoaded',refresh)
+  const refresh = () => invoke('recent_files').then(list => {
+    // App.addRecent displays ten items. Preserve the existing on-disk history.
+    paths = list.slice(0,10)
+    ui.scheduleAppMenuUpdate?.()
+  }).catch(fail)
+  ui.editor.addListener('fileLoaded',() => {
+    refresh()
+    const file = ui.getCurrentFile()
+    if (file?.recordOwnState && !file.ownStateHashes) {
+      file.recordOwnState()
+      file.addListener('contentChanged', () => file.recordOwnState())
+    }
+  })
   window.addEventListener('focus',refresh)
   refresh()
-  ui.menus.put('openRecent',new Menu((menu,parent) => {
-    for (const path of paths) {
-      menu.addItem(path,null,() => ui.openRecent(path).catch(fail),parent)
-    }
-    menu.addSeparator(parent)
-    menu.addItem(mxResources.get('reset'),null,() => invoke('clear_recent').then(refresh).catch(fail),parent)
-  }))
-  async function recent() {
-    const paths = await invoke('recent_files')
-    const panel = document.createElement('div')
-    const heading = document.createElement('h3')
-    heading.textContent = paths.length ? '最近打开的图纸' : '暂无最近打开的图纸'
-    panel.append(heading)
-    const list = document.createElement('div')
-    list.style.cssText = 'max-height:260px;overflow:auto;margin-bottom:10px'
-    for (const path of paths) {
-      const button = mxUtils.button(path, () => {
-        ui.hideDialog()
-        ui.openRecent(path).catch(fail)
-      })
-      button.className = 'geBtn'
-      button.style.cssText = 'display:block;max-width:98%;overflow:hidden;text-overflow:ellipsis;text-align:left;direction:rtl'
-      button.title = path
-      list.append(button)
-    }
-    panel.append(list)
-    if (paths.length) panel.append(mxUtils.button('清空列表', () => {
-      ui.hideDialog()
-      invoke('clear_recent').then(refresh).catch(fail)
-    }))
-    panel.append(mxUtils.button('关闭', () => ui.hideDialog()))
-    ui.showDialog(panel, 500, 360, true, true)
-  }
-
+  window.installRecentMenu.call(ui.menus,{
+    getRecent: () => paths.map(window.recentEntry),
+    resetRecent: () => invoke('clear_recent').then(refresh).catch(fail),
+    // The host checks for unsaved edits again after opening the handle.
+    openRecent: path => ui.openRecent(path).catch(fail)
+  })
   async function read(source) {
     const result = /\.pdf$/i.test(source.name)
       ? await window.readDesktopFile(source)
       : await new Promise((resolve, reject) => ui.loadFileSystemEntry(source, resolve, reject))
     const pages = result.getShadowPages()
-    if (!pages?.length || pages.some(page => !page)) throw new Error('无法解析图纸')
+    if (!pages?.length || pages.some(page => !page)) throw new Error(mxResources.get('notADiagramFile'))
     return result
   }
+
+  window.installRecovery(async (id, success, error) => {
+    let source, backup
+    try {
+      source = handle(await invoke('backup_document',{id}))
+      const incoming = await read(source)
+      backup = {data:incoming.getData(),modified:(await source.getFile()).lastModified}
+    } catch (e) { return error(e) }
+    finally { await source?.release() }
+    success(backup)
+  })
 
   // Never let a last-writer-wins merge silently choose one of two changes to the same cell.
   function canMerge(file, incoming) {
@@ -73,11 +66,11 @@ window.installSync = (ui, handle) => {
     return true
   }
 
-  async function sync(manual = false, merge = false, backup = false) {
+  async function sync(manual = false, merge = false) {
     const file = ui.getCurrentFile()
     const id = file?.fileHandle?.id
     if (id == null) {
-      if (manual) ui.showError('请先打开本地图纸', '未绑定磁盘文件。', '知道了')
+      if (manual) ui.showError(mxResources.get('openFile'), mxResources.get('fileNotLoaded'), mxResources.get('ok'))
       return
     }
     if (manual) graph.stopEditing(false)
@@ -86,34 +79,45 @@ window.installSync = (ui, handle) => {
     const previous = file.fileHandle
     let entry
     try {
-      if (!backup && !await invoke('changed', {id})) {
-        if (manual) ui.editor.setStatus('磁盘文件没有变化')
+      if (!await invoke('changed', {id})) {
+        if (warned === id && file.inConflictState && !file.invalidChecksum) {
+          file.clearConflict()
+          file.handleFileSuccess(false)
+        } else if (manual) ui.editor.setStatus(mxResources.get('noChange'))
         warned = undefined
         return
       }
       if (!active(file) || file.fileHandle?.id !== id) return
-      if (backup && file.isModified()) throw new Error('请先保存当前修改，再恢复上一版。')
-      if (file.isModified() && !merge) {
-        file.clearAutosave()
+      const conflict = action => {
+        // ElectronApp.handleFileChange leaves a clickable warning instead of interrupting edits.
+        file.setConflict()
         warned = id
-        ui.showError('磁盘和当前窗口都有修改', '合并会保留不同图形上的更改。无法合并时，请另存为副本。', '取消',
-          null, null, '合并更改', () => sync(true, true), '另存为…', () => {
+        file.addConflictStatus(null, () => {
+          if (ui.getCurrentFile() === file && file.fileHandle?.id === id) return sync(true)
+        })
+        if (!manual) return
+        // A stale Tauri handle cannot overwrite the other version. Offer Save As instead.
+        ui.showError(mxResources.get('externalChanges'), mxResources.get('fileChangedSyncDialog'), mxResources.get('cancel'),
+          null, null, mxResources.get(action), () => {
+            if (ui.getCurrentFile() === file && file.fileHandle?.id === id) return sync(true, true)
+          }, ui.actions.get('saveAs').label, () => {
             ui.hideDialog()
             if (ui.getCurrentFile() === file) ui.saveFile(true)
           }, 440)
-        return
       }
-      entry = handle(await invoke(backup ? 'backup_document' : 'refresh_document', {id}))
+      if (file.isModified() && !merge) return conflict('merge')
+      entry = handle(await invoke('refresh_document', {id}))
       const incoming = await read(entry)
       if (!active(file) || file.fileHandle?.id !== id || (file.isModified() && !merge)) return
-      if (backup) {
-        const restored = new LocalFile(ui, incoming.getData(), '恢复 - ' + file.getTitle(), true)
-        ui.fileLoaded(restored)
-        if (ui.getCurrentFile() !== restored) throw new Error('无法打开备份')
-        restored.setModified(true)
-        restored.addUnsavedStatus()
-      } else if (file.isModified()) {
-        if (!canMerge(file, incoming)) throw new Error('双方修改了相同图形或页面结构。请另存为副本后手动合并。')
+      if (!merge && file.isOlderDesktopVersion(incoming)) {
+        // Finish snapshot cleanup before publishing a link whose first click would hit the busy guard.
+        await entry.release()
+        entry = null
+        if (!active(file) || file.fileHandle?.id !== id) return
+        return conflict(file.isModified() ? 'merge' : 'synchronize')
+      }
+      if (file.isModified()) {
+        if (!canMerge(file, incoming)) throw new Error(mxResources.get('saveFileOutOfSync'))
         file.clearAutosave()
         await new Promise((resolve, reject) => file.synchronizeFile(resolve, reject, incoming))
         file.fileHandle = incoming.fileHandle
@@ -123,18 +127,18 @@ window.installSync = (ui, handle) => {
         entry = null
       } else {
         ui.fileLoaded(incoming)
-        if (ui.getCurrentFile() !== incoming) throw new Error('无法打开磁盘版本')
-        ui.editor.setStatus('已同步磁盘更改')
+        if (ui.getCurrentFile() !== incoming) throw new Error(mxResources.get('errorLoadingFile'))
+        incoming.handleFileSuccess(false)
         entry = null
       }
       warned = undefined
       await previous.release()
     } catch (error) {
-      if (!backup) warned = id
+      warned = id
       if (ui.getCurrentFile() === file) {
         const detail = mxUtils.htmlEntities(String(error?.message || error))
-        ui.showError(backup ? '无法恢复上一版' : '磁盘文件已更改或不可用', detail,
-          '知道了', null, null, '另存为…', () => ui.saveFile(true))
+        ui.showError(mxResources.get('errorLoadingFile'), detail,
+          mxResources.get('ok'), null, null, ui.actions.get('saveAs').label, () => ui.saveFile(true))
       }
     } finally {
       try { if (entry) await entry.release() }
@@ -143,9 +147,10 @@ window.installSync = (ui, handle) => {
   }
 
   ui.synchronizeCurrentFile = () => sync(true)
-  ui.actions.get('synchronize').funct = ui.synchronizeCurrentFile
-  ui.actions.addAction('recentFiles', () => recent().catch(fail))
-  ui.actions.addAction('recoverBackup', () => sync(true, false, true)).label = mxResources.get('restoreBackupCopy') || '恢复上一版…'
+  const synchronize = ui.actions.get('synchronize')
+  synchronize.funct = ui.synchronizeCurrentFile
+  // ElectronApp.js uses fileObject. Tauri binds the document through fileHandle.
+  synchronize.isEnabled = () => ui.getCurrentFile()?.fileHandle != null
   // Each webview owns its timer. Resolve the current handle again after Save As.
   let timer
   const watch = () => {

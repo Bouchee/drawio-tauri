@@ -12,7 +12,7 @@ window.installDocumentSave = (ui, drafts) => {
       if (!current() || file.isModified()) return false
       try { await drafts.clear() }
       catch (err) {
-        ui.showError('图纸已保存，无法清除恢复草稿',String(err),'知道了')
+        ui.showError(mxResources.get('saved') + ' – ' + mxResources.get('draftWriteErr'),String(err),mxResources.get('ok'))
         return false
       }
       return current() && !file.isModified()
@@ -48,16 +48,14 @@ window.installDocumentSave = (ui, drafts) => {
         const permission = await file.fileHandle.queryPermission({mode:'readwrite'})
         if (!current()) return false
         if (permission !== 'granted') {
-          saveAs = await new Promise(resolve => ui.confirm('当前文件不可写，是否另存为？',
+          saveAs = await new Promise(resolve => ui.confirm(mxResources.get('errorSavingFileReadOnlyMode'),
             () => resolve(true), () => resolve(false), mxResources.get('saveAs'), mxResources.get('cancel'),
             null, () => setTimeout(() => resolve(false), 0)))
           if (!saveAs || !current()) return false
         }
       }
       if (saveAs || !file.fileHandle || file.invalidFileHandle) {
-        const name = file.getTitle() || ui.defaultFilename
-        const opts = ui.createFileSystemOptions(/\.\w+$/.test(name) ? name : name + '.drawio')
-        target = await window.showSaveFilePicker(opts)
+        target = await window.showSaveFilePicker({suggestedName:ui.normalizeFilename(file.getTitle())})
         if (!target) return false
       }
       const desc = target && await target.getFile()
@@ -69,7 +67,7 @@ window.installDocumentSave = (ui, drafts) => {
         if (target) {
           const {fileHandle,desc:oldDesc,title,mode,invalidFileHandle,editable,inConflictState} = file
           previous = {fileHandle,desc:oldDesc,title,mode,invalidFileHandle,editable,inConflictState}
-          Object.assign(file,{fileHandle:target,desc,title:desc.name,mode:App.MODE_DEVICE,invalidFileHandle:null,editable:null})
+          Object.assign(file,{fileHandle:target,desc,title:desc.name,mode:App.MODE_DEVICE,invalidFileHandle:null,editable:null,inConflictState:false})
         }
         const failed = err => { settle(false); reject(err) }
         try { file.save(true,() => { settle(true); resolve(true) },failed) }

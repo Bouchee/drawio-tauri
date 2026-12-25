@@ -17,7 +17,7 @@ window.installExports = ui => {
     Editor.webpSupported = true
   }
 
-  async function encodePdf(sheets, xml) {
+  async function encodePdf(sheets, xml, title) {
     if (!window.PDFLib) {
       await new Promise((resolve, reject) => {
         const script = document.createElement('script')
@@ -28,6 +28,7 @@ window.installExports = ui => {
       })
     }
     const pdf = await PDFLib.PDFDocument.create()
+    if (title != null) pdf.setTitle(title)
     if (xml) pdf.setSubject(encodeURIComponent(xml).replaceAll('(', '%28').replaceAll(')', '%29'))
     const targets = new Map()
     for (const {svg, labels, width, height, transparent, factor, notes, pageId} of sheets) {
@@ -65,7 +66,7 @@ window.installExports = ui => {
     return pdf.save({useObjectStreams: true})
   }
 
-  async function render(graph, tab, options) {
+  async function render(graph, tab, options, keepOnePage) {
     const {crop, scale = 1, border = 0, transparent = false, theme = 'light'} = options
     if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
     await document.fonts.ready
@@ -89,8 +90,10 @@ window.installExports = ui => {
     }
     const background = transparent ? null : graph.background && graph.background !== 'none'
       ? graph.background : theme === 'dark' ? '#121212' : '#ffffff'
+    const grid = options.extras?.grid
     const root = graph.getSvg(background, 1, tight ? border : 0, false, null, true,
-      null, null, null, graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid)
+      null, null, null, options.shadows ?? graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid && !grid)
+    if (options.shadows && Editor.enableShadowOption) graph.addSvgShadow(root, null, null, tight && !border)
     ui.editor.addFontCss(root)
     if (graph.mathEnabled) {
       ui.editor.addMathCss(root)
@@ -132,10 +135,35 @@ window.installExports = ui => {
         !(node.localName === 'text' && node.parentElement?.querySelector('foreignObject')))
       .map(node => node.textContent)
     const sheets = []
+    const preview = options.skipEmptyPages || grid ? new mxPrintPreview(graph, 1) : null
+    const content = options.skipEmptyPages ? preview.getContentBounds() : null
+    if (grid) {
+      // createSvgGrid builds one node per line. Bound the work before expanding a fitted sheet.
+      if (!(Math.max(tileWidth, tileHeight) / graph.gridSize <= 32768)) throw Error(mxResources.get('drawingTooLarge'))
+      preview.gridSize = graph.gridSize
+      preview.gridSteps = grid.steps
+      preview.gridColor = grid.color
+    }
+    let firstBlank
     root.setAttribute('width', width)
     root.setAttribute('height', height)
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
+        let lines
+        if (preview) {
+          const clip = new mxRectangle(x * tileWidth - root.diagramOrigin.x,
+            y * tileHeight - root.diagramOrigin.y, tileWidth, tileHeight)
+          if (options.skipEmptyPages && preview.isPageEmpty(clip, content)) {
+            if (!keepOnePage || x || y) continue
+            firstBlank = true
+          }
+          if (grid) {
+            // Upstream draws relative to this sheet. The shared SVG uses the whole diagram's viewBox.
+            lines = preview.createSvgGrid(root, clip)
+            lines.setAttribute('transform', 'translate(' + x * tileWidth + ' ' + y * tileHeight + ')')
+            root.insertBefore(lines, root.querySelector(':scope > g'))
+          }
+        }
         root.setAttribute('viewBox', [x * tileWidth, y * tileHeight, tileWidth, tileHeight].join(' '))
         const pageNotes = notes.map(n => ({text:n.text, x:n.x / tileWidth - x, y:n.y / tileHeight - y}))
           .filter(n => n.x >= 0 && n.x < 1 && n.y > 0 && n.y <= 1)
@@ -145,8 +173,11 @@ window.installExports = ui => {
         })).filter(link => link.left < link.right && link.top < link.bottom)
         sheets.push({title:tab.getName(), pageId:tab.getId(), labels, svg:mxUtils.getXml(root),
           width, height, factor, transparent, notes:pageNotes, links:pageLinks})
+        lines?.remove()
       }
     }
+    // mxPrintPreview keeps one sheet only if the entire print job would be empty.
+    if (firstBlank && sheets.length > 1) sheets.shift()
     return sheets
   }
 
@@ -159,7 +190,7 @@ window.installExports = ui => {
     const across = number('pdfAcross', 0, 1, 20)
     return {
       crop:!across && node?.getAttribute('pdfCrop') === 'true',
-      scale:number('pdfPercent', 100, 1, 1000) / 100,
+      scale:number('pdfPercent', 100, 1, 1600) / 100,
       border:number('pdfBorder', 0, 0, 1000),
       transparent:node?.getAttribute('pdfTransparent') === 'true',
       grid:node?.getAttribute('pdfGrid') === 'true',
@@ -174,6 +205,8 @@ window.installExports = ui => {
     let xml = options.xml || ui.getFileData(true)
     const node = mxUtils.parseXml(xml).documentElement
     if (options.restore) options = {...options, ...settings(node)}
+    // DiagramPage assigns new IDs when absent. The renderer uses the original ID or the no-page key.
+    const pageIds = options.extras && Array.from(node.getElementsByTagName('diagram'), page => page.getAttribute('id'))
     const tabs = ui.getPagesForNode(node)
     const {from = 1, to = tabs.length} = options
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to || to > tabs.length) {
@@ -185,7 +218,7 @@ window.installExports = ui => {
       })
       node.removeAttribute('pages')
     }
-    if (options.embed || options.preview) {
+    if (options.embed) {
       const attributes = {
         pdfCrop:options.crop, pdfPercent:Math.round((options.scale ?? 1) * 100),
         pdfBorder:options.border, pdfTransparent:options.transparent, pdfGrid:options.grid,
@@ -203,12 +236,13 @@ window.installExports = ui => {
       ui.updatePageRoot(tab)
       if (tab.viewState?.mathEnabled) {
         await new Promise(resolve => Editor.loadMath(resolve))
-        if (!window.DrawioMathJax?.typeset) throw new Error('公式渲染组件未能加载，请重试')
+        if (!window.DrawioMathJax?.typeset) throw new Error('MathJax — ' + mxResources.get('cannotLoad'))
       }
       const graph = ui.createPageGraph(tab, i)
       try {
+        if (options.extras) window.applyDesktopExportViewState(graph,options.extras,pageIds[i])
         if (options.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
-        sheets.push(...await render(graph, tab, options))
+        sheets.push(...await render(graph, tab, options, i === to - 1 && !sheets.length))
       } finally {
         graph.container.remove()
       }
@@ -218,167 +252,85 @@ window.installExports = ui => {
 
   ui.desktopPdf = async (options = {}) => {
     const {sheets, xml} = await prepare(options)
-    return encodePdf(sheets, options.embed ? xml : null)
+    return encodePdf(sheets, options.embed ? xml : null, options.title)
   }
 
-  async function preview(pdf) {
+  // PrintDialog owns the controls, preview, presets and page selection in every theme.
+  const showPrintDialog = ui.showPrintDialog.bind(ui)
+  ui.showPrintDialog = (title, callback, button) => {
+    if (title === mxResources.get('formatPdf')) {
+      callback = (_, args) => output(args, true).catch(fail)
+    }
+    return showPrintDialog(title, callback, button)
+  }
+  ui.print = (_, args) => output(args, false).catch(fail)
+  ui.actions.get('preview').funct = () => ui.showPrintDialog()
+
+  async function output(args, pdf) {
     ui.editor.graph.stopEditing(false)
-    const xml = ui.getFileData(true)
-    const defaults = settings(ui.fileNode)
-    let selected
-    if (!ui.editor.graph.isSelectionEmpty()) {
-      const node = ui.getXmlFileData(false, true)
-      selected = node.nodeName === 'mxGraphModel'
-        ? '<mxfile><diagram>' + mxUtils.getXml(node) + '</diagram></mxfile>' : mxUtils.getXml(node)
+    if (!(args.scale > 0 && args.scale <= 16 && args.border >= 0 && args.border <= 1000) ||
+        (args.fit && ![args.sheetsAcross,args.sheetsDown].every(n => n >= 1 && n <= 20))) {
+      throw Error(mxResources.get('invalidInput'))
     }
     const name = ui.getBaseFilename(true)
-    const panel = document.createElement('div')
-    panel.className = 'desktop-preview'
-    const pages = document.createElement('div')
-    pages.style.cssText = 'height:50vh;overflow:auto;background:#80808022;text-align:center'
+    const options = {
+      crop:args.crop, scale:args.scale, border:args.border, grid:args.grid, shadows:args.shadows,
+      transparent:args.transparent, notes:args.icons, skipEmptyPages:args.skipEmptyPages,
+      across:args.fit ? args.sheetsAcross : 0, down:args.fit ? args.sheetsDown : 0
+    }
+    if (args.selection) {
+      if (ui.editor.graph.isSelectionEmpty()) throw Error(mxResources.get('invalidSel'))
+      const node = ui.getXmlFileData(false, true)
+      options.xml = node.nodeName === 'mxGraphModel'
+        ? '<mxfile><diagram>' + mxUtils.getXml(node) + '</diagram></mxfile>' : mxUtils.getXml(node)
+    } else if (!args.allPages) {
+      options.from = args.pagesFrom
+      options.to = args.pagesTo
+    }
+    options.extras = window.desktopExportViewState(ui,args,pdf)
+    if (pdf) {
+      const bytes = await ui.desktopPdf({...options, embed:args.includeCopy})
+      return ui.saveLocalFile(bytes, name + (args.includeCopy ? '.drawio.pdf' : '.pdf'), 'application/pdf', false)
+    }
+    // The editor paginates using pageScale. The printer needs the unscaled paper.
+    const {width, height} = ui.editor.graph.pageFormat
+    const {pageSize, landscape, printBackground, margins, scaleFactor} = window.desktopMenus.getPrintOptions(width,height)
+    if (![pageSize.width,pageSize.height].every(n => Number.isFinite(n) && n > 0) ||
+        margins.marginType !== 'none' || scaleFactor !== 100) throw Error(mxResources.get('invalidInput'))
+    const paper = landscape ? [pageSize.height,pageSize.width] : [pageSize.width,pageSize.height]
+    const {sheets} = await prepare(options)
+    if (!sheets.length) throw Error(mxResources.get('pageIsEmpty'))
+    // WKWebView can print an empty page for the editor's hidden SVG images.
+    if (mxClient.IS_MAC) {
+      const bytes = await encodePdf(sheets)
+      return invoke('print_preview', bytes, {headers:{paper:JSON.stringify([pageSize, landscape])}})
+    }
     const print = document.createElement('div')
     print.id = 'desktop-print'
+    // The editor grid puts a lone print container in a zero-width min-content column.
     const css = document.createElement('style')
     css.textContent = `
+      @page { size:${paper.map(n => n / 1000 + 'mm').join(' ')};margin:0 }
       #desktop-print { display:none }
-      .desktop-preview figure { margin:12px }
-      .desktop-preview img { max-width:100%;max-height:43vh;box-shadow:0 1px 6px #0003 }
-      .desktop-preview figcaption { margin:6px }
-      .desktop-preview input[type=number] { width:60px;margin:0 8px }
       @media print {
-        html, body { height:auto!important;overflow:visible!important;margin:0!important }
+        html, body { display:block!important;position:static!important;height:auto!important;overflow:visible!important;margin:0!important }
         body > :not(#desktop-print) { display:none!important }
-        #desktop-print { display:block }
+        #desktop-print { display:block;${printBackground ? '-webkit-print-color-adjust:exact;print-color-adjust:exact' : ''} }
         #desktop-print img { display:block;width:100%;height:99vh;object-fit:contain;page-break-after:always }
         #desktop-print img:last-child { page-break-after:auto }
       }`
-    const label = document.createElement('label')
-    const copy = document.createElement('input')
-    copy.type = 'checkbox'
-    label.append(copy, mxResources.get('includeCopyOfMyDiagram'))
-    const buttons = document.createElement('div')
-    buttons.style.cssText = 'text-align:right;margin-top:12px'
-    const cancel = mxUtils.button(mxResources.get('cancel'), () => ui.hideDialog())
-    cancel.className = 'geBtn'
-    const controls = document.createElement('div')
-    controls.style.marginBottom = '12px'
-    const count = ui.pages?.length || 1
-    function pageNumber(value, title, min = 1, max = count) {
-      const field = document.createElement('input')
-      field.type = 'number'
-      field.required = true
-      field.min = min
-      field.max = max
-      field.value = value
-      field.setAttribute('aria-label', title)
-      return field
-    }
-    const from = pageNumber(1, mxResources.get('pages'))
-    const to = pageNumber(count, mxResources.get('to'))
-    controls.append(mxResources.get('pages'), from, '–', to)
-    function checkbox(text, checked) {
-      const field = document.createElement('input')
-      field.type = 'checkbox'
-      field.checked = checked
-      const label = document.createElement('label')
-      label.append(field, text)
-      controls.append(label)
-      return field
-    }
-    const crop = checkbox('裁剪', defaults.crop)
-    const grid = checkbox('网格', defaults.grid)
-    const transparent = checkbox('透明背景', defaults.transparent)
-    const dark = checkbox('深色', defaults.theme === 'dark')
-    const notes = pdf && checkbox('便签', defaults.notes)
-    const selection = selected && checkbox('仅选中对象', false)
-    controls.append(document.createElement('br'))
-    const scale = pageNumber(Math.round(defaults.scale * 100), '缩放比例', 1, 1000)
-    const border = pageNumber(defaults.border, '边距', 0, 1000)
-    if (pdf) controls.append('缩放', scale, '% ')
-    controls.append('边距', border)
-    const fit = checkbox('适配纸张', !!defaults.across)
-    const across = pageNumber(defaults.across || 1, '横向张数', 1, 20)
-    const down = pageNumber(defaults.down || 1, '纵向张数', 1, 20)
-    controls.append(across, '×', down)
-    const fields = [...controls.querySelectorAll('input'), copy]
-    function enableFields() {
-      for (const field of fields) field.disabled = false
-      across.disabled = down.disabled = !fit.checked
-      border.disabled = !crop.checked && !fit.checked
-      from.disabled = to.disabled = !!selection?.checked
-    }
-    let output, revision = 0
-    const submit = mxUtils.button(pdf ? mxResources.get('export') + ' PDF' : mxResources.get('print'), async () => {
-      if (submit.disabled || !output) return
-      submit.disabled = true
-      for (const field of fields) field.disabled = true
-      try {
-        if (pdf) {
-          const bytes = await encodePdf(output.sheets, copy.checked ? output.xml : null)
-          if (!panel.isConnected) return
-          const saved = await ui.saveLocalFile(bytes, name + (copy.checked ? '.drawio.pdf' : '.pdf'), 'application/pdf', false)
-          if (saved && panel.isConnected) ui.hideDialog()
-        } else {
-          await invoke('print_preview')
-        }
-      } catch (e) { fail(e) }
-      finally {
-        submit.disabled = false
-        enableFields()
-      }
-    })
-    submit.className = 'geBtn gePrimaryBtn'
-    if (pdf) buttons.append(label)
-    buttons.append(cancel, submit)
-    panel.append(css, controls, pages, buttons)
-    ui.showDialog(panel, Math.min(680, innerWidth - 80), Math.round(innerHeight * 0.5) + 166,
-      true, true, () => print.remove())
+    print.append(css)
+    await Promise.all(sheets.map(({svg, title}) => {
+      const image = new Image()
+      image.alt = title
+      image.src = Editor.createSvgDataUri(svg)
+      print.append(image)
+      return image.decode()
+    }))
+    document.getElementById(print.id)?.remove()
     document.body.append(print)
-    async function refresh(event) {
-      if (event?.target === fit && fit.checked) crop.checked = false
-      if (event?.target === crop && crop.checked) fit.checked = false
-      enableFields()
-      const current = ++revision
-      submit.disabled = true
-      output = null
-      pages.textContent = mxResources.get('exporting')
-      print.replaceChildren()
-      try {
-        if (fields.some(field => !field.checkValidity())) throw new Error('请检查页码、缩放、边距和张数')
-        const only = selection?.checked
-        const result = await prepare({
-          preview:pdf, xml:only ? selected : xml, from:only ? 1 : from.valueAsNumber, to:only ? 1 : to.valueAsNumber,
-          crop:crop.checked, scale:pdf ? scale.valueAsNumber / 100 : 1, border:border.disabled ? 0 : border.valueAsNumber,
-          transparent:transparent.checked, grid:grid.checked, notes:notes?.checked, theme:dark.checked ? 'dark' : 'light',
-          across:fit.checked ? across.valueAsNumber : 0, down:fit.checked ? down.valueAsNumber : 0
-        })
-        if (current !== revision || !panel.isConnected) return
-        pages.textContent = ''
-        const images = result.sheets.map(({svg, title}, index) => {
-          const image = new Image()
-          image.alt = title
-          image.src = Editor.createSvgDataUri(svg)
-          const figure = document.createElement('figure')
-          const caption = document.createElement('figcaption')
-          caption.textContent = title + ' · ' + (index + 1) + ' / ' + result.sheets.length
-          figure.append(image, caption)
-          pages.append(figure)
-          const printable = image.cloneNode()
-          print.append(printable)
-          return printable.decode()
-        })
-        await Promise.all(images)
-        if (current !== revision || !panel.isConnected) return
-        output = result
-        submit.disabled = false
-      } catch (e) {
-        if (current === revision) pages.textContent = e.message || String(e)
-      }
-    }
-    controls.oninput = refresh
-    await refresh()
+    window.addEventListener('afterprint', () => print.remove(), {once:true})
+    try { await invoke('print_preview') }
+    catch (error) { print.remove(); throw error }
   }
-
-  ui.actions.get('exportPdf').funct = () => preview(true).catch(fail)
-  for (const id of ['print','preview']) ui.actions.get(id).funct = () => preview(false).catch(fail)
 }

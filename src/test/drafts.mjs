@@ -28,3 +28,19 @@ test('drafts track file identity, title and committed writes in order', async ()
   await Promise.all([drafts.checkpoint(current),drafts.clear(),drafts.checkpoint(current)])
   assert.deepEqual(writes,['a','a','b','c',null,'c'])
 })
+
+test('a recovered draft keeps one recovery prefix after a second restart', async () => {
+  globalThis.mxResources = {get:()=>'Recover file'}
+  globalThis.LocalFile = class {
+    constructor(ui,xml,title) { this.getTitle = () => title }
+    setModified() {}
+  }
+  let file, draft = {title:'Empty.drawio',xml:'<mxfile/>'}
+  const ui = {fileLoaded:f=>{file=f},getCurrentFile:()=>file,getFileData:()=>'<mxfile changed="1"/>'}
+  for (let i=0;i<2;i++) {
+    const drafts = window.createDrafts(ui,async ({data})=>{draft=data})
+    drafts.restore(draft)
+    await drafts.checkpoint(file)
+    assert.equal(file.getTitle(),'Recover file - Empty.drawio')
+  }
+})

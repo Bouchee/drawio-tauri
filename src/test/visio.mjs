@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process'
-import {mkdirSync,writeFileSync} from 'node:fs'
+import {mkdirSync,renameSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 
 // A minimal Visio package with a real page relationship and a text shape.
@@ -17,5 +17,8 @@ export function visio(dir) {
   write('visio/pages/page1.xml', `<PageContents xmlns="${ns}"><Shapes><Shape ID="1" Type="Shape">
     <Cell N="PinX" V="2"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
     <Cell N="LocPinX" V="1"/><Cell N="LocPinY" V="0.5"/><Text>VisioText</Text></Shape></Shapes></PageContents>`)
-  execFileSync('/usr/bin/zip',['-qr','sheet.vsdx','visio'],{cwd:dir})
+  if (process.platform === 'win32') {
+    execFileSync('tar.exe',['-acf','sheet.zip','visio'],{cwd:dir})
+    renameSync(join(dir,'sheet.zip'),join(dir,'sheet.vsdx'))
+  } else execFileSync('/usr/bin/zip',['-qr','sheet.vsdx','visio'],{cwd:dir})
 }

@@ -88,13 +88,12 @@ pub fn build(
     if let Some(zoom) = launch.zoom {
         builder = builder.initialization_script(format!("window.initialInterfaceZoom={zoom};"));
     }
-    if new_diagram {
-        builder = builder.inner_size(1600., config.height);
-    }
     let window = builder.visible(false).build()?;
     if let Err(e) = crate::placement::restore(&window, new_diagram) {
         eprintln!("Window restore: {e}");
     }
+    #[cfg(windows)]
+    crate::windows_image_menu::install(&window)?;
     window.show()?;
     if let Some(zoom) = launch.zoom {
         if let Err(err) = window.set_zoom(zoom) {
@@ -126,34 +125,47 @@ fn shell_open(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn font_book() -> Result<(), String> {
-    #[cfg(windows)]
-    return shell_open("ms-settings:fonts");
-    #[cfg(target_os = "macos")]
-    Command::new("/usr/bin/open")
-        .args(["-b", "com.apple.FontBook"])
-        .status()
-        .map_err(|e| e.to_string())?
-        .success()
-        .then_some(())
-        .ok_or_else(|| "无法打开字体册".into())
-}
-
 fn allowed(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "http" | "mailto")
         && url.username().is_empty()
         && url.password().is_none()
 }
 
+// The renderer selects a locale, never the wording of a native confirmation.
+fn prompt_title(window: &WebviewWindow, language: &str, key: &str) -> Result<String, String> {
+    let resources = window.app_handle().asset_resolver();
+    let lookup = |path| {
+        let file = resources.get(path)?;
+        std::str::from_utf8(file.bytes())
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                (name == key && !value.is_empty()).then(|| value.to_owned())
+            })
+    };
+    let locale = language.to_ascii_lowercase();
+    let valid = !locale.is_empty() && locale.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    if valid && locale != "en" {
+        if let Some(text) = lookup(format!("resources/dia_{locale}.txt")) {
+            return Ok(text);
+        }
+    }
+    lookup("resources/dia.txt".into()).ok_or_else(|| "mx:cannotLoad".into())
+}
+
 #[tauri::command]
-pub async fn open_external(window: WebviewWindow, url: Url) -> Result<(), String> {
+pub async fn open_external(
+    window: WebviewWindow,
+    url: Url,
+    language: String,
+) -> Result<(), String> {
     if !allowed(&url) {
-        return Err("不支持此链接类型".into());
+        return Err("mx:invalidPublicUrl".into());
     }
     let choice = rfd::AsyncMessageDialog::new()
         .set_parent(&window)
-        .set_title("使用默认应用打开外部链接？")
+        .set_title(prompt_title(&window, &language, "openLink")?)
         .set_description(url.as_str())
         .set_buttons(rfd::MessageButtons::OkCancel)
         .show()
@@ -168,7 +180,7 @@ pub async fn open_external(window: WebviewWindow, url: Url) -> Result<(), String
             .map_err(|e| e.to_string())?
             .success()
             .then_some(())
-            .ok_or("无法打开链接")?;
+            .ok_or("mx:cannotOpenFile")?;
     }
     Ok(())
 }
@@ -215,7 +227,7 @@ pub fn quit_editors(app: tauri::AppHandle) {
 
 fn download(url: &Url) -> Result<Vec<u8>, String> {
     if !allowed(url) || !matches!(url.scheme(), "http" | "https") {
-        return Err("仅支持 HTTP 或 HTTPS 图纸链接".into());
+        return Err("mx:invalidDiagUrl".into());
     }
     #[cfg(windows)]
     let mut curl = {
@@ -257,14 +269,15 @@ fn download(url: &Url) -> Result<Vec<u8>, String> {
 #[tauri::command]
 pub async fn download_diagram(
     window: WebviewWindow,
+    language: String,
     url: Url,
 ) -> Result<tauri::ipc::Response, String> {
     if !allowed(&url) || !matches!(url.scheme(), "http" | "https") {
-        return Err("仅支持 HTTP 或 HTTPS 图纸链接".into());
+        return Err("mx:invalidDiagUrl".into());
     }
     let choice = rfd::AsyncMessageDialog::new()
         .set_parent(&window)
-        .set_title("下载图纸或图形库？")
+        .set_title(prompt_title(&window, &language, "download")?)
         .set_description(url.as_str())
         .set_buttons(rfd::MessageButtons::OkCancel)
         .show()

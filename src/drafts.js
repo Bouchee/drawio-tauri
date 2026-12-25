@@ -29,12 +29,14 @@ window.createDrafts = (ui, snapshot) => {
         if (file.isModified()) await checkpoint(file)
         else if (owner && (file !== owner || file.fileHandle)) await clear()
       } catch (e) {
-        if (!warned) ui.showError('无法保存恢复草稿',String(e),'知道了')
+        if (!warned) ui.showError(mxResources.get('errorSavingDraft'),String(e),mxResources.get('ok'))
         warned = true
       }
     },
     restore(draft) {
-      const file = new LocalFile(ui,draft.xml,'恢复 - '+draft.title,true)
+      const prefix = mxResources.get('recoverTitle')+' - '
+      const title = draft.title.startsWith(prefix) ? draft.title : prefix+draft.title
+      const file = new LocalFile(ui,draft.xml,title,true)
       ui.fileLoaded(file)
       if (ui.fileLoadedError || ui.getCurrentFile() !== file) {
         return enqueue(null,null,true)

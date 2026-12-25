@@ -21,56 +21,26 @@ window.loadDesktopPlugins = () => {
   App.loadPlugins(ids)
 }
 
-window.installPreferences = ui => {
-  const toggle = (name, key, initial, restart) => {
-    const selected = () => window.desktopSetting(key, initial)
-    const action = ui.actions.addAction(name, () => {
+window.installPreferences = (ui,updateSpellCheck) => {
+  const flags = {disableUpdate:'1'}, enforced = {}
+  for (const [name,key,method,fallback] of [
+    ['enableSpellCheck','desktop.spellCheck','toggleSpellCheck',location.hostname !== 'tauri.localhost'],
+    ['enableStoreBkp','desktop.backup','toggleStoreBkp',true],
+    ['isGoogleFontsEnabled','desktop.googleFonts','toggleGoogleFonts',false]
+  ]) {
+    const selected = () => window.desktopSetting(key,fallback)
+    flags[name] = selected() ? '1' : '0'
+    if (window.desktopPolicy?.[key]?.locked) enforced[name] = selected()
+    ui[method] = () => {
+      if (Object.hasOwn(enforced,name)) return
       localStorage.setItem(key,selected() ? '0' : '1')
-      if (restart) ui.alert(mxResources.get('restartForChangeRequired'))
-    })
-    action.setEnabled(!window.desktopPolicy?.[key]?.locked)
-    action.setToggleAction(true)
-    action.setSelectedCallback(selected)
-  }
-  toggle('googleFonts','desktop.googleFonts',false,true)
-  toggle('autoBkp','desktop.backup',true)
-  ui.actions.addAction('drafts...', () => {
-    const dialog = new FilenameDialog(ui,String(EditorUi.draftSaveDelay / 1000),mxResources.get('apply'),value => {
-      const seconds = Number(value)
-      if (!/^\d+$/.test(value) || seconds > 2147483) return ui.alert(mxResources.get('invalidInput'))
-      mxSettings.setDraftSaveDelay(seconds)
-      mxSettings.save()
-      ui.scheduleDrafts()
-    },mxResources.get('draftSaveInt'))
-    ui.showDialog(dialog.container,320,80,true,true)
-    dialog.init()
-  })
-  ui.actions.addAction('plugins...', () => {
-    const active = new Set(mxSettings.getPlugins().map(path => path.replace(/^\//,'')))
-    const add = callback => {
-      const label = document.createElement('label')
-      mxUtils.write(label,mxResources.get('builtinPlugins') + ': ')
-      const select = document.createElement('select')
-      for (const id of App.publicPlugin) {
-        const path = App.pluginRegistry[id]
-        if (!active.has(path)) select.add(new Option(id,path))
-      }
-      label.appendChild(select)
-      const dialog = new CustomDialog(ui,label,() => {
-        if (select.value) {
-          active.add(select.value)
-          callback(select.value)
-        }
-      })
-      ui.showDialog(dialog.container,300,125,true,true)
+      if (key === 'desktop.spellCheck') updateSpellCheck()
     }
-    const dialog = new PluginsDialog(ui,add,path => active.delete(path.replace(/^\//,'')),true)
-    ui.showDialog(dialog.container,380,null,true,false)
-  })
-  const extras = ui.menus.get('extras')
-  const populate = extras.funct
-  extras.funct = function(menu,parent) {
-    populate.apply(this,arguments)
-    ui.menus.addMenuItems(menu,['googleFonts','spellCheck','autoBkp','drafts','plugins'],parent)
   }
+  ui.menus.desktopItems = window.installDesktopPreferences(ui,flags,enforced,value => {
+    const seconds = Number(value)
+    if (/^\d+$/.test(value) && seconds <= 2147483) return seconds
+    ui.alert(mxResources.get('invalidInput'))
+    return -1
+  })
 }

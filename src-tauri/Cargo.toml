@@ -1,6 +1,6 @@
 [package]
 name = "drawio-tauri"
-version = "33.0.6"
+version = "33.0.9"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -24,8 +24,8 @@ objc2-web-kit = { version="0.3", default-features=false, features= ["std", "WKWe
 dispatch2 = "0.3"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSArray", "NSLocale"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSWindow", "NSPasteboard", "NSFontManager", "NSFont"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSArray", "NSLocale", "NSNotification", "NSOperation", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSUserInterfaceItemIdentification", "NSWindow", "NSPasteboard", "NSFontManager", "NSFont"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2"

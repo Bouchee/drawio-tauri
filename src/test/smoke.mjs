@@ -15,11 +15,21 @@ try {
   const file = dir+'/回读.drawio'
   writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
   const web = resolve('src-tauri/target/smoke-web')
+  // Exercise the actual print dialog and sheets without opening a system printer.
+  const exports = web+'/export.js'
+  const source = readFileSync(exports,'utf8')
+  const printCall = "await invoke('print_preview')"
+  const macPrint = "return invoke('print_preview', bytes, {headers:{paper:JSON.stringify([pageSize, landscape])}})"
+  assert(source.includes(macPrint))
+  assert(source.includes(printCall))
+  writeFileSync(exports,source.replace(macPrint, 'window.printPages = (await PDFLib.PDFDocument.load(bytes)).getPageCount()')
+    .replace(printCall, 'window.printRequested = {pageSize, landscape}'))
   const bridge = web+'/desktop.js'
   writeFileSync(bridge,readFileSync(bridge,'utf8')
     .replace('dlg.init()', "dlg.init(); dlg.container.querySelector('.gePrimaryBtn').click()")
-    .replace('const invoke = window.__TAURI__.core.invoke',
-    `const invoke = (cmd,data) => {
+    .replace('const rawInvoke = window.__TAURI__.core.invoke',
+    `const rawInvoke = (cmd,data) => {
+      if (cmd === 'pick' && window.testOpen && data.purpose === 'open') return window.testOpen()
       if (cmd === 'close_choice') return window.testChoice
       if (cmd === 'snapshot' && data.data === null && window.failClear) return Promise.reject(Error('clear failed'))
       const pending = window.__TAURI__.core.invoke(cmd,data)
@@ -34,8 +44,8 @@ try {
   process.env.CFFIXED_USER_HOME = dir
   process.env.HOME = dir
   const binary='src-tauri/target/smoke/drawio-tauri'
-  function checkRun(args,pattern,home=dir) {
-    const result=spawnSync(binary,args,{encoding:'utf8',timeout:45000,env:{...process.env,HOME:home,CFFIXED_USER_HOME:home}})
+  function checkRun(args,pattern,home=dir,timeout=45000) {
+    const result=spawnSync(binary,args,{encoding:'utf8',timeout,env:{...process.env,HOME:home,CFFIXED_USER_HOME:home}})
     console.log(result.stderr)
     assert.equal(result.status,0)
     assert.match(result.stderr,pattern)
@@ -43,7 +53,7 @@ try {
   }
   const saveClose=dir+'/save-close.drawio'
   writeFileSync(saveClose,readFileSync(file))
-  checkRun([saveClose],/PASS close save lifecycle/)
+  assert.match(checkRun([saveClose],/PASS close save lifecycle/),/PASS quit cancellation preserves edits/)
   assert.match(readFileSync(saveClose,'utf8'),/final edit/)
   const duringClose=dir+'/during-close.drawio'
   writeFileSync(duringClose,readFileSync(file))
@@ -60,8 +70,10 @@ try {
   assert.match(closed.stderr,/PASS live guard close choice/)
   assert.match(closed.stderr,/PASS discard without save/)
   assert.deepEqual(readFileSync(discard),original)
-  if (!process.argv.includes('--windows')) {
-    checkLibraries(dir,checkRun)
+  const windows = process.argv.includes('--windows')
+  const closeOnly = process.argv.includes('--close-only')
+  if (!closeOnly) checkLibraries(dir,checkRun)
+  if (!windows) {
     const policy = dir+'/policy.drawio'
     writeFileSync(policy,readFileSync(file))
     process.env.DRAWIO_CONFIG_FILE = dir+'/policy.json'
@@ -97,6 +109,8 @@ try {
       assert.notEqual(rows[0][1],rows[1][1])
       console.log('PASS launch autosave and original backup')
     }
+  }
+  if (!closeOnly) {
     const sync=dir+'/同步.drawio'
     writeFileSync(sync,readFileSync(file))
     assert.match(checkRun([sync],/PASS sync/),/PASS recent reopen/)
@@ -116,11 +130,9 @@ try {
     checkRun([pdf],/PASS automatic change reopened/)
     const exportFile=dir+'/导出.drawio'
     writeFileSync(exportFile,readFileSync(file))
-    const result=spawnSync('src-tauri/target/smoke/drawio-tauri',[exportFile],{encoding:'utf8',timeout:45000})
-    console.log(result.stderr)
-    assert.equal(result.status,0)
-    assert.match(result.stderr,/PASS two-page/)
-    assert.match(result.stderr,/PASS PNG/)
+    assert.match(checkRun([exportFile],/PASS two-page/,dir,100000),/PASS PNG/)
+  }
+  if (!windows) {
     for (const stage of ['blank','written','first-save','reopened']) {
       const run = spawnSync('src-tauri/target/smoke/drawio-tauri',stage==='blank'?[]:[file],{encoding:'utf8',timeout:15000})
       console.log(run.stderr)
@@ -147,7 +159,7 @@ try {
     assert.deepEqual(readFileSync(dir+'/.$回读.drawio.bkp'),before)
     console.log('PASS external')
   }
-  if (!process.argv.includes('--close-only')) {
+  if (!windows && !closeOnly) {
     const source = dir+'/恢复测试.drawio'
     const initial = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
     writeFileSync(source,initial)
@@ -255,7 +267,7 @@ function test(testExports,testMenu,testSync,testLibrary) {
         add.click()
         await new Promise(resolve=>setTimeout(resolve,350))
         const select = [...document.querySelectorAll('.geDialog select')].find(el=>el.options.length===App.publicPlugin.length)
-        select.value = App.pluginRegistry.anon
+        select.value = 'anon'
         select.closest('.geDialog').querySelector('.gePrimaryBtn').click()
         await new Promise(resolve=>setTimeout(resolve,350))
         plugins.querySelector('.gePrimaryBtn').click()
@@ -359,14 +371,16 @@ function test(testExports,testMenu,testSync,testLibrary) {
           let pref=null
           storage.getItem=function(k){return k==='desktop.pdfAutosave'?pref:getItem.call(this,k)}
           storage.setItem=function(k,v){if(k==='desktop.pdfAutosave')pref=v;else setItem.call(this,k,v)}
-          ui.confirm=(_,yes)=>yes()
-          if(f.isAutosave()) throw Error('PDF autosave default')
-          window.desktopMenu('pdfAutosave')
-          if(!f.isAutosave()) throw Error('PDF autosave enable')
+          const action=ui.actions.get('autosave')
+          const ordinary=ui.editor.autosave
+          if(!action.isEnabled() || action.isSelected() || f.isAutosave()) throw Error('PDF autosave default')
           graph.insertVertex(parent,null,'autosaved edit',45,240,140,60)
+          action.funct()
+          if(!action.isSelected() || !f.isAutosave() || ui.editor.autosave!==ordinary) throw Error('PDF autosave enable')
           for(let i=0;i<150 && f.isModified();i++) await new Promise(resolve=>setTimeout(resolve,100))
-          window.desktopMenu('pdfAutosave')
-          if(!f.isModified() && !f.isAutosave()) await invoke('report',{message:'PASS PDF autosave'})
+          action.funct()
+          if(action.isSelected() || f.isAutosave() || ui.editor.autosave!==ordinary) throw Error('PDF autosave disable')
+          if(!f.isModified()) await invoke('report',{message:'PASS PDF autosave'})
           await invoke('snapshot',{data:null})
         } else {
           graph.insertVertex(parent,null,'saved in place',60,130,140,60)
@@ -403,6 +417,20 @@ function test(testExports,testMenu,testSync,testLibrary) {
         const handle=f.fileHandle, write=handle.createWritable, fail=f.handleFileError, show=ui.showError
         let failures=0, clears=0
         graph.insertVertex(parent,null,'first edit',0,0,100,40)
+        const close = window.desktopClose
+        let requested
+        window.testChoice='cancel'
+        window.desktopClose = () => requested = close()
+        try {
+          await invoke('quit_editors')
+          for (let i=0; i<100 && !requested; i++) await new Promise(resolve=>setTimeout(resolve,20))
+          await requested
+          if (!requested || !f.isModified() || ui.getCurrentFile()!==f) throw Error('quit bypassed save confirmation')
+          await invoke('report',{message:'PASS quit cancellation preserves edits'})
+        } finally {
+          window.desktopClose = close
+          window.testChoice='save'
+        }
         handle.createWritable=async()=>{throw Error('write failed')}
         f.handleFileError=()=>{ui.spinner.stop(); failures++}
         await window.desktopClose(true)
@@ -613,7 +641,7 @@ function test(testExports,testMenu,testSync,testLibrary) {
           await invoke('report',{message:'PASS reopened and canvas wheel zoom, trackpad, Alt, sidebar'})
         } else if(g.getChildVertices(g.getDefaultParent()).length===3) {
           ui.showError = async title => {
-            if (!title.includes('磁盘')) return
+            if (title !== mxResources.get('errorLoadingFile')) return
             try { await invoke('write_document',{id:f.fileHandle.id,data:btoa('stale')}) }
             catch (e) { if(String(e).includes('changed')) await invoke('report',{message:'PASS external'}) }
             await invoke('close_editor')

@@ -1,4 +1,3 @@
-// Allowed editor keys from jgraph/drawio-desktop v33.0.6 src/main/company-config.js.
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -62,7 +61,9 @@ impl Sources {
                 editor: json!({"defaults":{},"enforced":{},"incomplete":false,"decided":[]}),
                 files: vec![],
             },
-            known: include_str!("editor-keys.txt").split_whitespace().collect(),
+            known: include_str!("../gen/editor-keys.txt")
+                .split_whitespace()
+                .collect(),
         }
     }
 

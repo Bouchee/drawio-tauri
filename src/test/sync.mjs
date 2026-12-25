@@ -14,7 +14,7 @@ export async function testSync(ui, invoke) {
     await invoke('release_document',{id})
   }
   const paths = await invoke('recent_files')
-  check(paths[0]?.endsWith('/同步.drawio'), 'recent list')
+  check(paths[0]?.split(/[\\/]/).pop() === '同步.drawio', 'recent list')
   let rejected = false
   try { await invoke('open_recent',{path: paths[0]+'.not-registered'}) } catch { rejected = true }
   check(rejected, 'unknown path refused')
@@ -67,9 +67,10 @@ export async function testSync(ui, invoke) {
     }
   } finally { ui.handleError = handleError }
   const showError = ui.showError
-  let merge, error
+  let merge, synchronize, error
   ui.showError = (title, message, btn, fn, retry, label, callback) => {
-    if (label === '合并更改') merge = callback
+    if (label === mxResources.get('merge')) merge = callback
+    else if (label === mxResources.get('synchronize')) synchronize = callback
     else error = title+' '+message
   }
   try {
@@ -81,12 +82,15 @@ export async function testSync(ui, invoke) {
     check(!error && cell('a')?.value === 'A' && !file().isModified(), 'refresh '+error)
     graph.model.setValue(cell('a'), 'Local')
     await external('Conflict','B')
-    const syncing = ui.synchronizeCurrentFile()
+    for (let i=0; i<120 && !file().inConflictState; i++) await new Promise(resolve=>setTimeout(resolve,40))
+    check(file().inConflictState && !merge && !error && cell('a').value === 'Local', 'background conflict interrupted edits')
+    check(ui.editor.status?.includes('geStatusAlert') && ui.editor.statusFunction, 'clickable upstream conflict status')
+    const syncing = ui.editor.statusFunction()
     await window.checkLiveBusy('sync')
     await syncing
     check(merge, 'prompt before conflicting merge')
     await merge()
-    check(error?.includes('相同图形') && cell('a').value === 'Local', 'overlap refused '+error)
+    check(error?.includes(mxResources.get('saveFileOutOfSync')) && cell('a').value === 'Local', 'overlap refused '+error)
     error = merge = null
     await external('A','Remote')
     await ui.synchronizeCurrentFile()
@@ -97,6 +101,8 @@ export async function testSync(ui, invoke) {
     await merge()
     check(!error && file().isModified() && cell('a').value === 'Local' &&
       cell('b').value === 'Remote', 'disjoint changes merged '+error)
+    check(!file().inConflictState, 'merge did not resolve conflict')
+    await invoke('report',{message:'PASS clickable conflict status, refuse overlap and merge disjoint edits'})
     const before = await file().fileHandle.getFile()
     rejected = false
     try { await invoke('write_document',{id:file().fileHandle.id,data:btoa('wrong'),text:'wrong'}) }
@@ -109,9 +115,28 @@ export async function testSync(ui, invoke) {
       await after.text() === new TextDecoder().decode(Uint8Array.from(atob(saved.data), c => c.charCodeAt(0))),
       'descriptor reflects the committed bytes')
     check(!file().isModified(), 'save merged')
-    await window.desktopMenu('recoverBackup')
-    check(!file().fileHandle && file().isModified() && cell('a').value === 'A' &&
+    // A truncated tag gives the real chooser a lossy alternative without damaging the file.
+    const damaged = await after.text() + '<'
+    const candidates = await new Promise(resolve => ui.getRecoveryData(file(),damaged,null,resolve))
+    check(candidates[1]?.type === 'repair' && candidates[1].lossy, 'expected a repair alternative')
+    check(candidates[0]?.type === 'backup' && candidates[0].lossy === false &&
+      candidates[0].label === mxResources.get('restoreBackupCopy') &&
+      candidates[0].data.includes('Remote'), 'upstream recovery chooser did not find the native backup')
+    const {id} = file().fileHandle
+    const title = file().getTitle()
+    check(await window.desktopClose(true), 'close saved file before recovery')
+    let released = false
+    try { await invoke('read_document',{id}) } catch (e) { released = String(e).includes('Unknown document') }
+    check(released, 'original handle retained after close')
+    ui.showRecoveryDialog(candidates,title)
+    const dialog = document.querySelector('.geDialog')
+    check(dialog?.textContent.includes(candidates[0].label), 'backup missing from recovery chooser')
+    const open = dialog.querySelector('.gePrimaryBtn') || dialog.querySelector('.geDialogSection')
+    open.click()
+    check(!ui.dialog && !file().fileHandle && !file().fileObject && file().isModified() && cell('a').value === 'A' &&
       cell('b').value === 'Remote', 'backup as independent copy '+error)
+    check(await new Promise(resolve => file().getRecoveryVersion(resolve)) === null, 'unbound copy inherited backup')
+    await invoke('report',{message:'PASS upstream recovery candidate and unbound copy'})
     const confirm = ui.confirm
     const beforeRecent = file()
     try {
@@ -122,8 +147,94 @@ export async function testSync(ui, invoke) {
       await ui.openRecent(paths[0])
       for(let i=0;i<100 && !file()?.fileHandle;i++) await new Promise(r => setTimeout(r,20))
       check(cell('a')?.value === 'Local' && cell('b')?.value === 'Remote' && !file().isModified(),'recent in same window')
+      check((await invoke('read_document',{id:file().fileHandle.id})).data === saved.data, 'recovery changed original bytes')
       await invoke('report',{message:'PASS recent reopen'})
     } finally { ui.confirm = confirm }
+    const current = file()
+    graph.model.setValue(cell('a'), 'Newest')
+    await new Promise(resolve => ui.saveFile(false,resolve))
+    const older = await invoke('refresh_document',{id:current.fileHandle.id})
+    try { await invoke('write_document',{id:older.id,data:saved.data}) }
+    finally { await invoke('release_document',{id:older.id}) }
+    // Act as soon as the link is published. Polling can hide an outstanding snapshot release.
+    await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer)
+        ui.editor.removeListener(changed)
+        resolve()
+      }
+      const changed = () => { if (current.inConflictState) done() }
+      const timer = setTimeout(done,4800)
+      ui.editor.addListener('statusChanged',changed)
+      changed()
+    })
+    check(file() === current && current.inConflictState && cell('a').value === 'Newest',
+      'older external version silently adopted: '+cell('a')?.value)
+    check(!synchronize, 'background rollback opened a modal')
+    await ui.editor.statusFunction()
+    check(synchronize && cell('a').value === 'Newest', 'rollback needs an explicit choice')
+    await synchronize()
+    check(file() !== current && cell('a').value === 'Local' && !file().isModified(), 'explicit older version')
+    await invoke('report',{message:'PASS older external version requires explicit synchronization'})
+    const originalConfirm = ui.confirm
+    const originalError = ui.handleError
+    const active = file()
+    const openAction = () => ui.actions.get('open').funct()
+    let picks = 0
+    try {
+      graph.model.setValue(cell('a'), 'Keep until opened')
+      window.testOpen = async () => { picks++; return null }
+      ui.confirm = (msg, cancel) => cancel()
+      await openAction()
+      check(!picks && file() === active && active.isModified(), 'cancel before picker')
+      ui.confirm = (msg, cancel, discard) => discard()
+      await openAction()
+      check(picks === 1 && file() === active && active.isModified(), 'picker cancel keeps edits')
+      let failed = false
+      ui.handleError = () => { failed = true }
+      const invalid = await invoke('open_recent',{path:paths[0]})
+      window.testOpen = async () => ({...invalid, name:'invalid.pdf'})
+      await openAction()
+      check(failed && file() === active && cell('a').value === 'Keep until opened', 'bad input keeps edits')
+      const released = id => invoke('read_document',{id}).then(() => false, e => String(e).includes('Unknown document'))
+      check(await released(invalid.id), 'failed open released its handle')
+      const picker = window.showOpenFilePicker
+      const undo = ui.editor.undoManager
+      const history = undo.indexOfNextAdd
+      let offered = false
+      try {
+        window.showOpenFilePicker = async () => [{
+          name:'broken.drawio', getFile:async () => new File([damaged],'broken.drawio')
+        }]
+        ui.handleError = (e, title, close) => {
+          offered = !!e.alternateAction
+          close?.()
+        }
+        await openAction()
+        check(offered && file() === active && active.isModified() && undo.indexOfNextAdd === history &&
+          cell('a').value === 'Keep until opened', 'cancel repair keeps edits and undo')
+      } finally { window.showOpenFilePicker = picker }
+      const late = await invoke('open_recent',{path:paths[0]})
+      window.testOpen = async () => {
+        graph.model.setValue(cell('a'), 'Edited during open')
+        return late
+      }
+      await openAction()
+      check(file() === active && cell('a').value === 'Edited during open', 'late edit survives picker')
+      check(await released(late.id) && !await released(active.fileHandle.id), 'only stale selection released')
+      const previousHandle = active.fileHandle
+      window.testOpen = () => invoke('open_recent',{path:paths[0]})
+      await openAction()
+      check(file() !== active && !file().isModified() && cell('a')?.value === 'Local', 'replace in place')
+      check(await released(previousHandle.id), 'successful open released previous handle')
+      check(await previousHandle.queryPermission({mode:'readwrite'}) === 'denied', 'failed permission check is read-only')
+      check((await invoke('read_document',{id:file().fileHandle.id})).data === saved.data, 'open did not write discarded changes')
+      await invoke('report',{message:'PASS open in place, cancellation, failed read and late edit'})
+    } finally {
+      delete window.testOpen
+      ui.confirm = originalConfirm
+      ui.handleError = originalError
+    }
     await invoke('report',{message:'PASS sync'})
   } finally {
     ui.showError = showError

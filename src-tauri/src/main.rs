@@ -9,11 +9,15 @@ use clap::Parser;
 mod company;
 mod draft;
 mod export;
+#[cfg(target_os = "macos")]
+mod image_menu;
 mod library;
 mod mac;
 #[cfg(target_os = "macos")]
 mod menu;
 mod sync;
+#[cfg(windows)]
+mod windows_image_menu;
 use sync::Document;
 
 use draft::{Draft, Snapshot};
@@ -91,13 +95,14 @@ fn drafts(app: &tauri::AppHandle) -> PathBuf {
 #[tauri::command]
 async fn pick(
     purpose: dialogs::Purpose,
+    filters: Vec<dialogs::Filter>,
     source: Option<usize>,
     name: Option<String>,
     window: WebviewWindow,
     store: State<'_, Store>,
 ) -> Result<Option<Entry>, String> {
     let _guard = dialogs::Dialog::begin()?;
-    let dialog = dialogs::picker(&window, name.as_deref(), source, &store, purpose)?;
+    let dialog = dialogs::picker(&window, name.as_deref(), source, &store, purpose, filters)?;
     let selected = if name.is_some() {
         dialog.save_file().await
     } else {
@@ -178,40 +183,57 @@ fn report(message: String) {
         let _ = writeln!(std::io::stderr(), "{message}");
     }
 }
-#[tauri::command]
-async fn close_choice(window: WebviewWindow, title: String) -> String {
-    let result = rfd::AsyncMessageDialog::new()
-        .set_parent(&window)
-        .set_title("是否保存更改？")
-        .set_description(title)
-        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-            if cfg!(windows) {
-                "保存(&S)"
-            } else {
-                "保存"
-            }
-            .into(),
-            if cfg!(windows) {
-                "放弃更改(&D)"
-            } else {
-                "不保存"
-            }
-            .into(),
-            "取消".into(),
-        ))
-        .show()
-        .await;
-    close_action(result).into()
+#[derive(serde::Deserialize)]
+struct CloseDialog {
+    title: String,
+    message: String,
+    buttons: [String; 3],
+    discard: usize,
 }
 
-fn close_action(result: rfd::MessageDialogResult) -> &'static str {
+#[tauri::command]
+async fn close_choice(window: WebviewWindow) -> Result<&'static str, String> {
+    let asset = window
+        .app_handle()
+        .asset_resolver()
+        .get(
+            if cfg!(windows) {
+                "close-windows.json"
+            } else {
+                "close-mac.json"
+            }
+            .into(),
+        )
+        .ok_or("Missing close dialog")?;
+    let prompt: CloseDialog = serde_json::from_slice(asset.bytes()).map_err(|e| e.to_string())?;
+    let [first, second, third] = prompt.buttons.clone();
+    let dialog = rfd::AsyncMessageDialog::new().set_parent(&window);
+    // NSAlert displays the title as its primary text. Windows has a separate caption.
+    let dialog = if cfg!(target_os = "macos") {
+        dialog.set_title(prompt.message)
+    } else {
+        dialog
+            .set_title(prompt.title)
+            .set_description(prompt.message)
+    };
+    let result = dialog
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(first, second, third))
+        .show()
+        .await;
+    Ok(close_action(result, &prompt.buttons, prompt.discard))
+}
+
+fn close_action(
+    result: rfd::MessageDialogResult,
+    buttons: &[String; 3],
+    discard: usize,
+) -> &'static str {
+    use rfd::MessageDialogResult::*;
     match result {
-        rfd::MessageDialogResult::Yes => "save",
-        rfd::MessageDialogResult::No => "discard",
-        rfd::MessageDialogResult::Custom(v) if v == "保存" || v == "保存(&S)" => "save",
-        rfd::MessageDialogResult::Custom(v) if v == "不保存" || v == "放弃更改(&D)" => {
-            "discard"
-        }
+        Yes => "save",
+        No if discard == 1 => "discard",
+        Custom(v) if v == buttons[0] => "save",
+        Custom(v) if buttons.get(discard) == Some(&v) => "discard",
         _ => "cancel",
     }
 }
@@ -266,25 +288,6 @@ async fn new_window(app: tauri::AppHandle, copy: Option<Snapshot>) -> Result<(),
         true,
     )
 }
-#[tauri::command]
-async fn open_window(window: WebviewWindow, source: Option<usize>) -> Result<(), String> {
-    let _guard = dialogs::Dialog::begin()?;
-    if let Some(file) = dialogs::picker(
-        &window,
-        None,
-        source,
-        &window.state::<Store>(),
-        dialogs::Purpose::Open,
-    )?
-    .pick_file()
-    .await
-    {
-        dialogs::Purpose::Open.remember(&window, file.path());
-        open_editor(window.app_handle(), Some(file.path().to_owned()), None)?;
-    }
-    Ok(())
-}
-
 fn launch_path(input: &Path) -> Result<PathBuf, String> {
     let describe = |e| format!("{}: {e}", input.display());
     let path = std::path::absolute(input).map_err(describe)?;
@@ -349,6 +352,8 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             mac::install_wheel_monitor(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            image_menu::install();
             for path in args.inputs {
                 if let Err(e) = open_editor(app.handle(), Some(path), None) {
                     eprintln!("{e}")
@@ -377,7 +382,6 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            mac::font_book,
             mac::interface_zoom,
             mac::editor_fullscreen,
             mac::developer_tools,
@@ -386,6 +390,8 @@ fn main() {
             mac::download_diagram,
             #[cfg(target_os = "macos")]
             menu::copy_png,
+            #[cfg(target_os = "macos")]
+            image_menu::image_menu,
             #[cfg(target_os = "macos")]
             menu::update_menu,
             export::local_fonts,
@@ -418,7 +424,6 @@ fn main() {
             close_choice,
             new_window,
             dialogs::writable,
-            open_window,
             close_editor
         ])
         .on_window_event(|window, event| {
@@ -504,14 +509,20 @@ mod tests {
     #[test]
     fn native_and_custom_close_buttons_agree() {
         use rfd::MessageDialogResult::*;
-        assert_eq!(close_action(Yes), "save");
-        assert_eq!(close_action(No), "discard");
-        assert_eq!(close_action(Custom("保存".into())), "save");
-        assert_eq!(close_action(Custom("不保存".into())), "discard");
-        assert_eq!(close_action(Custom("保存(&S)".into())), "save");
-        assert_eq!(close_action(Custom("放弃更改(&D)".into())), "discard");
-        assert_eq!(close_action(Cancel), "cancel");
-        assert_eq!(close_action(Custom("取消".into())), "cancel");
+        for (buttons, discard) in [
+            (["Save", "Cancel", "Discard Changes"], 2),
+            (["&Save", "&Discard Changes", "Cancel"], 1),
+        ] {
+            let buttons = buttons.map(String::from);
+            let action = |value| close_action(value, &buttons, discard);
+            assert_eq!(action(Yes), "save");
+            assert_eq!(action(No), if discard == 1 { "discard" } else { "cancel" });
+            assert_eq!(action(Cancel), "cancel");
+            assert_eq!(action(Custom(buttons[0].clone())), "save");
+            assert_eq!(action(Custom(buttons[discard].clone())), "discard");
+            assert_eq!(action(Custom(buttons[3 - discard].clone())), "cancel");
+            assert_eq!(action(Custom("unknown".into())), "cancel");
+        }
     }
 
     #[test]

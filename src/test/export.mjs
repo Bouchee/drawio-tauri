@@ -59,7 +59,7 @@ export async function testExports(ui, invoke) {
     ctx.drawImage(image, 0, 0)
     check(ctx.getImageData(0, 0, 1, 1).data[3] === 0 && ctx.getImageData(50, 50, 1, 1).data[3] === 255, 'PNG alpha')
     check(Editor.webpSupported && ui.actions.get('exportWebp'), 'WebP action')
-    ui.exportImage(2, false, true, false, false, 10, false, false, 'webp', false, 96, 'light', 'diagram')
+    ui.exportImage(2, false, true, false, false, 10, false, false, 'webp', false, null, 'light', 'diagram')
     const webp = await output()
     const header = await webp.slice(0, 12).text()
     check(webp.name.endsWith('.webp') && header.startsWith('RIFF') && header.endsWith('WEBP'), 'WebP signature')
@@ -77,56 +77,134 @@ export async function testExports(ui, invoke) {
     const second = graph.insertVertex(graph.getDefaultParent(), null, '第二页 Second', 50, 50, 150, 60)
     graph.setNoteForCell(second, '中文便签')
     graph.setSelectionCell(second)
-    await ui.actions.get('print').funct()
-    check(document.querySelectorAll('#desktop-print img').length === 2, 'print pages')
-    ui.hideDialog()
-    for (let i=0; i<100 && document.querySelector('.desktop-preview'); i++) await new Promise(resolve=>setTimeout(resolve,20))
-    await ui.actions.get('preview').funct()
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const open = async action => {
+      for (let i=0; i<100 && document.querySelector('.geDialog'); i++) await pause(20)
+      ui.actions.get(action).funct()
+      await pause(400)
+      if (error) throw error
+      const dialog = document.querySelector('.geDialog')
+      check(dialog?.querySelector('#gePrintDlgAllPages'), 'upstream '+action+' dialog')
+      return dialog
+    }
+    const click = (dialog,key) => {
+      const button = [...dialog.querySelectorAll('button')].find(b => b.textContent === mxResources.get(key))
+      check(button, 'missing '+key)
+      button.click()
+    }
+    const submit = dialog => dialog.querySelector('.gePrimaryBtn').click()
+    const layer = new mxCell()
+    graph.model.add(graph.model.root, layer)
+    graph.insertVertex(layer, null, 'HiddenLayer', 50, 210, 100, 40)
+    const hidden = graph.insertVertex(second.parent, null, 'HiddenCell', 50, 120, 100, 40)
+    const tagged = graph.insertVertex(second.parent, null, 'HiddenTag', 50, 165, 100, 40)
+    graph.addTagsForCells([tagged], ['private'])
+    graph.setHiddenTags(['private'])
+    graph.refreshHiddenTags()
+    graph.setCellsVisibleInView([layer, hidden], false)
+    graph.setCellStylesInView('fillColor', '#ac2468', [second])
+    const oldGrid = graph.view.defaultGridColor
+    ui.setGridColor('#d90368', false)
+    const print = await open('print')
+    if (!print.querySelector('#gePrintDlgGrid').checked) click(print,'grid')
+    check(print.querySelector('#gePrintDlgSkipEmpty'), 'skip empty pages')
+    if (Editor.enableShadowOption) click(print,'shadows')
+    submit(print)
+    for (let i=0; i<300 && !window.printRequested && !error; i++) await pause(20)
     if (error) throw error
     const images = document.querySelectorAll('#desktop-print img')
-    check(images.length === 2 && images[0].src !== images[1].src, 'print preview pages')
-    ui.hideDialog()
-    // Fusion keeps the previous controls in the DOM until its exit animation finishes.
-    for (let i=0; i<100 && document.querySelector('.desktop-preview'); i++) await new Promise(resolve=>setTimeout(resolve,20))
-    check(!document.querySelector('.desktop-preview'), 'print dialog closed')
-    await ui.actions.get('exportPdf').funct()
-    if (error) throw error
-    const [crop, grid, , , notes, selection, fit, copy] = document.querySelectorAll('.desktop-preview input[type=checkbox]')
-    check(!copy.checked, 'PDF must not embed XML by default')
-    const [from, to, scale, border, across] = document.querySelectorAll('.desktop-preview input[type=number]')
-    // Exercise the same bubbling event as a user edit.
-    async function refresh(field) {
-      const submit = document.querySelector('.desktop-preview .gePrimaryBtn')
-      field.dispatchEvent(new Event('input',{bubbles:true}))
-      check(submit?.disabled, 'preview refresh started')
-      for (let i=0; i<300 && submit.disabled; i++) await new Promise(resolve=>setTimeout(resolve,20))
-      check(!submit.disabled, 'preview refresh finished')
+    check(window.printRequested && images.length === 2 && images[0].src !== images[1].src, 'print preview pages')
+    if (mxClient.IS_MAC) check(window.printPages === 2, 'native PDF sheets')
+    const {pageSize, landscape} = window.printRequested
+    const {width,height} = graph.pageFormat
+    check(pageSize.width === Math.min(width,height)*254 && pageSize.height === Math.max(width,height)*254 &&
+      landscape === (width > height), 'native print dimensions in microns')
+    const css = document.querySelector('#desktop-print style').textContent
+    check(css.includes('size:'+width*254/1000+'mm '+height*254/1000+'mm;margin:0') &&
+      css.includes('print-color-adjust:exact'),'print paper, margins and background')
+    const style = document.querySelector('#desktop-print style')
+    // Apply the print rules for one synchronous layout read without opening a printer.
+    style.textContent = css.replace('@media print', '@media all')
+    try {
+      check(images[0].offsetWidth > 0 && images[0].offsetHeight > 0, 'print sheet collapsed')
+    } finally {
+      style.textContent = css
     }
-    fit.checked = true
-    across.value = 2
-    await refresh(across)
-    check(document.querySelectorAll('#desktop-print img').length === 4, 'fit across two sheets')
-    fit.checked = false
-    selection.checked = true
-    await refresh(selection)
-    check(from.disabled && document.querySelectorAll('#desktop-print img').length === 1, 'selection preview')
-    selection.checked = false
-    from.value = 2
-    crop.checked = true
-    await refresh(crop)
-    const [cropped] = document.querySelectorAll('#desktop-print img')
-    check(cropped?.naturalWidth < 200 && cropped.naturalHeight < 100, 'cropped preview')
-    from.value = 1
-    to.value = 2
-    scale.value = 125
-    border.value = 12
-    grid.checked = true
-    notes.checked = true
-    await refresh(to)
-    const formulaSvg = atob(document.querySelector('#desktop-print img').src.split(',')[1])
+    const shown = atob(images[1].src.split(',')[1])
+    check(shown.includes('#d90368'), 'custom grid color missing from print')
+    ui.setGridColor(oldGrid, false)
+    await invoke('report', {message:'PASS custom grid color in print'})
+    const state = ['HiddenLayer','HiddenCell','HiddenTag','#ac2468','Second'].map(text => shown.toLowerCase().includes(text.toLowerCase()))
+    await invoke('report', {message:'print window state '+state})
+    check(state.join() === 'false,false,false,true,true', 'print window state')
+    graph.resetCellViewStyles()
+    graph.resetCellViewVisibility()
+    graph.setHiddenTags([])
+    graph.refreshHiddenTags()
+    graph.removeCells([hidden, tagged, layer])
+    const formulaSvg = atob(images[0].src.split(',')[1])
+    if (Editor.enableShadowOption) check(formulaSvg.includes('drop-shadow('), 'print shadow filter')
     check(formulaSvg.includes('data-mml-node') && formulaSvg.includes('<path'), 'PDF formula SVG')
-    copy.checked = true
-    document.querySelector('.desktop-preview .gePrimaryBtn').click()
+    window.dispatchEvent(new Event('afterprint'))
+    check(!document.querySelector('#desktop-print'), 'print cleanup')
+    const far = graph.insertVertex(graph.getDefaultParent(), null, 'Third sheet',
+      2 * graph.pageFormat.width * graph.pageScale + 60, 50, 100, 50)
+    const sparse = await open('print')
+    click(sparse,'currentPage')
+    if (!sparse.querySelector('#gePrintDlgGrid').checked) click(sparse,'grid')
+    click(sparse,'skipEmptyPages')
+    window.printRequested = false
+    submit(sparse)
+    for (let i=0; i<300 && !window.printRequested && !error; i++) await pause(20)
+    if (error) throw error
+    const printed = document.querySelectorAll('#desktop-print img')
+    check(window.printRequested && printed.length === 2, 'sparse sheet count '+printed.length)
+    const third = mxUtils.parseXml(atob(printed[1].src.split(',')[1])).documentElement
+    const sheetOffset = 2 * graph.pageFormat.width * graph.pageScale
+    check(third.getAttribute('viewBox').startsWith(sheetOffset+' '), 'third sheet missing')
+    const gridLines = Array.from(third.querySelectorAll('g > line'))
+    check(gridLines.length && gridLines.every(line => line.parentNode.getAttribute('transform') ===
+      'translate('+sheetOffset+' 0)'), 'grid shifted or repeated across sheets')
+    await invoke('report',{message:'PASS page grid after skipped sheet'})
+    window.dispatchEvent(new Event('afterprint'))
+    graph.removeCells([far])
+    graph.setSelectionCell(second)
+    await invoke('report', {message:'PASS skip empty middle sheet'})
+    click(await open('preview'), 'cancel')
+    const fit = await open('exportPdf')
+    click(fit,'allPages')
+    // Chromium rasterizes filtered groups. Restore the normal vector export after testing shadows.
+    if (Editor.enableShadowOption && fit.querySelector('#gePrintDlgShadows').checked) click(fit,'shadows')
+    const copy = fit.querySelector('#gePrintDlgInclude')
+    check(copy.checked === Editor.defaultIncludeDiagram, 'upstream PDF embed preference')
+    if (copy.checked) click(fit, 'includeCopyOfMyDiagram')
+    click(fit,'fitToSheets')
+    const inputs = fit.querySelectorAll('input[type=number]:not([id])')
+    for (const [field, value] of [[inputs[2],2],[inputs[3],1]]) {
+      field.value = value
+      field.dispatchEvent(new Event('change',{bubbles:true}))
+    }
+    submit(fit)
+    const plain = await output()
+    const fitted = await PDFLib.PDFDocument.load(await plain.arrayBuffer())
+    check(fitted.getPageCount() === 4, 'fit across two sheets')
+    check(!fitted.getSubject() && !Editor.extractGraphModelFromPdf(await url(plain)), 'plain PDF embeds XML')
+    const selected = await open('exportPdf')
+    click(selected,'selection')
+    click(selected,'zoom')
+    click(selected,'cropToDiagram')
+    submit(selected)
+    const selection = await PDFLib.PDFDocument.load(await (await output()).arrayBuffer())
+    check(selection.getPageCount() === 1 && selection.getPage(0).getWidth() < 150, 'cropped selection')
+    const dialog = await open('exportPdf')
+    click(dialog,'allPages')
+    if (!dialog.querySelector('#gePrintDlgCrop').checked) click(dialog,'cropToDiagram')
+    dialog.querySelector('#gePrintDlgZoom').value = '125%'
+    dialog.querySelector('#gePrintDlgBorder').value = 12
+    if (!dialog.querySelector('#gePrintDlgGrid').checked) click(dialog,'grid')
+    click(dialog,'notes')
+    if (!dialog.querySelector('#gePrintDlgInclude').checked) click(dialog,'includeCopyOfMyDiagram')
+    submit(dialog)
     const pdf = await output()
     const doc = await PDFLib.PDFDocument.load(await pdf.arrayBuffer())
     check(doc.getPageCount() === 2, 'PDF pagination')
@@ -150,6 +228,13 @@ export async function testExports(ui, invoke) {
       const [cell] = graph.getChildVertices(graph.getDefaultParent())
       check(cell?.value.includes('中文齿轮 (A) $$x^2$$') && cell.style.includes(font), 'editable image readback')
     }
+    const direct = await PDFLib.PDFDocument.create()
+    direct.addPage()
+    direct.setSubject(encodeURIComponent(xml))
+    const directPdf = new Blob([await direct.save({useObjectStreams:false})],{type:'application/pdf'})
+    const reopened = await window.readDesktopFile({getFile:async () => new File([directPdf],'direct.pdf',{type:directPdf.type})})
+    check(reopened.getData() === xml, 'top-level PDF subject')
+    await invoke('report', {message:'PASS top-level PDF subject'})
     ui.setFileData(xml)
     const saved = ui.getFileData(true)
     const metadata = mxUtils.parseXml(saved).documentElement
@@ -161,6 +246,17 @@ export async function testExports(ui, invoke) {
     await invoke('report', {message:'PASS PDF fit, selection, scale, grid, border, notes and resave'})
     const contents = ui.getDiagramTextContent()
     check(contents.includes('中文') && contents.includes('Second'), 'PDF readback')
+    ui.insertPage()
+    const blank = await open('print')
+    click(blank,'currentPage')
+    if (!blank.querySelector('#gePrintDlgSkipEmpty').checked) click(blank,'skipEmptyPages')
+    window.printRequested = false
+    submit(blank)
+    for (let i=0; i<300 && !window.printRequested && !error; i++) await pause(20)
+    if (error) throw error
+    check(window.printRequested && document.querySelectorAll('#desktop-print img').length === 1, 'keep one blank sheet')
+    window.dispatchEvent(new Event('afterprint'))
+    await invoke('report', {message:'PASS keep one blank sheet'})
     await invoke('report', {message:'PASS two-page print preview and editable PDF '+pdf.size})
   } finally {
     window.showSaveFilePicker = originalPicker

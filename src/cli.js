@@ -85,7 +85,8 @@ window.renderCli = async (ui, job) => {
   trace("fontsDone")
   const theme = job.theme === 'dark' ? 'dark' : 'light'
   if (format === 'pdf') {
-    return ui.desktopPdf({from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
+    const title = window.desktopMenus.getExportTitle(job.outputName)
+    return ui.desktopPdf({title, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
       width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null})
   }
 

@@ -8,14 +8,96 @@ const index = readFileSync(join(dir, 'index.html'),'utf8')
 const bootstrap = readFileSync(join(dir, 'js/bootstrap.js'),'utf8')
 assert.match(bootstrap, /App\.main\(window\.desktopReady\)/)
 assert.doesNotMatch(bootstrap, /ElectronApp\.js|DesktopLibrary\.js/)
-const required = ['html-export.js','js/app.min.js', 'js/extensions.min.js', 'js/stencils.min.js',
+const editor = readFileSync(join(dir,'js/app.min.js'),'utf8')
+assert.equal(editor.match(/!window\.desktopCli\)&&[^;]{0,80}\/faq\/math-typesetting"/g)?.length,2)
+assert.equal(editor.match(/window\.desktopCli&&!mxClient\.IS_CHROMEAPP[^;]{0,130}\/print-diagram/g)?.length,2)
+const initLanguage = editor.match(/window\.mxLanguage=[^;]*\|\|function\(\)\{.*?return \w+\}\(\);/s)?.[0]
+assert(initLanguage?.includes('urlParams.appLang'))
+for (const [saved,expected] of [['','pt'],['zh-tw','zh-tw']]) {
+  const host = {}
+  runInNewContext(initLanguage,{window:host,urlParams:{appLang:'pt-BR'},isLocalStorage:false,
+    localStorage:{getItem:key => key === '.drawio-config' ? JSON.stringify({language:saved}) : 'fr'}})
+  assert.equal(host.mxLanguage,expected)
+}
+const menu = readFileSync(join(dir,'menu.js'),'utf8')
+const window = {}
+class Menus {
+  addMenuItem() { return {} }
+  addSubmenu() { return {} }
+}
+runInNewContext(menu,{window, Menus, mxClient:{IS_MAC:true}})
+assert.deepEqual(Array.from(window.desktopOpenFilters,f=>f.name),['draw.io Diagrams','VSDX Documents','Mermaid','All Files'])
+assert.deepEqual(Array.from(window.desktopExportFilters('jpeg')[0].extensions),['jpg','jpeg'])
+assert.equal(window.desktopExportFilters('pdf')[0].name,'PDF Documents')
+assert.equal(window.desktopExportFilters('unknown').length,0)
+const editorUi = {}
+window.installAppMenuHelpers(editorUi)
+assert.equal(typeof editorUi.runAppMenuItem,'function')
+assert.equal(window.desktopMenus.getMenuLabels('zh').actualSize,'实际大小')
+assert.equal(window.desktopMenus.getMenuLabels('en').interfaceSize,'Interface Size')
+const entry = window.desktopMenus.readMenus({menus:[{id:'file',key:'file',label:'File',items:[
+  {id:'file/simpleSettings',key:'simpleSettings',label:'Settings'},
+  {id:'file/save',key:'save',label:'Save',shortcut:'⌘+⇧+S'},
+  {id:'file/exit',key:'exit',label:'Exit'}
+]}]})
+assert.equal(entry.menus[0].items.length,1)
+assert.equal(entry.menus[0].items[0].accelerator,'Command+Shift+S')
+assert.equal(entry.settings.id,'file/simpleSettings')
+assert.equal(window.desktopMenus.getZoomFactor(1,1),1.1)
+const commands = []
+const native = new Proxy({isDestroyed:()=>false},{get:(obj,name) => obj[name] ?? (() => commands.push(name))})
+for (const entry of window.desktopMenus.getContextMenuTemplate({
+  isEditable:true,mediaType:'image',selectionText:'',editFlags:{canPaste:true}
+},native,false)) {
+  if (entry.type === 'separator') commands.push('')
+  else entry.click()
+}
+assert.deepEqual(JSON.parse(readFileSync(join(dir,'image-menu.json'),'utf8')),
+  commands.map(name=>({downloadURL:'saveImageAs',copyImageAt:'copyImage'})[name] ?? name))
+const imageCalls = []
+const contextItems = mediaType => window.desktopMenus.getContextMenuTemplate(
+  {mediaType,selectionText:'',srcURL:'data:image/png;base64,AA==',x:7,y:9},
+  {isDestroyed:()=>false,downloadURL:url=>imageCalls.push(url),copyImageAt:(x,y)=>imageCalls.push([x,y])},false)
+const itemLabels = items => Array.from(items.filter(item=>item.label),item=>item.label.replaceAll('&',''))
+const imageItems = contextItems('image')
+assert.deepEqual(itemLabels(imageItems.slice(-2)),['Save Image As…','Copy Image'])
+assert.deepEqual(itemLabels(imageItems),['Select All','Save Image As…','Copy Image'])
+assert.deepEqual(itemLabels(contextItems('none')),['Select All'])
+for (const item of imageItems.slice(-2)) item.click()
+assert.deepEqual(imageCalls,['data:image/png;base64,AA==',[7,9]])
+const longName = '图'.repeat(120)+'.drawio'
+assert.equal(window.recentEntry(longName).id,longName)
+assert.equal(window.recentEntry(longName).title,'...'+longName.slice(-97))
+const menus = new Menus()
+menus.editorUi = {actions:{get:() => ({toggleAction:true})}}
+menus.defaultMenuItems = ['file','help']
+menus.get = name => name === 'file' ? {} : null
+assert.equal(menus.getAppMenuLayout(),'mac')
+assert.deepEqual([...menus.getAppMenuNames()],['file'])
+assert.equal(typeof menus.createAppMenus,'function')
+assert.equal(menus.addSubmenu('export').appMenuKey,'export')
+const toggle = menus.addMenuItem(null,'grid')
+assert.equal(toggle.appMenuKey,'grid')
+assert.equal(toggle.appMenuToggle,true)
+for (const [target,buttons] of [
+  ['mac',['Save','Cancel','Discard Changes']],
+  ['windows',['&Save','&Discard Changes','Cancel']]
+]) {
+  const close = JSON.parse(readFileSync(join(dir,'close-'+target+'.json'),'utf8'))
+  assert.equal(close.title,'Confirm')
+  assert.equal(close.message,'The document has unsaved changes. Do you want to save them?')
+  assert.deepEqual(close.buttons,buttons)
+  assert.equal(close.buttons[close.discard].replace('&',''),'Discard Changes')
+}
+const required = ['close-mac.json','close-windows.json','html-export.js','js/app.min.js', 'js/extensions.min.js', 'js/stencils.min.js',
   'math4/es5/drawio-mathjax.min.js', 'resources/dia_zh.txt', 'desktop.js',
   'js/fusion.min.js','styles/fusion.min.css']
-const themeInit = bootstrap.match(/if \(!window.desktopCli\) \{\s+let theme;[\s\S]*?\n\}/)[0]
+const themeInit = bootstrap.match(/if \(!window.desktopCli\) \{\s+urlParams.*appLang[\s\S]*?\n\}/)[0]
 for (const theme of ['kennedy','simple','min','sketch','atlas','fusion','','invalid',null]) {
   const urlParams = {}
   const localStorage = {getItem: key => key === '.drawio-config' ? JSON.stringify({ui:theme}) : null}
-  runInNewContext(themeInit,{window:{},urlParams,localStorage})
+  runInNewContext(themeInit,{window:{},navigator:{language:'pt-BR'},urlParams,localStorage})
+  assert.equal(urlParams.appLang,'pt-BR')
   assert.equal(urlParams.ui, !theme || theme === 'invalid' ? 'fusion' : theme)
 }
 const cli = {}
