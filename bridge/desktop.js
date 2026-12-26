@@ -48,7 +48,7 @@
         if (!descriptor) {
           const {data, modified} = await invoke('read_document', {id,library:library === true})
           if (released) throw Error('Unknown document')
-          descriptor ??= describe(Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
+          descriptor ??= describe(Uint8Array.fromBase64?.(data) ?? Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
         }
         return descriptor
       },
