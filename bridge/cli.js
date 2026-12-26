@@ -18,7 +18,7 @@ window.renderCli = async (ui, job) => {
   const {name, data, format, width, height, size = 'diagram', border = 0} = job
   const graph = ui.editor.graph
   const encode = text => new TextEncoder().encode(text)
-  const decode = base64 => Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+  const decode = base64 => Uint8Array.fromBase64?.(base64) ?? Uint8Array.from(atob(base64), c => c.charCodeAt(0))
 
   async function readDiagram() {
     if (/\.png$/i.test(name)) return ui.extractGraphModelFromPng('data:image/png;base64,' + data)
@@ -29,7 +29,7 @@ window.renderCli = async (ui, job) => {
     const text = new TextDecoder('utf-8', {fatal:true}).decode(decode(data))
     if (/\.csv$/i.test(name)) {
       // CSV inserts into the open graph, so clear the previous batch item first.
-      ui.setFileData('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
+      ui.setFileData(ui.emptyDiagramXml)
       await new Promise((resolve, reject) => ui.importCsv(text, resolve, graph, true, {error:reject}))
       if (!graph.getChildVertices(graph.getDefaultParent()).length) throw Error('Empty CSV diagram')
       return mxUtils.getXml(ui.editor.getGraphXml())

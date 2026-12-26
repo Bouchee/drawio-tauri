@@ -13,12 +13,8 @@
   window.addEventListener('error', e => report(e.message))
   window.addEventListener('unhandledrejection', e => report(e.reason))
   const pdfName = name => /\.pdf$/i.test(name)
-  const asUrl = blob => new Promise((resolve,reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result)
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(blob)
-  })
+  const asUrl = blob => new Promise((resolve, reject) =>
+    EditorUi.readEmbedBlob(blob, 'dataUrl', resolve, event => reject(event.target.error)))
   let editorUi
   function handle(entry) {
     if (!entry) throw new DOMException('Cancelled', 'AbortError')
@@ -48,7 +44,7 @@
         if (!descriptor) {
           const {data, modified} = await invoke('read_document', {id,library:library === true})
           if (released) throw Error('Unknown document')
-          descriptor ??= describe(Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
+          descriptor ??= describe(Uint8Array.fromBase64?.(data) ?? Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
         }
         return descriptor
       },

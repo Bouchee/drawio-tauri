@@ -87,11 +87,7 @@ impl Sources {
                 }
             }
         } else if path.exists() || self.policy.desktop != json!({}) {
-            let dir = path.parent().unwrap();
-            std::fs::create_dir_all(dir)?;
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-            serde_json::to_writer(&mut tmp, &self.policy.desktop)?;
-            tmp.persist(path)?;
+            crate::save_json(path, &self.policy.desktop, false)?;
         }
         Ok(())
     }

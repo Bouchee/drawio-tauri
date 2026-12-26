@@ -80,7 +80,7 @@ impl Files {
             return Err("mx:readOnly".into());
         }
         let path = if backup {
-            doc.backup_path()
+            backup_path(&doc.path)
         } else {
             doc.path.clone()
         };
@@ -98,10 +98,6 @@ impl Files {
 }
 
 impl Document {
-    fn backup_path(&self) -> PathBuf {
-        backup_path(&self.path)
-    }
-
     fn changed(&mut self) -> io::Result<bool> {
         if stamp(&self.path)? == self.stamp {
             return Ok(false);
@@ -168,13 +164,7 @@ fn update_recent(path: &Path, entry: Option<&Path>) -> io::Result<()> {
     list.retain(|p| p != entry);
     list.insert(0, entry.to_path_buf());
     list.truncate(12);
-    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut tmp, &list)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    Ok(())
+    crate::save_json(path, &list, true)
 }
 fn remember(window: &WebviewWindow, doc: &mut Document) {
     if doc.backup || doc.listed || doc.baseline.is_none() || window.label() == "cli" {
@@ -390,7 +380,7 @@ mod tests {
         replace(b"AAA")?;
         assert!(!doc.changed()?);
         doc.save(b"BBB", true)?;
-        let backup = doc.backup_path();
+        let backup = backup_path(&doc.path);
         assert_eq!(fs::read(&backup)?, b"AAA");
         replace(b"CCC")?;
         assert!(doc.changed()?);

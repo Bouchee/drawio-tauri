@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createInterface} from 'node:readline'
 
-const app = process.argv[2] || 'release/draw.io Tauri.app'
+const app = process.argv[2] || 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/draw.io Tauri.app'
 const exe = join(app, 'Contents/MacOS/drawio-tauri')
 console.log({app, executableBytes: statSync(exe).size,
   appKiB: parseInt(execFileSync('du', ['-sk', app], {encoding:'utf8'}))})

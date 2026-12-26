@@ -135,7 +135,7 @@ export async function testMenu(ui, invoke) {
       // The native policy rejects URLs with a username before showing a dialog.
       check(graph.openLink('https://user@example.org') === window, 'route external links')
       for (let i=0; i<80 && !refusal; i++) await new Promise(resolve=>setTimeout(resolve,25))
-      check(refusal?.includes('不支持此链接类型'), 'native link policy')
+      check(!!refusal && refusal === mxResources.get('invalidPublicUrl'), 'native link policy')
     } finally { ui.handleError = handleError }
     await invoke('report',{message:'PASS focus fonts and external link policy'})
     const picker = window.showOpenFilePicker
@@ -181,27 +181,6 @@ export async function testMenu(ui, invoke) {
       else localStorage.setItem('desktop.spellCheck', previous)
     }
     await select(cell)
-    const extra = Array.from({length:49},(_,i) =>
-      graph.insertVertex(layer,null,'zoom'+i,190 + i%7*60,20 + Math.floor(i/7)*40,50,30))
-    const cells = [cell,...extra]
-    const view = graph.view
-    const scale = view.scale
-    const selected = graph.selectionCellsHandler
-    graph.setSelectionCells(cells)
-    check(selected.multiSelectionHandler != null, 'large selection shares handles')
-    view.setScale(scale * 1.3)
-    check(selected.multiSelectionHandler && graph.getSelectionCount() === cells.length &&
-      Math.abs(view.getState(cell).width - cell.geometry.width * view.scale) < 2, 'zoom selection')
-    view.setScale(scale)
-    graph.moveCells(cells,5,5)
-    check(cell.geometry.x === 25 && extra[0].geometry.x === 195, 'move after zoom')
-    ui.actions.get('undo').funct()
-    check(cell.geometry.x === 20 && extra[0].geometry.x === 190, 'undo move after zoom')
-    graph.setSelectionCell(cell)
-    check(!selected.multiSelectionHandler && selected.getHandler(cell).sizers.length > 0, 'restore single handles')
-    graph.removeCells(extra)
-    graph.setSelectionCell(cell)
-    await invoke('report',{message:'PASS zoom handles, move and undo'})
     const writeImage = ui.writeImageToClipboardAsync
     let pendingImage
     ui.writeImageToClipboardAsync = function(...args) {

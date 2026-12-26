@@ -105,7 +105,7 @@ runInNewContext(themeInit,{window:{desktopCli:true},urlParams:cli})
 assert.equal(cli.ui,undefined)
 const excluded = ['js/diagramly/ElectronApp.js', 'js/diagramly/DesktopLibrary.js',
   'js/integrate.min.js', 'js/grapheditor/Editor.js', 'mxgraph/src/mxClient.js']
-for (const name of ['company.js','preferences.js','menu.js','export.js','import.js','drafts.js','document-save.js','cli.js','mac.js','library.js','sync.js']) {
+for (const name of ['company.js','preferences.js','menu.js','pdf-text.js','export.js','import.js','drafts.js','document-save.js','cli.js','mac.js','library.js','sync.js','live.js']) {
   required.push(name)
   if (name === 'export.js') required.push('pdf-lib.min.js','pdf-lib.LICENSE.md')
   const pos = index.indexOf('src="'+name+'"')

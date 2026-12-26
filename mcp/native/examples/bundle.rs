@@ -96,7 +96,7 @@ fn main() {
         "mcp/LICENSE",
         "mcp/package.json",
         "drawio/src/main/webapp/js/elk/drawio-elk.min.js",
-        "drawio/src/main/webapp/js/libavoid-js/libavoid-routing.js",
+        "mcp/mcp-tool-server/vendor/libavoid/libavoid-routing.js",
     ] {
         fs::copy(src, out.join(Path::new(src).file_name().unwrap())).unwrap();
     }
