@@ -1,0 +1,13 @@
+Package {
+    name: "bloodprobe"
+    version: "0.1.0"
+    entry: "bloodprobe.main"
+    ffi: Ffi {
+        symbols: ["render_svg", "render_pdf", "open_editor", "save_diagram", "pick_diagram"]
+        macos: Link {
+            c_sources: ["webview.m"]
+            c_flags: ["-fobjc-arc", "-DBLOOD_EDITOR"]
+            frameworks: ["AppKit", "WebKit", "Foundation", "PDFKit"]
+        }
+    }
+}

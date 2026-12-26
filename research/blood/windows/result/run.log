@@ -1,0 +1,14 @@
+edit WebView2 159.0.4402.78
+ready 33.0.9 native=true
+{"version":"33.0.9","fusion":true,"canvas":[582,695],"vertices":1,"rendered":1,"local":true}
+Blood wasm validation valid=1 same-length-conflict=0 invalid-UTF8=0
+verified x=160
+selectAll duplicate undo redo PASS
+committed bytes 766
+PASS edit
+reopen WebView2 159.0.4402.78
+ready 33.0.9 native=true
+{"version":"33.0.9","fusion":true,"canvas":[582,695],"vertices":2,"rendered":2,"local":true}
+Blood wasm validation valid=1 same-length-conflict=0 invalid-UTF8=0
+verified x=160,170
+PASS reopen

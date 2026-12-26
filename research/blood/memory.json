@@ -1,0 +1,266 @@
+[
+  {
+    "engine": "Electron",
+    "window": 392,
+    "memory": 460.35,
+    "samples": [
+      {
+        "engine": "Electron",
+        "window_ms": 376,
+        "processes": [
+          [
+            64772,
+            "draw.io",
+            79152976
+          ],
+          [
+            64787,
+            "draw.io Helper",
+            113083496
+          ],
+          [
+            64788,
+            "draw.io Helper",
+            8536904
+          ],
+          [
+            64791,
+            "draw.io Helper (Renderer)",
+            282445432
+          ]
+        ],
+        "mib": 460.83
+      },
+      {
+        "engine": "Electron",
+        "window_ms": 396,
+        "processes": [
+          [
+            64863,
+            "draw.io",
+            80643920
+          ],
+          [
+            64865,
+            "draw.io Helper",
+            111789160
+          ],
+          [
+            64866,
+            "draw.io Helper",
+            8520520
+          ],
+          [
+            64869,
+            "draw.io Helper (Renderer)",
+            280364712
+          ]
+        ],
+        "mib": 459.02
+      },
+      {
+        "engine": "Electron",
+        "window_ms": 392,
+        "processes": [
+          [
+            65233,
+            "draw.io",
+            78940032
+          ],
+          [
+            65235,
+            "draw.io Helper",
+            111527016
+          ],
+          [
+            65236,
+            "draw.io Helper",
+            8520520
+          ],
+          [
+            65239,
+            "draw.io Helper (Renderer)",
+            283723432
+          ]
+        ],
+        "mib": 460.35
+      }
+    ]
+  },
+  {
+    "engine": "Tauri",
+    "window": 298,
+    "memory": 403.83,
+    "samples": [
+      {
+        "engine": "Tauri",
+        "window_ms": 319,
+        "processes": [
+          [
+            64662,
+            "drawio-tauri",
+            73827528
+          ],
+          [
+            64679,
+            "com.apple.WebKit.GPU",
+            25428904
+          ],
+          [
+            64680,
+            "com.apple.WebKit.WebContent",
+            319472984
+          ],
+          [
+            64681,
+            "com.apple.WebKit.Networking",
+            5227072
+          ]
+        ],
+        "mib": 404.32
+      },
+      {
+        "engine": "Tauri",
+        "window_ms": 298,
+        "processes": [
+          [
+            65068,
+            "drawio-tauri",
+            74204360
+          ],
+          [
+            65072,
+            "com.apple.WebKit.GPU",
+            24544144
+          ],
+          [
+            65073,
+            "com.apple.WebKit.WebContent",
+            316376312
+          ],
+          [
+            65074,
+            "com.apple.WebKit.Networking",
+            5177800
+          ]
+        ],
+        "mib": 400.83
+      },
+      {
+        "engine": "Tauri",
+        "window_ms": 282,
+        "processes": [
+          [
+            65154,
+            "drawio-tauri",
+            75138200
+          ],
+          [
+            65158,
+            "com.apple.WebKit.GPU",
+            25904064
+          ],
+          [
+            65159,
+            "com.apple.WebKit.WebContent",
+            317228376
+          ],
+          [
+            65160,
+            "com.apple.WebKit.Networking",
+            5177872
+          ]
+        ],
+        "mib": 403.83
+      }
+    ]
+  },
+  {
+    "engine": "Blood",
+    "window": 327,
+    "memory": 380.33,
+    "samples": [
+      {
+        "engine": "Blood",
+        "window_ms": 303,
+        "processes": [
+          [
+            64584,
+            "DrawBlood",
+            62227608
+          ],
+          [
+            64599,
+            "com.apple.WebKit.GPU",
+            24675240
+          ],
+          [
+            64600,
+            "com.apple.WebKit.WebContent",
+            306087232
+          ],
+          [
+            64601,
+            "com.apple.WebKit.Networking",
+            4882960
+          ]
+        ],
+        "mib": 379.44
+      },
+      {
+        "engine": "Blood",
+        "window_ms": 327,
+        "processes": [
+          [
+            64964,
+            "DrawBlood",
+            61752496
+          ],
+          [
+            64966,
+            "com.apple.WebKit.GPU",
+            26379272
+          ],
+          [
+            64967,
+            "com.apple.WebKit.WebContent",
+            305874216
+          ],
+          [
+            64968,
+            "com.apple.WebKit.Networking",
+            4801040
+          ]
+        ],
+        "mib": 380.33
+      },
+      {
+        "engine": "Blood",
+        "window_ms": 349,
+        "processes": [
+          [
+            65322,
+            "DrawBlood",
+            61637784
+          ],
+          [
+            65324,
+            "com.apple.WebKit.GPU",
+            24626136
+          ],
+          [
+            65325,
+            "com.apple.WebKit.WebContent",
+            308954360
+          ],
+          [
+            65339,
+            "com.apple.WebKit.Networking",
+            4915752
+          ]
+        ],
+        "mib": 381.6
+      }
+    ]
+  }
+]

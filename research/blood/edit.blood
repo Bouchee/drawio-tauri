@@ -1,0 +1,20 @@
+namespace bloodprobe
+
+extern service Desktop {
+    fn pick(mut path: [u8]) -> u64 = "pick_diagram";
+    fn start(input: [u8], name: [u8]) -> i32 = "open_editor";
+}
+
+@export("save_diagram")
+pub fn save_diagram(data: [u8], baseline: [u8], name: [u8]) -> i32 {
+    provide { std.sys.Host } {
+        let path = std.text.from_utf8_slice(name) ?? ""
+        if !path.ends_with(".drawio") || data.len() == 0 { return 0 }
+        try {
+            let current = std.sys.Fs.read(path)?
+            if current.view_of() != baseline { return 0 }
+            std.sys.Fs.write_atomic(path, data)?
+            1
+        } catch { e => { std.sys.Stdio.eprintln("save: $e"); 0 } }
+    }
+}

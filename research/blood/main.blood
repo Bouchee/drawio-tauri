@@ -1,0 +1,44 @@
+namespace bloodprobe
+
+extern service WebView {
+    fn pdf(input: [u8], mut output: [u8]) -> u64 = "render_pdf";
+    fn render(input: [u8], mut output: [u8]) -> u64 = "render_svg";
+}
+
+fn supported(input: str, output: str) -> bool {
+    input.ends_with(".drawio") && (output.ends_with(".svg") || output.ends_with(".pdf"))
+}
+
+test "native diagrams to SVG or PDF" {
+    assert supported("中文 图纸.drawio", "输出.svg")
+    assert supported("test.drawio", "out.pdf")
+    assert !supported("image.png", "out.svg")
+    assert !supported("a.drawio", "a.drawio")
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host, WebView, Desktop } {
+        let args = std.os.args()
+        if args.len() <= 1 {
+            let path = if args.len() == 1 { args[0].clone() } else {
+                let buf = Vec.filled<u8>(4096, 0)
+                let size = Desktop.pick(mut buf)
+                if size == 0 { return 0 }
+                std.text.from_utf8_slice(buf[0..size])?
+            }
+            if !path.ends_with(".drawio") { return 2 }
+            let input = std.sys.Fs.read(path)?
+            return if Desktop.start(input, path) == 0 { 0 } else { 1 }
+        }
+        if args.len() != 2 || !supported(args[0], args[1]) { return 2 }
+        let bytes = std.sys.Fs.read(args[0])?
+        let buf = Vec.filled<u8>(4194304, 0)
+        let n = if args[1].ends_with(".pdf") { WebView.pdf(bytes, mut buf) } else { WebView.render(bytes, mut buf) }
+        if n == 0 || n > buf.len() { return 1 }
+        let fd = std.sys.Fs.open(args[1], .CreateNew)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd, buf[0..n])?
+        std.sys.Fs.sync(fd, .Ordered)?
+        0
+    }
+}

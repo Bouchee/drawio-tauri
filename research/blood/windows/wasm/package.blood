@@ -1,0 +1,7 @@
+Package {
+    name: "wincheck"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["can_save"]
+    }
+}
