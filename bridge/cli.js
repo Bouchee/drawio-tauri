@@ -18,7 +18,7 @@ window.renderCli = async (ui, job) => {
   const {name, data, format, width, height, size = 'diagram', border = 0} = job
   const graph = ui.editor.graph
   const encode = text => new TextEncoder().encode(text)
-  const decode = base64 => Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+  const decode = base64 => Uint8Array.fromBase64?.(base64) ?? Uint8Array.from(atob(base64), c => c.charCodeAt(0))
 
   async function readDiagram() {
     if (/\.png$/i.test(name)) return ui.extractGraphModelFromPng('data:image/png;base64,' + data)

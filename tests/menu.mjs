@@ -135,7 +135,7 @@ export async function testMenu(ui, invoke) {
       // The native policy rejects URLs with a username before showing a dialog.
       check(graph.openLink('https://user@example.org') === window, 'route external links')
       for (let i=0; i<80 && !refusal; i++) await new Promise(resolve=>setTimeout(resolve,25))
-      check(refusal?.includes('不支持此链接类型'), 'native link policy')
+      check(!!refusal && refusal === mxResources.get('invalidPublicUrl'), 'native link policy')
     } finally { ui.handleError = handleError }
     await invoke('report',{message:'PASS focus fonts and external link policy'})
     const picker = window.showOpenFilePicker
