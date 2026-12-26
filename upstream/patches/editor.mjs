@@ -15,7 +15,7 @@ export function patchEditor(out) {
   // Keep the built-in Help input and Fusion's search hook. Register the desktop actions when Help opens.
   replace(editor,/(this\.put\("help",new Menu\(mxUtils\.bind\(this,function\(\w+,\w+\)\{if\(mxClient\.IS_CHROMEAPP\|\|!)\w+\.isOffline\(\)/,'$1window.desktopCli')
   replace(editor,/EditorUi\.isElectronApp(?=\?\(\w+\.actions\.addAction\("website\.\.\.")/,'!window.desktopCli')
-  replace(editor,/\w+\.actions\.addAction\("check4Updates",function\(\)\{\w+\.checkForUpdates\(\)\}\),\w+\.actions\.addAction\("restartToUpdate",function\(\)\{\w+\.installUpdate\(\)\}\),/,'')
+  replace(editor,/\b\w+\.actions\.addAction\("check4Updates",function\(\)\{\w+\.checkForUpdates\(\)\}\),\w+\.actions\.addAction\("restartToUpdate",function\(\)\{\w+\.installUpdate\(\)\}\),/,'')
   replace(editor,/"1"!=urlParams\.disableUpdate&&this\.addMenuItems\(\w+,\[[^\]]+"restartToUpdate":"check4Updates","-"\],\w+\),/,'')
   // Offline mode disables cloud services. It is not a network fault for local desktop files.
   replace(editor,/(prototype\.getNetworkStatus=function\(\)\{var \w+=null;if\()this\.isOffline\(!0\)/,
@@ -44,7 +44,7 @@ export function patchEditor(out) {
   replace(editor,/c\.isOffline\(\)\|\|(?=\("1"!=urlParams.embed&&c.actions.put\("embedNotion)/,'window.desktopCli||')
   replace(editor,/c\.isOffline\(\)\|\|(?=this.addMenuItems\(\w+,\s*\["embedIframe"\])/,'window.desktopCli||')
   // Menus.js includes Embed under Export As in desktop Fusion.
-  replace(editor,/\w+\.isOffline\(\)(?=\|\|\s*\(\w+\.addSeparator\(\w+\),\w+\.menus\.addSubmenu\("embed")/,'window.desktopCli')
+  replace(editor,/\b\w+\.isOffline\(\)(?=\|\|\s*\(\w+\.addSeparator\(\w+\),\w+\.menus\.addSubmenu\("embed")/,'window.desktopCli')
   // Select the desktop menu branches without installing Electron IPC handlers.
   // Menus.js places desktop preferences before Configuration in Simple and before Math in Classic.
   replace(editor,/EditorUi\.isElectronApp&&((?:\w+\.menus|this)\.addMenuItems\(\w+,)x(,\w+\))/g,
@@ -73,7 +73,7 @@ export function patchEditor(out) {
     fields => fields.replaceAll('h.fileObject','h.fileHandle'))
   replace(editor,/EditorUi\.isElectronApp(?=\)\{var \w+=a\.getPdfFileProperties\(a\.fileNode\)\.notes)/,'!window.desktopCli')
   // Print help opens in the system browser, like the desktop math help link.
-  replace(editor,/\w+\.isOffline\(\)(?=&&!mxClient\.IS_CHROMEAPP[^;]{0,130}\/print-diagram)/g,'window.desktopCli')
+  replace(editor,/\b\w+\.isOffline\(\)(?=&&!mxClient\.IS_CHROMEAPP[^;]{0,130}\/print-diagram)/g,'window.desktopCli')
   // Expose the desktop Notes control and pass its value to the local PDF bridge.
   replace(editor,/(\.lastPrintIcons:!1;null!=\w+&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
   replace(editor,/(\.icons=\w+\.checked&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
