@@ -12,7 +12,7 @@ pub struct Frame {
     border_y: u32,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Placement {
     normal: Option<Frame>,
     maximized: bool,
@@ -143,15 +143,9 @@ pub fn save(w: &WebviewWindow) -> std::io::Result<()> {
         let Some(files) = map.get(w.label()) else {
             return Ok(());
         };
-        serde_json::to_vec(&files.placement)?
+        files.placement
     };
-    let file = path(w);
-    let dir = file.parent().unwrap();
-    std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut tmp, &data)?;
-    tmp.persist(file)?;
-    Ok(())
+    crate::save_json(&path(w), &data, false)
 }
 
 pub fn restore(w: &WebviewWindow, new_diagram: bool) -> tauri::Result<()> {

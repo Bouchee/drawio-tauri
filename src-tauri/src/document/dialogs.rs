@@ -45,16 +45,7 @@ impl Purpose {
         crate::drafts(window.app_handle()).with_file_name(name)
     }
     pub fn remember(self, window: &WebviewWindow, path: &Path) {
-        let file = self.file(window);
-        let save = || -> std::io::Result<()> {
-            let dir = file.parent().unwrap();
-            std::fs::create_dir_all(dir)?;
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-            serde_json::to_writer(&mut tmp, &path.parent())?;
-            tmp.persist(&file)?;
-            Ok(())
-        };
-        if let Err(e) = save() {
+        if let Err(e) = crate::save_json(&self.file(window), &path.parent(), false) {
             eprintln!("Remember directory: {e}");
         }
     }

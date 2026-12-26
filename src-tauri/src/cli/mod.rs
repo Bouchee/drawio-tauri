@@ -44,10 +44,12 @@ pub struct Args {
     pub options: Options,
     pub inputs: Vec<PathBuf>,
 }
+const FORMATS: [&str; 8] = ["pdf", "png", "jpg", "jpeg", "svg", "xml", "html", "json"];
+
 #[derive(clap::Args, Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Options {
-    #[arg(short,long,default_value="pdf",value_parser=["pdf","png","jpg","jpeg","svg","xml","html","json"])]
+    #[arg(short,long,default_value="pdf",value_parser=FORMATS)]
     format: String,
     #[arg(short='a',long,conflicts_with_all=["from","range"])]
     all_pages: bool,
@@ -259,10 +261,7 @@ impl Batch {
         });
         if let Some(dest) = single.filter(|p| p.extension().is_some()) {
             opt.format = extension(dest);
-            if !matches!(
-                opt.format.as_str(),
-                "pdf" | "png" | "jpg" | "jpeg" | "svg" | "xml" | "html" | "json"
-            ) {
+            if !FORMATS.contains(&opt.format.as_str()) {
                 return Err(invalid("Unsupported output extension"));
             }
         }
@@ -292,19 +291,13 @@ impl Batch {
                 files.push(root.clone())
             }
             for input in files {
-                let output = single.cloned().unwrap_or_else(|| {
-                    dest.join(input.strip_prefix(base).unwrap())
-                        .with_extension(&opt.format)
-                });
+                let relative = input.strip_prefix(base).unwrap();
+                let output = single
+                    .cloned()
+                    .unwrap_or_else(|| dest.join(relative).with_extension(&opt.format));
                 if folder && single.is_none() {
                     let mut nested = dest.to_path_buf();
-                    for component in input
-                        .strip_prefix(base)
-                        .unwrap()
-                        .parent()
-                        .unwrap()
-                        .components()
-                    {
+                    for component in relative.parent().unwrap().components() {
                         nested.push(component);
                         if nested.is_symlink() {
                             return Err(invalid("Refusing redirected output directory"));

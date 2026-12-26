@@ -42,28 +42,13 @@ struct Files {
 }
 // Visio 2003 XML (VDX/VSX) cannot be converted by the offline importer.
 fn diagram_path(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|s| s.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some(
-            "drawio"
-                | "dio"
-                | "xml"
-                | "png"
-                | "svg"
-                | "pdf"
-                | "vsdx"
-                | "vstx"
-                | "vssx"
-                | "vsd"
-                | "vst"
-                | "vss"
-                | "mmd"
-                | "mermaid"
-        )
-    )
+    const EXTENSIONS: [&str; 14] = [
+        "drawio", "dio", "xml", "png", "svg", "pdf", "vsdx", "vstx", "vssx", "vsd", "vst", "vss",
+        "mmd", "mermaid",
+    ];
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| EXTENSIONS.iter().any(|name| ext.eq_ignore_ascii_case(name)))
 }
 
 type Store = Mutex<HashMap<String, Files>>;
@@ -74,6 +59,22 @@ fn editor<'a>(
     map.get_mut(window.label())
         .ok_or_else(|| "Unknown editor".into())
 }
+fn editor_ready(store: &Store, label: &str) -> bool {
+    store.lock().unwrap().get(label).is_some_and(|f| f.ready)
+}
+
+fn save_json(path: &Path, value: &impl Serialize, sync: bool) -> std::io::Result<()> {
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, value)?;
+    if sync {
+        tmp.as_file().sync_all()?;
+    }
+    tmp.persist(path)?;
+    Ok(())
+}
+
 fn drafts(app: &tauri::AppHandle) -> PathBuf {
     if cfg!(debug_assertions) {
         if let Some(dir) = std::env::var_os("DRAWIO_TEST_DIR") {
@@ -440,12 +441,7 @@ fn main() {
                     }
                 }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if state
-                        .lock()
-                        .unwrap()
-                        .get(window.label())
-                        .is_some_and(|f| f.ready)
-                    {
+                    if editor_ready(&state, window.label()) {
                         api.prevent_close();
                         if let Some(w) = window.get_webview_window(window.label()) {
                             let _ = w.eval("window.desktopClose()");
@@ -469,13 +465,7 @@ fn main() {
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { api, .. } => {
                 for w in app.webview_windows().into_values() {
-                    if app
-                        .state::<Store>()
-                        .lock()
-                        .unwrap()
-                        .get(w.label())
-                        .is_some_and(|f| f.ready)
-                    {
+                    if editor_ready(&app.state::<Store>(), w.label()) {
                         api.prevent_exit();
                         let _ = w.eval("window.desktopClose()");
                     }

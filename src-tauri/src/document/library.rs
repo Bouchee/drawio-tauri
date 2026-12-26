@@ -31,13 +31,7 @@ fn update(path: &Path, library: &Path, keep: bool) -> io::Result<()> {
     } else {
         list.retain(|p| p != library);
     }
-    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut tmp, &list)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    Ok(())
+    crate::save_json(path, &list, true)
 }
 
 // Distinguish palettes with the same basename without sending paths to the editor.
