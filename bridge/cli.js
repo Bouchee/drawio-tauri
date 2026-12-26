@@ -29,7 +29,7 @@ window.renderCli = async (ui, job) => {
     const text = new TextDecoder('utf-8', {fatal:true}).decode(decode(data))
     if (/\.csv$/i.test(name)) {
       // CSV inserts into the open graph, so clear the previous batch item first.
-      ui.setFileData('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
+      ui.setFileData(ui.emptyDiagramXml)
       await new Promise((resolve, reject) => ui.importCsv(text, resolve, graph, true, {error:reject}))
       if (!graph.getChildVertices(graph.getDefaultParent()).length) throw Error('Empty CSV diagram')
       return mxUtils.getXml(ui.editor.getGraphXml())

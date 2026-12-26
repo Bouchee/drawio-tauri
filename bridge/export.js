@@ -19,13 +19,8 @@ window.installExports = ui => {
 
   async function encodePdf(sheets, xml, title) {
     if (!window.PDFLib) {
-      await new Promise((resolve, reject) => {
-        const script = document.createElement('script')
-        script.onload = resolve
-        script.onerror = () => reject(new Error('pdf-lib.min.js'))
-        script.src = 'pdf-lib.min.js'
-        document.head.appendChild(script)
-      })
+      await new Promise((resolve, reject) => mxscript('pdf-lib.min.js', resolve, null, null, true,
+        () => reject(new Error('pdf-lib.min.js'))))
     }
     const pdf = await PDFLib.PDFDocument.create()
     if (title != null) pdf.setTitle(title)
@@ -122,12 +117,12 @@ window.installExports = ui => {
     graph.view.states.visit((id, state) => {
       const href = graph.getLinkForCell(state.cell)
       const text = options.notes && graph.convertValueToNote(state.cell)
-      if (!text && !href?.startsWith('data:page/id,')) return
+      if (!text && !Graph.isPageLink(href)) return
       const x = state.x / graph.view.scale - graph.view.translate.x + root.diagramOrigin.x
       const y = state.y / graph.view.scale - graph.view.translate.y + root.diagramOrigin.y
       const bottom = y + state.height / graph.view.scale
       if (text) notes.push({text, x, y:bottom})
-      if (href?.startsWith('data:page/id,')) links.push({target:href.slice('data:page/id,'.length),
+      if (Graph.isPageLink(href)) links.push({target:href.slice(href.indexOf(',') + 1),
         left:x, top:y, right:x + state.width / graph.view.scale, bottom})
     })
     const labels = Array.from(root.querySelectorAll('foreignObject, text'))
@@ -194,7 +189,7 @@ window.installExports = ui => {
       border:number('pdfBorder', 0, 0, 1000),
       transparent:node?.getAttribute('pdfTransparent') === 'true',
       grid:node?.getAttribute('pdfGrid') === 'true',
-      notes:node?.getAttribute('notes') === 'true',
+      notes:ui.getPdfFileProperties(node).notes,
       theme:node?.getAttribute('pdfTheme') === 'dark' ? 'dark' : 'light',
       across, down:across ? number('pdfDown', 1, 1, 20) : 0
     }
