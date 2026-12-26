@@ -55,7 +55,7 @@ app="/Applications/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 "$app" -xr -k -f svg -o exports diagrams
 ```
 
-The last command walks subdirectories and skips existing outputs. Without `-k`, exports can replace existing files.
+The last command walks subdirectories. With `-k`, a conflict with `diagram.svg` creates `diagram-1.svg`, then `diagram-2.svg`, and so on. Without `-k`, exports can replace existing files.
 
 ## Scope and attribution
 

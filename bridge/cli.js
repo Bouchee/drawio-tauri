@@ -95,7 +95,8 @@ window.renderCli = async (ui, job) => {
   const scale = width || height ? 1 : job.scale ?? 1
   if (format === 'svg') {
     const target = {'new-win':'blank','same-win':'self'}[job.svgLinksTarget]
-    const svg = await new Promise((resolve, reject) => ui.exportSvg(scale, !!job.transparent, true,
+    // EditorUi uses the page background when omitted. Explicit false adds a white fallback.
+    const svg = await new Promise((resolve, reject) => ui.exportSvg(scale, job.transparent || undefined, true,
       graph.shadowVisible, !!job.embed, job.embedSvgImages, border, false, false, target,
       job.theme || 'auto', size, job.embedSvgFonts !== false, resolve, job.embedSvgMetadata,
       false, false, to > from, null, job.optimizeSvg, false, null, reject))

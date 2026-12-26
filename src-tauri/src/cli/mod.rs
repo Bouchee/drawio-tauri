@@ -28,7 +28,7 @@ pub struct Args {
     pub zoom: Option<f64>,
     #[arg(short = 'r', long)]
     recursive: bool,
-    /// Skip existing output files
+    /// Keep existing files and number new exports before the extension
     #[arg(short = 'k', long)]
     check: bool,
     /// Destination file (extension takes precedence) or directory
@@ -175,6 +175,28 @@ struct Job {
     existing: Option<(u64, u64)>,
 }
 impl Job {
+    // Match Desktop getUnusedFileName for the exported title and again at write time.
+    fn output_path(&self, check: bool) -> io::Result<PathBuf> {
+        let mut path = self.output.clone();
+        if check {
+            for counter in 1u64.. {
+                match fs::symlink_metadata(&path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(e),
+                    Ok(_) => {}
+                }
+                let mut name = self.output.file_stem().unwrap().to_os_string();
+                name.push(format!("-{counter}"));
+                if let Some(ext) = self.output.extension() {
+                    name.push(".");
+                    name.push(ext);
+                }
+                path.set_file_name(name);
+            }
+        }
+        Ok(path)
+    }
+
     fn native_diagram(&self) -> bool {
         matches!(extension(&self.input).as_str(), "drawio" | "dio" | "xml")
     }
@@ -230,11 +252,12 @@ impl Batch {
             return Err(invalid("Invalid layer indices"));
         }
         let many = args.inputs.len() > 1 || args.inputs.iter().any(|p| p.is_dir());
-        let single = args
-            .output
-            .as_ref()
-            .filter(|p| !many && !p.is_dir() && p.extension().is_some());
-        if let Some(dest) = single {
+        let single = args.output.as_ref().filter(|p| {
+            (!many || args.check)
+                && !p.is_dir()
+                && (p.extension().is_some() || (args.check && p.is_file()))
+        });
+        if let Some(dest) = single.filter(|p| p.extension().is_some()) {
             opt.format = extension(dest);
             if !matches!(
                 opt.format.as_str(),
@@ -273,7 +296,7 @@ impl Batch {
                     dest.join(input.strip_prefix(base).unwrap())
                         .with_extension(&opt.format)
                 });
-                if folder {
+                if folder && single.is_none() {
                     let mut nested = dest.to_path_buf();
                     for component in input
                         .strip_prefix(base)
@@ -288,12 +311,7 @@ impl Batch {
                         }
                     }
                 }
-                let existing = identity(&output)?;
                 sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
-                if args.check && output.exists() {
-                    println!("SKIP {}", output.display());
-                    continue;
-                }
                 let parent = output
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
@@ -304,8 +322,10 @@ impl Batch {
                         .file_name()
                         .ok_or_else(|| invalid("Missing output name"))?,
                 );
-                if !outputs.insert(output.to_string_lossy().to_lowercase())
-                    || existing.is_some_and(|id| !existing_outputs.insert(id))
+                let existing = if args.check { None } else { identity(&output)? };
+                if !args.check
+                    && (!outputs.insert(output.to_string_lossy().to_lowercase())
+                        || existing.is_some_and(|id| !existing_outputs.insert(id)))
                 {
                     return Err(invalid(
                         "Duplicate destination; use separate output directories",
@@ -354,16 +374,19 @@ fn cli_job(
         .to_string_lossy()
         .to_string()
         .into();
-    value["outputName"] = serde_json::json!(job.output.file_name().unwrap().to_string_lossy());
+    let output = job
+        .output_path(batch.args.check)
+        .map_err(|e| e.to_string())?;
+    value["outputName"] = serde_json::json!(output.file_name().unwrap().to_string_lossy());
     value["data"] = STANDARD
         .encode(fs::read(&job.input).map_err(|e| e.to_string())?)
         .into();
     mark("read");
     Ok(value)
 }
-fn write(job: &Job, data: String, check: bool) -> io::Result<()> {
+fn write(job: &Job, data: String, args: &Args) -> io::Result<PathBuf> {
     mark("ipc");
-    let bytes = if extension(&job.output) == "svg" {
+    let bytes = if args.options.format == "svg" {
         data.into_bytes()
     } else {
         STANDARD.decode(data).map_err(io::Error::other)?
@@ -375,15 +398,16 @@ fn write(job: &Job, data: String, check: bool) -> io::Result<()> {
     mark("decoded");
     tmp.write_all(&bytes)?;
     tmp.as_file().sync_all()?;
-    if identity(&job.output)? != job.existing {
+    let output = job.output_path(args.check)?;
+    if identity(&output)? != job.existing {
         return Err(invalid("Output changed during export"));
     }
-    if check || job.existing.is_none() {
-        tmp.persist_noclobber(&job.output)?;
+    if job.existing.is_none() {
+        tmp.persist_noclobber(&output)?;
     } else {
-        tmp.persist(&job.output)?;
+        tmp.persist(&output)?;
     }
-    Ok(())
+    Ok(output)
 }
 #[tauri::command]
 async fn cli_done(
@@ -424,20 +448,20 @@ impl Batch {
         }
         let job = self.queue.pop_front().unwrap();
         self.index += 1;
-        let reuse =
-            match result.and_then(|s| write(&job, s, self.args.check).map_err(|e| e.to_string())) {
-                Ok(()) => {
-                    println!("{} -> {}", job.input.display(), job.output.display());
-                    self.args.options.format == "svg"
-                        && job.native_diagram()
-                        && self.queue.front().is_some_and(Job::native_diagram)
-                }
-                Err(e) => {
-                    eprintln!("{}: {e}", job.input.display());
-                    self.failed = true;
-                    false
-                }
-            };
+        let reuse = match result.and_then(|s| write(&job, s, &self.args).map_err(|e| e.to_string()))
+        {
+            Ok(output) => {
+                println!("{} -> {}", job.input.display(), output.display());
+                self.args.options.format == "svg"
+                    && job.native_diagram()
+                    && self.queue.front().is_some_and(Job::native_diagram)
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", job.input.display());
+                self.failed = true;
+                false
+            }
+        };
         mark("written");
         if reuse {
             Advance::Reuse(self.index)
