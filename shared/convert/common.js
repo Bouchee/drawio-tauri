@@ -34,6 +34,60 @@ export function shorten(s, max)
   return s.length > max ? s.substring(0, max - 1) + "…" : s;
 }
 
+// The spaces in a row a source keeps as they are, and the characters one Mermaid
+// statement may have. A converter matches a statement as a whole, so what it
+// does with one can grow faster than its length; nothing a diagram shows
+// needs more.
+export const MAX_GAP = 8;
+const MAX_STATEMENT = 5000;
+
+/**
+ * The source with every longer run of spaces and tabs cut to MAX_GAP and a
+ * few more, which number the different runs of the text in spaces and tabs
+ * (0 and 1): a name is a key, so two that differ only in the width of a gap
+ * stay two. Line breaks stay, so a line keeps its number, and a label shows
+ * one space for any run of them.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function shortenGaps(text)
+{
+  const runs = new Map();
+
+  return String(text || "").replace(GAPS, function(run, kept)
+  {
+    if (!runs.has(run))
+    {
+      runs.set(run, kept + runs.size.toString(2).replace(/0/g, " ").replace(/1/g, "\t"));
+    }
+
+    return runs.get(run);
+  });
+}
+
+const GAPS = new RegExp("([^\\S\\r\\n]{" + MAX_GAP + "})[^\\S\\r\\n]+", "g");
+
+/**
+ * The error for the first statement longer than MAX_STATEMENT, or null. What
+ * the reader wrote for the line breaks in it (`added`) doesn't count, and a
+ * longer gap counts as MAX_GAP: what shortenGaps numbers it with depends on
+ * the other gaps of the text, also those in a comment.
+ *
+ * @param {string} format
+ * @param {Array<{text: string, line: number, added: number}>} list
+ * @returns {string|null}
+ */
+export function longStatement(format, list)
+{
+  const lengthOf = function(st) { return st.text.replace(GAPS, "$1").length - st.added; };
+  const long = list.find(function(st) { return lengthOf(st) > MAX_STATEMENT; });
+
+  return long == null ? null : syntaxError(format, long.line, long.text, "it has " + lengthOf(long) +
+    " characters, more than the " + MAX_STATEMENT + " a statement can have.",
+    "shorten its text, or write it as several statements, a line each.");
+}
+
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", "#39": "'" };
 
 /**
@@ -42,16 +96,23 @@ const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ",
  * (`&amp;`, `#quot;`, `#9829;`) decoded.
  *
  * @param {string} text
+ * @param {{markdown?: boolean}} [options] - markdown: false keeps `*` and `_`
+ *   as they are, for text the format doesn't read as Markdown
  * @returns {string}
  */
-export function plainLabel(text)
+export function plainLabel(text, options)
 {
   let s = String(text == null ? "" : text);
 
   s = s.replace(/<br\s*\/?>/gi, "\n").replace(/\\n/g, "\n");
   s = s.replace(/<\/?[a-z][^<>]*>/gi, "");
+
   // Markdown strings ("`**bold** text`") and emphasis
-  s = s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1").replace(/(^|\s)\*([^*\s][^*]*)\*/g, "$1$2");
+  if (options == null || options.markdown !== false)
+  {
+    s = s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1").replace(/(^|\s)\*([^*\s][^*]*)\*/g, "$1$2");
+  }
+
   // Mermaid entity codes: #quot; #35; and HTML entities
   s = s.replace(/#(\d+);/g, function(m, n) { return String.fromCodePoint(Number(n)); });
   s = s.replace(/#([a-z]+);/gi, function(m, n) { return ENTITIES[n.toLowerCase()] != null ? ENTITIES[n.toLowerCase()] : m; });
@@ -296,7 +357,7 @@ export function splitStatements(line)
     {
       depth--;
     }
-    else if (c === ";" && depth === 0 && !/#\w*$/.test(line.substring(start, i)))
+    else if (c === ";" && depth === 0 && !/#\w*$/.test(line.substring(Math.max(start, i - 40), i)))
     {
       out.push(line.substring(start, i));
       start = i + 1;

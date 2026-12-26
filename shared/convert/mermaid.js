@@ -6,7 +6,7 @@
 // is wrong and how to fix it; what the conversion leaves out is listed in
 // `warnings`. Headless and deterministic: Worker, Node and browser.
 
-import { syntaxError, plainLabel, unquote, cssToStyle, splitStatements, listText, shorten } from "./common.js";
+import { syntaxError, plainLabel, unquote, cssToStyle, splitStatements, listText, shorten, longStatement, MAX_GAP } from "./common.js";
 
 /** The Mermaid types this module converts (the first word of the header, lowercased). */
 export const SERVER_TYPES = ["flowchart", "graph", "flowchart-elk", "erdiagram", "sequencediagram"];
@@ -63,8 +63,9 @@ const ERR = "Mermaid";
  * on a line from `quoteFrom` on (the label keeps it as a new line). Quotes
  * open a label only where Mermaid reads a string: not in a `%%` comment or
  * directive, nor in an accessibility line (`accTitle:`, `accDescr`), and a
- * quote still open at the end of the text opened none, so the lines after
- * it are read as lines of their own (`27" monitor`). In text still
+ * quote right after a letter or digit (`27" monitor`) or still open at the
+ * end of the text opened none, so the lines after it are read as lines of
+ * their own. In text still
  * streaming in (`partial`) such a quote is a label still being written.
  *
  * @param {string} text
@@ -97,6 +98,8 @@ function logicalLines(text, quoteFrom, partial)
 // directive, an accessibility line
 const PLAIN_LINE = /^[ \t]*(%%|acc(Title|Descr)[ \t]*:)/;
 const ACC_BLOCK = /^[ \t]*accDescr[ \t]*\{/;
+// Right after one of these no quoted label starts
+const WORD_CHAR = /[\p{L}\p{N}]/u;
 
 /**
  * logicalLines' scan, with the quotes at the indices in `stray` read as
@@ -106,11 +109,14 @@ const ACC_BLOCK = /^[ \t]*accDescr[ \t]*\{/;
  * @param {string} text
  * @param {number} quoteFrom
  * @param {Set<number>} stray
- * @returns {{lines: Array<{text: string, line: number}>, open: number}}
+ * @returns {{lines: Array<{text: string, line: number, joins: Array<{at: number, added: number}>}>, open: number}}
+ *   joins: where a line break was written as text, and how many characters
+ *   more than the break that takes
  */
 function scanLines(text, quoteFrom, stray)
 {
   const out = [];
+  let joins = [];
   let cur = "";
   let start = 1;
   let line = 1;
@@ -152,6 +158,7 @@ function scanLines(text, quoteFrom, stray)
 
       if (quote && ended >= quoteFrom)
       {
+        joins.push({ at: cur.length, added: 3 });
         cur += "<br>";
         continue;
       }
@@ -160,11 +167,14 @@ function scanLines(text, quoteFrom, stray)
 
       if (braces > 0)
       {
+        // in front of a full gap, the space adds nothing to what it counts
+        joins.push({ at: cur.length, added: fullGapAt(text, i + 1) ? 0 : 1 });
         cur += ", ";
         continue;
       }
 
-      out.push({ text: cur, line: start });
+      out.push({ text: cur, line: start, joins: joins });
+      joins = [];
       cur = "";
       start = line;
       continue;
@@ -180,6 +190,12 @@ function scanLines(text, quoteFrom, stray)
     }
     else if (c === "\"")
     {
+      if (!quote && i > 0 && WORD_CHAR.test(text[i - 1]))
+      {
+        cur += c;
+        continue;
+      }
+
       quote = !quote;
       opened = quote ? i : -1;
     }
@@ -199,9 +215,26 @@ function scanLines(text, quoteFrom, stray)
     cur += c;
   }
 
-  out.push({ text: cur, line: start });
+  out.push({ text: cur, line: start, joins: joins });
 
   return { lines: out, open: quote ? opened : -1 };
+}
+
+// A gap that counts as MAX_GAP already, whatever is written before it
+const FULL_GAP = new RegExp("[^\\S\\r\\n]{" + MAX_GAP + "}", "y");
+
+/**
+ * Whether the text has a gap of MAX_GAP or more at `at`.
+ *
+ * @param {string} text
+ * @param {number} at
+ * @returns {boolean}
+ */
+function fullGapAt(text, at)
+{
+  FULL_GAP.lastIndex = at;
+
+  return FULL_GAP.test(text);
 }
 
 // The selectors of draw.io's ELK layout in a Mermaid config, as
@@ -228,13 +261,14 @@ function readConfig(text)
 /**
  * The header of a Mermaid source: its type, title (frontmatter or a `title`
  * line), whether its config selects the ELK layout (`elk`) or carries a
- * theme or other config (`themed`), and the lines after it.
+ * theme or other config (`themed`), the text after the type on its line
+ * (`rest`, with its `joins` as in scanLines), and the lines after it.
  *
  * @param {string} text
  * @param {{partial?: boolean}} [options] - partial: the text is still
  *   streaming in, so a quote open at its end is a label still being written
- * @returns {{type: string, keyword: string, rest: string, line: number, title: string, elk: boolean, themed: boolean,
- *   body: Array<{text: string, line: number}>}|{error: string}}
+ * @returns {{type: string, keyword: string, rest: string, joins: Array<{at: number, added: number}>, line: number, title: string,
+ *   titleSource: string, elk: boolean, themed: boolean, body: Array<{text: string, line: number}>}|{error: string}}
  */
 export function readHeader(text, options)
 {
@@ -243,6 +277,7 @@ export function readHeader(text, options)
   const lines = logicalLines(source, Infinity, false);
   let k = 0;
   let title = "";
+  let titleSource = "";
   let elk = false;
   let themed = false;
 
@@ -296,7 +331,8 @@ export function readHeader(text, options)
 
         if (m != null && /^\S/.test(t))
         {
-          title = plainLabel(unquote(m[1]));
+          titleSource = m[1];
+          title = plainLabel(unquote(titleSource));
         }
         else if (/^config\s*:/.test(t))
         {
@@ -327,8 +363,9 @@ export function readHeader(text, options)
     return { error: "The Mermaid diagram is empty: it has no header such as `flowchart TD` or `sequenceDiagram`." };
   }
 
-  const first = lines[k].text.trim();
-  const m = /^([A-Za-z0-9-]+)\s*(.*)$/.exec(first);
+  let header = lines[k];
+  let m = /^([A-Za-z0-9-]+)\s*(.*)$/.exec(header.text.trim());
+  const first = header.text.trim();
   const keyword = m != null ? m[1] : first;
   const type = keyword.toLowerCase();
 
@@ -342,15 +379,38 @@ export function readHeader(text, options)
 
   // in a sequence diagram a `"` in a message or note is text; elsewhere a
   // quoted label may run over several lines
-  const at = lines[k].line;
-  const body = type === "sequencediagram" ? lines.slice(k + 1) :
-    logicalLines(source, at + 1, options != null && options.partial === true).filter(function(l)
-    {
-      return l.line > at;
-    });
+  const at = header.line;
+  // a flowchart may start on the header's line (`graph LR; A["one`), so a
+  // label may start there too
+  const inHeader = type === "graph" || type.startsWith("flowchart");
+  const read = type === "sequencediagram" ? lines :
+    logicalLines(source, inHeader ? at : at + 1, options != null && options.partial === true);
+  const body = read.filter(function(l) { return l.line > at; });
 
-  return { type: type, keyword: keyword, rest: m != null ? m[2] : "", line: at, title: title, elk: elk, themed: themed,
-    body: body };
+  if (inHeader)
+  {
+    header = read.find(function(l) { return l.line === at; }) || header;
+    m = /^([A-Za-z0-9-]+)\s*(.*)$/.exec(header.text.trim());
+  }
+
+  const rest = m != null ? m[2] : "";
+
+  return { type: type, keyword: keyword, rest: rest,
+    joins: joinsFrom(header.joins, header.text.trimEnd().length - rest.length), line: at, title: title,
+    titleSource: titleSource, elk: elk, themed: themed, body: body };
+}
+
+/**
+ * The joins of the part of a line that starts at `start`, counted from there.
+ *
+ * @param {Array<{at: number, added: number}>} joins
+ * @param {number} start
+ * @returns {Array<{at: number, added: number}>}
+ */
+function joinsFrom(joins, start)
+{
+  return joins.filter(function(j) { return j.at >= start; })
+    .map(function(j) { return { at: j.at - start, added: j.added }; });
 }
 
 /**
@@ -364,9 +424,13 @@ function closestType(type)
   let best = null;
   let bestD = 3;
 
+  const name = type.replace(/-v2$|-beta$/, "");
+
   for (const t of MERMAID_TYPES)
   {
-    const d = editDistance(type.replace(/-v2$|-beta$/, ""), t.replace(/-v2$|-beta$/, ""));
+    const known = t.replace(/-v2$|-beta$/, "");
+    // the distance is at least the difference in length
+    const d = Math.abs(name.length - known.length) < bestD ? editDistance(name, known) : bestD;
 
     if (d < bestD)
     {
@@ -413,8 +477,9 @@ function editDistance(a, b)
  * The statements of the body, one per `;`-separated part of a line, without
  * comments and accessibility lines.
  *
- * @param {Array<{text: string, line: number}>} body
- * @returns {Array<{text: string, line: number, raw: string}>}
+ * @param {Array<{text: string, line: number, joins?: Array<{at: number, added: number}>}>} body
+ * @returns {Array<{text: string, line: number, raw: string, added: number}>} added: the
+ *   characters scanLines wrote into the statement for its line breaks
  */
 function statements(body)
 {
@@ -447,13 +512,30 @@ function statements(body)
       continue;
     }
 
+    const joins = l.joins || [];
+    let join = 0;
+    // where the part ends in the line
+    let end = l.text.length - l.text.trimStart().length;
+
     for (const part of splitStatements(t))
     {
       const s = part.trim();
+      let added = 0;
+
+      end += part.length;
+
+      while (join < joins.length && joins[join].at < end)
+      {
+        added += joins[join].added;
+        join++;
+      }
+
+      // the `;` after it
+      end++;
 
       if (s !== "")
       {
-        out.push({ text: s, line: l.line, raw: l.text });
+        out.push({ text: s, line: l.line, raw: l.text, added: added });
       }
     }
   }
@@ -590,7 +672,7 @@ function readShape(s, i)
     let j = i + sh[0].length;
     let label;
 
-    while (s[j] === " ")
+    while (s[j] === " " || s[j] === "\t")
     {
       j++;
     }
@@ -609,7 +691,7 @@ function readShape(s, i)
       label = s.substring(j + 1, q);
       j = q + 1;
 
-      while (s[j] === " ")
+      while (s[j] === " " || s[j] === "\t")
       {
         j++;
       }
@@ -761,7 +843,7 @@ function readLink(s, i)
   {
     r = { len: m[0].length, line: "dotted", head: m[2] ? heads[m[2]] : "", label: null };
   }
-  else if ((m = /^-\.\s*(.+?)\s*\.+-([>ox])?/.exec(rest)) != null)
+  else if ((m = /^-\.\s*(\S.*?|(?<=\s))\s*\.+-([>ox])?/.exec(rest)) != null)
   {
     r = { len: m[0].length, line: "dotted", head: m[2] ? heads[m[2]] : "", label: m[1] };
   }
@@ -773,7 +855,7 @@ function readLink(s, i)
   {
     r = { len: m[0].length, line: "thick", head: "", label: null };
   }
-  else if ((m = /^==\s*(.+?)\s*(={2,}([>ox])|={3,})/.exec(rest)) != null)
+  else if ((m = /^==\s*(\S.*?|(?<=\s))\s*(={2,}([>ox])|={3,})/.exec(rest)) != null)
   {
     r = { len: m[0].length, line: "thick", head: m[3] ? heads[m[3]] : "", label: m[1] };
   }
@@ -785,7 +867,7 @@ function readLink(s, i)
   {
     r = { len: m[0].length, line: "solid", head: "", label: null };
   }
-  else if ((m = /^--\s*(.+?)\s*(-{2,}([>ox])|-{3,})/.exec(rest)) != null)
+  else if ((m = /^--\s*(\S.*?|(?<=\s))\s*(-{2,}([>ox])|-{3,})/.exec(rest)) != null)
   {
     r = { len: m[0].length, line: "solid", head: m[3] ? heads[m[3]] : "", label: m[1] };
   }
@@ -879,7 +961,9 @@ export function parseFlowchart(head)
 
     if (headDir[2].trim() !== "")
     {
-      extra.push({ text: headDir[2], line: head.line, raw: head.rest });
+      // up to its end, as `rest` has no space there
+      extra.push({ text: headDir[2], line: head.line, raw: head.rest,
+        joins: joinsFrom(head.joins, head.rest.length - headDir[2].length) });
     }
   }
   else if (head.rest.trim() !== "" && !head.rest.trim().startsWith(";"))
@@ -889,10 +973,17 @@ export function parseFlowchart(head)
   }
   else if (head.rest.trim().startsWith(";"))
   {
-    extra.push({ text: head.rest.trim().substring(1), line: head.line, raw: head.rest });
+    extra.push({ text: head.rest.substring(1), line: head.line, raw: head.rest, joins: joinsFrom(head.joins, 1) });
   }
 
   const list = statements(extra.concat(head.body));
+
+  const long = longStatement(ERR, list);
+
+  if (long != null)
+  {
+    return { error: long };
+  }
 
   function node(id, line)
   {
@@ -1448,6 +1539,16 @@ const ER_WORDS =
   "many(0)": "0..*", "0+": "0..*", "one": "1", "1": "1", "many": "0..*"
 };
 
+// A one or more to zero or many B : label
+const ER_WORD_RELATION = (function()
+{
+  // the longer of two that start alike first
+  const words = Object.keys(ER_WORDS).sort(function(a, b) { return b.length - a.length; })
+    .map(function(w) { return w.replace(/[()+]/g, "\\$&"); }).join("|");
+
+  return new RegExp("^(\\S+)\\s+(" + words + ")\\s+(to|optionally to)\\s+(" + words + ")\\s+(\\S+)\\s*:\\s*(.*)$", "i");
+})();
+
 /**
  * Parses a Mermaid ER diagram into a semantic ER description.
  *
@@ -1460,6 +1561,13 @@ export function parseErDiagram(head)
   const entities = new Map();
   const edges = [];
   const list = statements(head.body);
+
+  const long = longStatement(ERR, list);
+
+  if (long != null)
+  {
+    return { error: long };
+  }
   let open = null;
   let openAt = null;
   let direction = "";
@@ -1560,8 +1668,9 @@ export function parseErDiagram(head)
       continue;
     }
 
-    // A ||--o{ B : label
-    const rel = /^(.+?)\s*([|}][|o])(--|\.\.)([|o][|{])\s*(.+?)\s*:\s*(.*)$/.exec(s) ||
+    // A ||--o{ B : label (a relation without a label has no `:` after its line)
+    const rel = (s.lastIndexOf(":") > s.search(/[|}][|o](--|\.\.)[|o][|{]/) ?
+      /^(.+?)\s*([|}][|o])(--|\.\.)([|o][|{])\s*(\S.*?|(?<=\s))\s*:\s*(.*)$/.exec(s) : null) ||
       /^(.+?)\s*([|}][|o])(--|\.\.)([|o][|{])\s*([^\s:]+)\s*$/.exec(s);
 
     if (rel == null && /[|}][|o](--|\.\.)[|o][|{]\s*\S+\s+\S/.test(s))
@@ -1589,9 +1698,9 @@ export function parseErDiagram(head)
     }
 
     // A one or more to zero or many B : label
-    const words = /^(\S+)\s+(.+?)\s+(to|optionally to)\s+(.+?)\s+(\S+)\s*:\s*(.*)$/.exec(s);
+    const words = ER_WORD_RELATION.exec(s);
 
-    if (words != null && ER_WORDS[words[2].toLowerCase()] != null && ER_WORDS[words[4].toLowerCase()] != null)
+    if (words != null && /^(optionally )?to$/.test(words[3]))
     {
       const a = entity(words[1], st.line);
       const b = entity(words[5], st.line);
@@ -1654,6 +1763,104 @@ const CSS_COLORS = /^(aqua|aquamarine|azure|beige|bisque|black|blue|brown|coral|
 
 const PARTICIPANT_KINDS = /^(participant|actor|boundary|control|entity|database|collections|queue)$/;
 
+// Text Mermaid reads as Markdown in a sequence diagram: one Markdown string, "`…`"
+const MARKDOWN_STRING = /^\s*"`(?:[^`]|`(?!"))*`"\s*$/;
+
+// Text that starts as a Markdown string and has more quotes after it
+const MORE_THAN_ONE = /^\s*"`(?:[^`]|`(?!"))*`"[^"]*"/;
+
+// The emphasis of Markdown, its marks right at the text they stand around. In
+// `[^…]` each stops at the next mark, so a long line is read once. A `_`
+// between two letters or digits is part of a name.
+const STARS = /(?<!\*)\*([^\s*](?:[^*]*[^\s*])?)\*(?!\*)/g;
+const TWO_STARS = /\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/g;
+const UNDERSCORES = /(?<![\p{L}\p{N}_])(_{1,3})([^\s_](?:(?:[^_]|(?<=[\p{L}\p{N}])_(?=[\p{L}\p{N}]))*[^\s_])?)\1(?![\p{L}\p{N}_])/gu;
+
+/**
+ * A Markdown text with its code spans changed by `f`. A span ends at the next
+ * run of as many backticks as it starts with. A length that found no end once
+ * finds none later, so a long text is read once.
+ *
+ * @param {string} text
+ * @param {function(string): string} f
+ * @returns {string}
+ */
+function mapCodeSpans(text, f)
+{
+  const runs = Array.from(text.matchAll(/`+/g));
+  const unclosed = new Set();
+  let result = "";
+  let at = 0;
+
+  for (let i = 0; i < runs.length; i++)
+  {
+    const length = runs[i][0].length;
+    let j = unclosed.has(length) ? runs.length : i + 1;
+
+    while (j < runs.length && runs[j][0].length !== length)
+    {
+      j++;
+    }
+
+    if (j === runs.length)
+    {
+      unclosed.add(length);
+      continue;
+    }
+
+    const end = runs[j].index + length;
+
+    result += text.substring(at, runs[i].index) + f(text.substring(runs[i].index, end));
+    at = end;
+    i = j;
+  }
+
+  return result + text.substring(at);
+}
+
+/**
+ * The text of a Markdown string without its emphasis marks. What is in a code
+ * span (`` `__init__` ``) or escaped (`\*`) keeps them.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function withoutEmphasis(text)
+{
+  const hide = function(s) { return s.replace(/\*/g, "\u0001").replace(/_/g, "\u0002"); };
+  const s = mapCodeSpans(text.replace(/[\u0001\u0002]/g, " "), hide)
+    .replace(/\\([*_])/g, function(all, mark) { return hide(mark); })
+    .replace(STARS, "$1").replace(TWO_STARS, "$1").replace(STARS, "$1")
+    .replace(UNDERSCORES, "$2").replace(UNDERSCORES, "$2");
+
+  return s.replace(/\u0001/g, "*").replace(/\u0002/g, "_");
+}
+
+/**
+ * The text of a sequence diagram's message, note, participant, block, box or
+ * title. Mermaid draws `*` and `_` there as written (`SELECT *, COUNT(*)`,
+ * `__init__()`), outside a Markdown string, whose quotes and backticks it
+ * leaves out.
+ *
+ * @param {string} text - as in the source
+ * @param {boolean} [quoted] - whether quotes around other text are left out too
+ * @returns {string}
+ */
+function sequenceText(text, quoted)
+{
+  const s = MARKDOWN_STRING.test(text) ? withoutEmphasis(unquote(text)) :
+    (quoted && !MORE_THAN_ONE.test(text) ? unquote(text) : text);
+
+  return plainLabel(s, { markdown: false });
+}
+
+// `autonumber` lines that end with a `;`, which a statement may follow
+const AUTONUMBER_ENDS = /^(?:\s*autonumber(?:[ \t]+[\w.]+)*[ \t;]*;)+/;
+
+// autonumber [start [step]] | off, and a comment
+const AUTONUMBER = /^autonumber(?:\s+(off)|\s+(\d+(?:\.\d+)?|\.\d+)(?:\s+(\d+(?:\.\d+)?|\.\d+))?)?\s*(?:(?:;|#|%%).*)?$/;
+const MAX_NUMBER = 1e12;
+
 /**
  * Parses a Mermaid sequence diagram into the sequence model of sequence.js.
  *
@@ -1669,17 +1876,33 @@ export function parseSequence(head)
   const blocks = [];
   const boxes = [];
   let box = null;
-  let title = head.title;
-  let autonumber = false;
+  let title = sequenceText(head.titleSource, true);
+  // autonumber: the next message's number, and whether it is shown
+  let number = 1;
+  let step = 1;
+  let numbered = false;
   let pendingCreate = null;
-  const list = statements(head.body.map(function(l)
+  const list = statements(head.body.flatMap(function(l)
   {
     // a message's text may hold `;`, which statements() would split
-    return { text: l.text.replace(/;/g, "\u0000"), line: l.line };
+    const ends = AUTONUMBER_ENDS.exec(l.text);
+    const from = ends != null ? ends[0].length : 0;
+    // what follows an `autonumber …;` is read as a line of its own, whose
+    // spaces keep the places of its joins
+    const rest = { text: " ".repeat(from) + l.text.substring(from).replace(/;/g, "\u0000"), line: l.line, joins: l.joins };
+
+    return ends != null ? [{ text: ends[0], line: l.line }, rest] : [rest];
   })).map(function(st)
   {
-    return { text: st.text.replace(/\u0000/g, ";"), line: st.line, raw: st.raw.replace(/\u0000/g, ";") };
+    return { text: st.text.replace(/\u0000/g, ";"), line: st.line, raw: st.raw.replace(/\u0000/g, ";"), added: st.added };
   });
+
+  const long = longStatement(ERR, list);
+
+  if (long != null)
+  {
+    return { error: long };
+  }
 
   function participant(id, label, kind, line)
   {
@@ -1714,15 +1937,48 @@ export function parseSequence(head)
     const s = st.text;
     let m;
 
-    if ((m = /^title\s*:?\s*(.*)$/.exec(s)) != null)
+    // a comment in Mermaid, as `%%` is
+    if (s.startsWith("#"))
     {
-      title = plainLabel(m[1]);
       continue;
     }
 
+    if ((m = /^title\s*:?\s*(.*)$/.exec(s)) != null)
+    {
+      title = sequenceText(m[1]);
+      continue;
+    }
+
+    // autonumber [start [step]] | off: from this line on
     if (/^autonumber\b/.test(s))
     {
-      autonumber = !/\boff\b/.test(s);
+      m = AUTONUMBER.exec(s);
+
+      if (m == null)
+      {
+        warnings.push("Line " + st.line + ": `" + shorten(s, 60) + "` changes nothing: `autonumber` takes a start and a step, both " +
+          "numbers, or `off`.");
+        continue;
+      }
+
+      numbered = m[1] == null;
+
+      if (m[2] != null)
+      {
+        // Mermaid passes over a 0: the number or step before it stays, as it
+        // does for one too large to count with
+        const large = [m[2], m[3]].filter(function(n) { return Number(n) > MAX_NUMBER; });
+
+        number = (Number(m[2]) <= MAX_NUMBER) ? Number(m[2]) || number : number;
+        step = (m[3] == null) ? 1 : ((Number(m[3]) <= MAX_NUMBER) ? Number(m[3]) || step : step);
+
+        if (large.length > 0)
+        {
+          warnings.push("Line " + st.line + ": " + large.map(function(n) { return "`" + shorten(n, 20) + "`"; }).join(" and ") +
+            " of `autonumber` is too large to count with, so the number or step before it stays.");
+        }
+      }
+
       continue;
     }
 
@@ -1750,10 +2006,10 @@ export function parseSequence(head)
 
       if (as != null)
       {
-        label = plainLabel(unquote(as[2]));
+        label = sequenceText(as[2], true);
       }
 
-      const p = participant(unquote(id), label != null ? label : plainLabel(unquote(id)), kind, st.line);
+      const p = participant(unquote(id), label != null ? label : sequenceText(id, true), kind, st.line);
 
       if (m[1] != null)
       {
@@ -1776,7 +2032,7 @@ export function parseSequence(head)
       const c = /^(rgba?\([^)]*\)|hsla?\([^)]*\)|#[0-9a-f]{3,8}\b|transparent\b|[a-z]+(?=\s|$))\s*(.*)$/i.exec(rest);
       const isColor = c != null && (/^(rgb|hsl|#|transparent)/i.test(c[1]) || CSS_COLORS.test(c[1]));
 
-      box = { color: isColor ? (c[1].toLowerCase() === "transparent" ? "" : c[1]) : "", label: plainLabel(isColor ? c[2] : rest),
+      box = { color: isColor ? (c[1].toLowerCase() === "transparent" ? "" : c[1]) : "", label: sequenceText(isColor ? c[2] : rest),
         members: [], line: st.line };
       boxes.push(box);
       continue;
@@ -1807,7 +2063,7 @@ export function parseSequence(head)
         }
       });
 
-      events.push({ type: "note", side: m[1].toLowerCase().split(" ")[0], ids: ids, text: plainLabel(m[3]), line: st.line });
+      events.push({ type: "note", side: m[1].toLowerCase().split(" ")[0], ids: ids, text: sequenceText(m[3]), line: st.line });
       continue;
     }
 
@@ -1816,7 +2072,7 @@ export function parseSequence(head)
       const b = { kind: m[1], line: st.line, raw: st.raw };
 
       blocks.push(b);
-      events.push({ type: "start", kind: m[1], label: m[1] === "rect" ? "" : plainLabel(m[2]),
+      events.push({ type: "start", kind: m[1], label: m[1] === "rect" ? "" : sequenceText(m[2]),
         color: m[1] === "rect" ? m[2].trim() : "", line: st.line });
       continue;
     }
@@ -1829,7 +2085,7 @@ export function parseSequence(head)
           "put it between `alt …` and its `end`.") };
       }
 
-      events.push({ type: "else", label: plainLabel(m[2]), line: st.line });
+      events.push({ type: "else", label: sequenceText(m[2]), line: st.line });
       continue;
     }
 
@@ -1857,11 +2113,12 @@ export function parseSequence(head)
       continue;
     }
 
-    // A message: A->>B: text, with + / - for activation
-    m = /^(.+?)\s*(<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*([+-]?)\s*(.+?)\s*:(.*)$/.exec(s) ||
-      /^(.+?)\s*(<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*([+-]?)\s*([^:\s]+)\s*$/.exec(s);
+    // A message: A->>B: text, with + / - for activation (a message without
+    // text has no `:` after its arrow)
+    m = (s.lastIndexOf(":") > s.search(/->|--[x)]|-[x)]/) ? /^(.+?)\s*(<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*(?:([+-])\s*)?(\S.*?|(?<=\s))\s*:(.*)$/.exec(s) : null) ||
+      /^(.+?)\s*(<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*(?:([+-])\s*)?([^:\s]+)\s*$/.exec(s);
 
-    if (m == null && /(-->>|->>|-->|->|--x|-x|--\)|-\))\s*[+-]?\s*\S+\s+\S/.test(s))
+    if (m == null && /(-->>|->>|-->|->|--x|-x|--\)|-\))\s*(?:[+-]\s*)?\S+\s+\S/.test(s))
     {
       return { error: syntaxError(ERR, st.line, st.raw, "the message has no `:` before its text.",
         "write it as `Alice->>Bob: text`.") };
@@ -1894,12 +2151,16 @@ export function parseSequence(head)
       }
 
       events.push({
-        type: "message", from: from, to: to, label: plainLabel(m[5] != null ? m[5] : ""),
+        type: "message", from: from, to: to, label: sequenceText(m[5] != null ? m[5] : ""),
         dotted: arrow.indexOf("--") >= 0,
         head: /x$/.test(arrow) ? "cross" : (/\)$/.test(arrow) ? "async" : (/>>$/.test(arrow) ? "block" : "none")),
-        both: arrow.startsWith("<<"),
+        both: arrow.startsWith("<<"), number: numbered ? number : null,
         activate: m[3] === "+", deactivate: m[3] === "-", line: st.line
       });
+
+      // as in Mermaid, a message counts while the numbers are off too, and
+      // steps such as 0.1 are rounded to two decimals
+      number = Math.round((number + step) * 100) / 100;
       continue;
     }
 
@@ -1935,7 +2196,7 @@ export function parseSequence(head)
   const messages = events.filter(function(e) { return e.type === "message"; }).length;
 
   return {
-    model: { title: title, participants: participants, events: events, boxes: boxes, autonumber: autonumber },
+    model: { title: title, participants: participants, events: events, boxes: boxes },
     warnings: warnings,
     stats: { nodes: participants.length, edges: messages, groups: boxes.length }
   };
