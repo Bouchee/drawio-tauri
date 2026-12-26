@@ -7,7 +7,7 @@ import {join, resolve} from 'node:path'
 import {inflateSync} from 'node:zlib'
 import {PDFDocument, PDFName} from '@cantoo/pdf-lib'
 
-const exe = resolve(process.argv[2] || 'release/draw.io Tauri.app/Contents/MacOS/drawio-tauri')
+const exe = resolve(process.argv[2] || 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/draw.io Tauri.app/Contents/MacOS/drawio-tauri')
 const dir = mkdtempSync(join(tmpdir(), 'drawio-cli-'))
 const page = label => `<diagram id="${label}" name="${label}"><mxGraphModel><root>
 <mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" parent="0" visible="0"/>
