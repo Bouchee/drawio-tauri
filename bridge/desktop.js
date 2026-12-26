@@ -13,12 +13,8 @@
   window.addEventListener('error', e => report(e.message))
   window.addEventListener('unhandledrejection', e => report(e.reason))
   const pdfName = name => /\.pdf$/i.test(name)
-  const asUrl = blob => new Promise((resolve,reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result)
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(blob)
-  })
+  const asUrl = blob => new Promise((resolve, reject) =>
+    EditorUi.readEmbedBlob(blob, 'dataUrl', resolve, event => reject(event.target.error)))
   let editorUi
   function handle(entry) {
     if (!entry) throw new DOMException('Cancelled', 'AbortError')
