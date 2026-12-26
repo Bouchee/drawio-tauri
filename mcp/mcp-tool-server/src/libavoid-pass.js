@@ -1,4 +1,5 @@
-// Route each page with the same local routing core as the desktop editor.
+// Use the routing core bundled with the MCP worker.
+import { createScene } from "./route-scene.js";
 import { localSource } from "./local-source.js";
 import { AvoidLib } from "../vendor/libavoid/libavoid-node.mjs";
 import { join, dirname } from "path";
@@ -48,9 +49,13 @@ function loadShared()
     sharedPromise = Promise.all([
       import("../../shared/mx-model.js"),
       import("../../shared/mx-xml.js"),
+      import("../../shared/route-choice.js"),
+      import("../../shared/semantic/text-width.js"),
+      import("../../shared/edge-end-room.js"),
     ]).then(function(mods)
     {
-      return { model: mods[0], xml: mods[1] };
+      return { model: mods[0], xml: mods[1], choice: mods[2].createRouteChoice(), blockWidth: mods[3].blockWidth,
+        endRoom: mods[4].createEndRoom() };
     });
   }
 
@@ -205,7 +210,7 @@ export async function routeXml(xml)
   const shared = await loadShared();
   return shared.xml.transformPages(xml, function(graph)
   {
-    routeGraph(graph, Routing, Avoid, shared.model);
+    routeGraph(graph, Routing, Avoid, shared);
   }).xml;
 }
 
@@ -213,9 +218,10 @@ export async function routeXml(xml)
 // two vertices gets a route, in absolute model coordinates. Mirrors
 // routeWithLibavoid in the app server. The write-back picks up the edges'
 // new geometries and styles; a page that throws stays as authored
-// (transformPages' own error handling). `mx` is the mx-model module.
-function routeGraph(graph, Routing, Avoid, mx)
+// (transformPages' own error handling). `shared` is what loadShared returns.
+function routeGraph(graph, Routing, Avoid, shared)
 {
+  var mx = shared.model;
   var model = graph.getModel();
   var vertices = [];
   var edges = [];
@@ -269,30 +275,131 @@ function routeGraph(graph, Routing, Avoid, mx)
           sourceConstraint: fixedConstraint(Routing, sm, true),
           targetConstraint: fixedConstraint(Routing, sm, false),
           sourceJetty: jettyFor(sm, true),
-          targetJetty: jettyFor(sm, false) });
+          targetJetty: jettyFor(sm, false),
+          room: { source: shared.endRoom.roomFor(sm, true, false), target: shared.endRoom.roomFor(sm, false, false) } });
       }
     }
   }
 
   if (edges.length === 0) return;
 
-  var routes = Routing.computeRoutes(Avoid, vertices, edges);
+  // Routed twice, as before and with a connection point of its own for every
+  // floating end, and the better one is kept (shared/route-choice.js). A
+  // turned or flipped shape has its sides elsewhere: its ends stay floating.
+  var shapes = Object.create(null);
 
-  for (id in routes)
+  vertices.forEach(function(v)
   {
-    var edge = cells[id];
+    shapes[v.id] = v;
+  });
+
+  var today = null;
+  var drawn = null;
+  var drawScene = null;
+  var world = null;
+
+  // What the page shows with these routes. Null where that takes too long or
+  // can't be told: today's routes then stay.
+  function sceneOf(routes)
+  {
+    if (edges.length > shared.choice.maxEdges) return null;
+
+    try
+    {
+      drawScene = drawScene || createScene(graph, vertices.map(function(v)
+      {
+        return (v.frame != null && typeof Routing.obstacleBounds === "function") ?
+          Object.assign({}, v, Routing.obstacleBounds(v)) : v;
+      }), cells, shared.blockWidth, shared.choice.fits);
+
+      // The connection points of a turned or flipped shape where it is drawn
+      world = world || ((typeof Routing.toWorldFrame === "function") ? Routing.toWorldFrame(vertices, edges).edges : edges);
+
+      return drawScene(world, routes);
+    }
+    catch (e)
+    {
+      return null;
+    }
+  }
+
+  function draw(pins)
+  {
+    var solve = (pins == null) ? edges : edges.map(function(e)
+    {
+      var own = pins[e.id];
+
+      return (own == null) ? e : Object.assign({}, e, {
+        sourceConstraint: own.source || e.sourceConstraint, targetConstraint: own.target || e.targetConstraint });
+    });
+    var routes = Routing.computeRoutes(Avoid, vertices, solve);
+
+    if (pins == null)
+    {
+      today = routes;
+    }
+    else if (Object.keys(today).some(function(id) { return !Object.prototype.hasOwnProperty.call(routes, id); }))
+    {
+      return null; // an edge would lose its route
+    }
+
+    // The router keeps a constant distance to the shape where a line turns
+    // back beside it: out until the arrowhead has room
+    var drawnAs = (typeof Routing.toWorldFrame === "function") ? Routing.toWorldFrame(vertices, solve) :
+      { vertices: vertices, edges: solve };
+
+    routes = shared.endRoom.widenRoutes(drawnAs.vertices, drawnAs.edges, routes);
+
+    // A straight line gets two waypoints, so that its floating ends meet the
+    // shapes at the points they were given
+    solve.forEach(function(e)
+    {
+      var own = (pins != null) ? pins[e.id] : null;
+
+      if (own != null && Object.prototype.hasOwnProperty.call(routes, e.id) && routes[e.id].length === 0 &&
+        e.sourceConstraint != null && e.targetConstraint != null &&
+        shapes[e.source].frame == null && shapes[e.target].frame == null)
+      {
+        routes[e.id] = shared.choice.straight(shapes[e.source], e.sourceConstraint, shapes[e.target], e.targetConstraint,
+          { source: own.source == null, target: own.target == null });
+      }
+    });
+
+    drawn = { pins: pins, routes: routes };
+
+    return sceneOf(routes);
+  }
+
+  var choice = shared.choice.choose(edges.map(function(e)
+  {
+    return { id: e.id, source: e.source, target: e.target,
+      openSource: e.sourceConstraint == null && shapes[e.source] != null && shapes[e.source].frame == null,
+      openTarget: e.targetConstraint == null && shapes[e.target] != null && shapes[e.target].frame == null };
+  }), draw);
+
+  if (drawn.pins !== choice.pins)
+  {
+    draw(choice.pins);
+  }
+
+  edges.forEach(function(e)
+  {
+    if (!Object.prototype.hasOwnProperty.call(drawn.routes, e.id)) return;
+
+    var edge = cells[e.id];
+    var route = drawn.routes[e.id];
     var eOff = parentOffset(model, edge);
     var eGeo = model.getGeometry(edge);
 
     // The routes are absolute; waypoints live in the edge's parent frame.
     eGeo = (eGeo != null) ? eGeo.clone() : new mx.MxGeometry();
     eGeo.relative = true;
-    eGeo.points = routes[id].map(function(p)
+    eGeo.points = route.map(function(p)
     {
       return new mx.MxPoint(p.x - eOff.x, p.y - eOff.y);
     });
 
     model.setGeometry(edge, eGeo);
     model.setStyle(edge, setEdgeStyle(model.getStyle(edge)));
-  }
+  });
 }

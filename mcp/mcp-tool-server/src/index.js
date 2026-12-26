@@ -6,6 +6,7 @@ import { loadShapeIndex } from "./shape-index.js";
 import { buildTagMap, searchShapes } from "../../shared/shape-search.js";
 import { repairDiagramXml, leakedArguments } from "../../shared/repair-xml.js";
 import { normalizeDiagram } from "../../shared/normalize-model.js";
+import { makeRoomForArrows } from "../../shared/edge-end-room.js";
 import { snapWaypoints } from "../../shared/edge-waypoints.js";
 import { fitEdgeLabels, addLabelPerimeters, makeRoomForEdgeLabels } from "../../shared/label-perimeter.js";
 import * as mermaidElk from "../../shared/mermaid-elk.js";
@@ -116,6 +117,10 @@ export async function prepareXml(content, args, notes)
       content = makeRoomForEdgeLabels(content).xml;
     }
     content = snapWaypoints(content).xml;
+    if (xmlOptions.postLayout !== "elk")
+    {
+      content = makeRoomForArrows(content).xml;
+    }
     content = fitEdgeLabels(addLabelPerimeters(content).xml).xml;
   }
   catch (error)
