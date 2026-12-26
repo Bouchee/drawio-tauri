@@ -14,7 +14,8 @@ node_modules/.bin/tauri build --target "$target" --bundles nsis
 mkdir -p release
 hash=(shasum -a 256)
 if command -v sha256sum >/dev/null; then hash=(sha256sum); fi
-for file in src-tauri/target/"$target"/release/bundle/nsis/*-setup.exe; do
-  cp "$file" release/
-  (cd release && "${hash[@]}" "$(basename "$file")" | tee "$(basename "$file").sha256")
-done
+name=$(node -p 'require("./src-tauri/tauri.conf.json").productName')
+version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+file="${name}_${version}_x64-setup.exe"
+cp "src-tauri/target/$target/release/bundle/nsis/$file" release/
+(cd release && "${hash[@]}" "$file" | tee "$file.sha256")
