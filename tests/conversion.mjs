@@ -37,3 +37,27 @@ test('file picker localizes host resource keys and preserves cancellation and OS
     await assert.rejects(window.showOpenFilePicker(),e => e === error)
   }
 })
+
+test('CLI reports a failed delivery for the same job and stops if diagnostics fail', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const calls = [], errors = []
+  const invoke = async (command, args) => {
+    calls.push([command, args.jobId, args.error ?? args.message ?? args.data])
+    if (command !== 'cli_job') throw Error(command + ' failed')
+  }
+  const window = {
+    desktopCli:true, cliSvg:true, cliJobId:7, renderCli:async () => '<svg/>',
+    addEventListener(){}, __TAURI__:{core:{invoke}}
+  }
+  runInNewContext(readFileSync(new URL('../bridge/desktop.js',import.meta.url),'utf8'), {
+    window, console:{error:e => errors.push(e.message)}
+  })
+  window.desktopReady({})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [
+    ['cli_job',7,undefined], ['cli_done',7,'<svg/>'],
+    ['cli_done',7,'cli_done failed'], ['report',undefined,'Error: cli_done failed']
+  ])
+  assert.deepEqual(errors,['report failed'])
+})

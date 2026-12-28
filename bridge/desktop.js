@@ -9,7 +9,8 @@
       throw error
     }
   }
-  const report = error => invoke('report', {message: String(error)})
+  // A failed report must not trigger another unhandled rejection.
+  const report = error => invoke('report', {message: String(error)}).catch(console.error)
   window.addEventListener('error', e => report(e.message))
   window.addEventListener('unhandledrejection', e => report(e.reason))
   const pdfName = name => /\.pdf$/i.test(name)
@@ -100,7 +101,8 @@
           if (jobId != null && profile) window.cliProfile = {reused:true}
         } while (jobId != null)
       }
-      run().catch(e=>invoke('cli_done',{jobId,error:String(e?.message || e)}))
+      // Rust ignores stale job IDs if the result arrived but its acknowledgement failed.
+      run().catch(e=>invoke('cli_done',{jobId,error:String(e?.message || e)})).catch(report)
       return
     }
     editorUi = ui
