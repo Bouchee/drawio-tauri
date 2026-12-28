@@ -387,7 +387,12 @@ fn write(job: &Job, data: String, args: &Args) -> io::Result<PathBuf> {
     if bytes.is_empty() {
         return Err(invalid("Empty export"));
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(job.output.parent().unwrap())?;
+    // A batch subdirectory can be redirected while the page is rendering.
+    let parent = job.output.parent().unwrap();
+    if parent.canonicalize()? != parent {
+        return Err(invalid("Refusing redirected output directory"));
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     mark("decoded");
     tmp.write_all(&bytes)?;
     tmp.as_file().sync_all()?;

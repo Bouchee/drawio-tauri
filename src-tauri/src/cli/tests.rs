@@ -98,10 +98,13 @@ fn recursive_plan_skips_hidden_files_and_refuses_redirected_subfolders() {
         ])
         .unwrap()
     };
-    assert_eq!(Batch::plan(args()).unwrap().queue.len(), 1);
+    let batch = Batch::plan(args()).unwrap();
+    assert_eq!(batch.queue.len(), 1);
     fs::remove_dir(output.join("nested")).unwrap();
     std::os::unix::fs::symlink(d.path(), output.join("nested")).unwrap();
     assert!(Batch::plan(args()).is_err());
+    assert!(write(&batch.queue[0], STANDARD.encode(b"data"), &batch.args).is_err());
+    assert!(!d.path().join("a.pdf").exists());
 }
 #[test]
 fn source_alias_is_not_an_export_target() {
