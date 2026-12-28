@@ -62,3 +62,27 @@ test('window polling follows Save As, releases on hide and does not affect a sec
   await a.tick()
   assert.deepEqual(a.calls,[1,2,2])
 })
+
+test('Fusion keeps the same diagram position when a larger window clamps scrolling', () => {
+  const window = {}
+  runInNewContext(script('environment'),{window})
+  let scroll
+  const container = {addEventListener(name,fn){if (name==='scroll') scroll = fn}}
+  const view = {scale:1, translate:{x:702,y:578}}
+  const ui = {editor:{graph:{container,view}}}
+  window.installDesktopViewport(ui)
+  const move = (width,extent,left,x) => {
+    Object.assign(container,{clientWidth:width,scrollWidth:extent,scrollLeft:left})
+    view.translate.x = x
+    scroll()
+    return container.scrollLeft
+  }
+  move(726,2254,592,702)
+  move(2286,2286,0,702)
+  assert.equal(move(2238,5278,1512,2214),2104)
+  assert.equal(move(726,2254,592,702),592)
+  move(2286,2286,0,702)
+  ui.currentPage = {}
+  assert.equal(move(2238,5278,1512,2214),1512)
+  assert.equal(move(2238,5278,0,2214),0)
+})

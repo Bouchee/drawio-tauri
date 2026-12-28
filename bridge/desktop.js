@@ -106,6 +106,7 @@
       return
     }
     editorUi = ui
+    window.installDesktopViewport(ui)
     window.installSaveFilters(ui)
     // WebView2 can anchor the initial Fusion layout below the search field.
     if (mxClient.IS_WIN && Editor.isSimpleModern() && ui.sidebar?.wrapper) {
