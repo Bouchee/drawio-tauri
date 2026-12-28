@@ -23,8 +23,15 @@ function exercise({stage,name,label}) {
   }
   window.desktopReady = ui => {
     ready(ui)
+    // The document becomes visible before startup has released the switch guard.
+    const close = window.desktopClose
+    window.desktopClose = async (...args) => {
+      const result = await close(...args)
+      if (args[2]?.entry) window.testOpened = true
+      return result
+    }
     test(ui).then(() => 'PASS '+stage, err => 'FAIL '+stage+' '+err+' '+err.stack)
-      .then(message => invoke('report',{message})).finally(() => invoke('close_editor'))
+      .then(message => invoke('report',{message})).finally(() => window.desktopClose(false,async ()=>'discard'))
   }
   async function test(ui) {
     const graph = ui.editor.graph
@@ -40,7 +47,7 @@ function exercise({stage,name,label}) {
       check(await ui.saveFile(as),'save '+expected)
       check(!file().isModified() && handle()?.name === expected, 'wrong binding '+expected)
     }
-    await waitFor(() => file() && (!name || handle()?.name === name),'load '+name)
+    await waitFor(() => file() && (!name || (window.testOpened && handle()?.name === name)),'load '+name)
     ui.editor.autosave = false
     if (label) {
       await waitFor(() => first()?.value === label && graph.container.textContent.includes(label),'label '+label)
@@ -129,7 +136,7 @@ const dir = mkdtempSync(join(tmpdir(),'drawio-files-'))
 const path = name => join(dir,name)
 const web = path('dist')
 const desktop = join(web,'desktop.js')
-const env = {...process.env, HOME:dir,CFFIXED_USER_HOME:dir,DRAWIO_DIAGNOSTICS:'1',DRAWIO_TEST_DIR:dir,
+const env = {...process.env, HOME:dir,CFFIXED_USER_HOME:dir,DRAWIO_NATIVE_DATA_DIR:dir,DRAWIO_DIAGNOSTICS:'1',DRAWIO_TEST_DIR:dir,
   WEBVIEW2_USER_DATA_FOLDER:path('webview')}
 const read = name => readFileSync(path(name))
 const initial = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+

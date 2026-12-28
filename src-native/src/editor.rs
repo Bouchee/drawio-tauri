@@ -1,138 +1,405 @@
-//! The page decides whether a close request can proceed.
-use crate::{diagnostic, ipc, open_view, shared_command, Result};
+//! One event loop owns all editors. A retired window key is never reused.
+use crate::{
+    diagnostic,
+    files::Files,
+    ipc::{self, Message, Proxy},
+    open_view, shared_command, Result,
+};
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant},
 };
 use tao::{
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget},
     platform::run_return::EventLoopExtRunReturn,
-    window::WindowBuilder,
+    window::{Window, WindowBuilder},
 };
+use tokio::runtime::Runtime;
+use wry::WebView;
 
-pub fn run(root: &Path, path: Option<PathBuf>) -> Result<ExitCode> {
-    let mut files = crate::files::Files::new(path)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .build()?;
-    let mut picking = false;
-    let mut events = EventLoopBuilder::with_user_event().build();
-    let window = WindowBuilder::new()
-        .with_title("draw.io")
-        .with_inner_size(tao::dpi::LogicalSize::new(1200, 800))
-        .build(&events)?;
-    let proxy = events.create_proxy();
-    let view = open_view(&window, root, None, 0, &proxy)?;
-    let reply = |id, result: std::result::Result<Value, String>| {
+struct Editor {
+    // Drop the WebView before its parent.
+    view: WebView,
+    window: Window,
+    files: Files,
+    deadline: Option<Instant>,
+    picking: bool,
+    last_id: u64,
+}
+
+impl Editor {
+    fn reply(&self, id: u64, result: std::result::Result<Value, String>) -> Result<()> {
         let message = match result {
             Ok(value) => json!({"id":id,"result":value}),
             Err(error) => json!({"id":id,"error":error}),
         };
-        ipc::send(&view, message, None)
-    };
-    diagnostic("native window visible");
-    let mut deadline = Some(Instant::now() + Duration::from_secs(30));
-    let mut last_id = 0;
-    let mut outcome = None;
+        Ok(ipc::send(&self.view, message, None)?)
+    }
 
-    let mut handle =
-        |event: Event<'_, (usize, ipc::Message)>, deadline: &mut Option<Instant>| -> Result<bool> {
-            match event {
-                Event::WindowEvent {
-                    event: WindowEvent::CloseRequested,
-                    ..
-                } => {
-                    if picking {
-                        return Ok(false);
-                    }
-                    diagnostic("native window close requested");
-                    if deadline.is_some() {
-                        return Ok(true);
-                    }
-                    ipc::send(&view, json!({"event":"close-requested"}), None)?;
-                }
-                Event::WindowEvent {
-                    event: WindowEvent::Resized(size),
-                    ..
-                } => {
-                    diagnostic(format_args!(
-                        "native window resized {}x{}",
-                        size.width, size.height
-                    ));
-                }
-                Event::UserEvent((_, ipc::Message::Closed)) => {
-                    return Err("Web content process terminated".into())
-                }
-                Event::UserEvent((_, ipc::Message::Picked(id, save, path))) => {
-                    picking = false;
-                    let entry = path.map(|path| files.select(path, save)).transpose();
-                    reply(id, entry.map(|entry| json!(entry)))?;
-                }
-                Event::UserEvent((_, ipc::Message::Request(body))) => {
-                    let Some((id, mut request)) = ipc::editor_request(&body, &mut last_id)? else {
-                        return Ok(false);
-                    };
-                    let args = request["args"].take();
-                    let mut close = false;
-                    let result = match request["command"].as_str() {
-                        Some("ready") => {
-                            if deadline.take().is_some() {
-                                diagnostic("native window ready");
-                            }
-                            Ok(files.ready())
-                        }
-                        Some("pick" | "close_editor") if picking => Err("mx:busy".into()),
-                        Some("pick") if deadline.is_none() => {
-                            match files.pick(args, &window, proxy.clone(), id, &runtime) {
-                                Ok(()) => {
-                                    picking = true;
-                                    return Ok(false);
-                                }
-                                Err(e) => Err(e),
-                            }
-                        }
-                        Some("set_title") => match args["title"].as_str() {
-                            Some(title) if !title.contains('\0') => {
-                                window.set_title(title);
-                                Ok(Value::Null)
-                            }
-                            _ => Err("Invalid title".into()),
-                        },
-                        Some("close_editor") if deadline.is_none() => {
-                            close = true;
-                            Ok(Value::Null)
-                        }
-                        command if deadline.is_none() => {
-                            files.command(command.unwrap_or_default(), args)
-                        }
-                        command => shared_command(command.unwrap_or_default(), &args),
-                    };
-                    reply(id, result)?;
-                    return Ok(close);
-                }
-                _ => {}
+    fn request_close(&self) -> Result<()> {
+        diagnostic("native window close requested");
+        if self.window.is_minimized() {
+            self.window.set_minimized(false);
+        }
+        self.window.set_focus();
+        Ok(ipc::send(
+            &self.view,
+            json!({"event":"close-requested"}),
+            None,
+        )?)
+    }
+}
+
+struct Desktop<'a> {
+    root: &'a Path,
+    runtime: &'a Runtime,
+    proxy: Proxy,
+    windows: BTreeMap<usize, Editor>,
+    next_key: usize,
+    quitting: Option<usize>,
+}
+
+type Target = EventLoopWindowTarget<(usize, Message)>;
+
+impl Desktop<'_> {
+    fn open(&mut self, target: &Target, files: Files) -> Result<()> {
+        let key = self.next_key;
+        self.next_key += 1;
+        let window = WindowBuilder::new()
+            .with_title("draw.io")
+            .with_inner_size(tao::dpi::LogicalSize::new(1200, 800))
+            .build(target)?;
+        let view = open_view(&window, self.root, None, key, &self.proxy)?;
+        self.windows.insert(
+            key,
+            Editor {
+                view,
+                window,
+                files,
+                deadline: Some(Instant::now() + Duration::from_secs(30)),
+                picking: false,
+                last_id: 0,
+            },
+        );
+        diagnostic(format_args!("native window visible {key}"));
+        Ok(())
+    }
+
+    // Prompt only one window at a time. A cancellation or failed save stops the sequence.
+    fn quit(&mut self, first: usize) -> Result<()> {
+        if self.quitting.is_none() {
+            let editor = &self.windows[&first];
+            if editor.deadline.is_none() && !editor.picking {
+                editor.request_close()?;
+                self.quitting = Some(first);
             }
-            Ok(false)
-        };
-    events.run_return(|event, _, flow| {
-        if outcome.is_some() {
-            return;
         }
-        let result = if deadline.is_some_and(|t| Instant::now() >= t) {
-            Err("Editor startup timed out".into())
-        } else {
-            handle(event, &mut deadline)
-        };
-        if matches!(result, Ok(false)) {
-            *flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
-        } else {
-            outcome = Some(result.map(|_| ExitCode::SUCCESS));
-            *flow = ControlFlow::Exit;
+        Ok(())
+    }
+
+    fn close(&mut self, key: usize) -> Result<()> {
+        self.windows.remove(&key);
+        diagnostic(format_args!("native window closed {key}"));
+        if self.quitting == Some(key) {
+            self.quitting = None;
+            if let Some(&next) = self.windows.keys().next() {
+                self.quit(next)?;
+            }
         }
+        Ok(())
+    }
+
+    fn message(&mut self, target: &Target, key: usize, message: Message) -> Result<()> {
+        let Some(editor) = self.windows.get_mut(&key) else {
+            return Ok(());
+        };
+        let body = match message {
+            Message::Closed => return Err("Web content process terminated".into()),
+            Message::Picked(id, save, path) => {
+                editor.picking = false;
+                let entry = path.map(|path| editor.files.select(path, save)).transpose();
+                return editor.reply(id, entry.map(|v| json!(v)));
+            }
+            Message::Request(body) => body,
+            _ => return Ok(()),
+        };
+        let Some((id, mut request)) = ipc::editor_request(&body, &mut editor.last_id)? else {
+            return Ok(());
+        };
+        let args = request["args"].take();
+        let result = match request["command"].as_str() {
+            Some("ready") => {
+                if editor.deadline.take().is_some() {
+                    diagnostic(format_args!("native window ready {key}"));
+                }
+                Ok(editor.files.ready())
+            }
+            Some("set_title") => match args["title"].as_str() {
+                Some(title) if !title.contains('\0') => {
+                    editor.window.set_title(title);
+                    Ok(Value::Null)
+                }
+                _ => Err("Invalid title".into()),
+            },
+            cmd if editor.deadline.is_some() => shared_command(cmd.unwrap_or_default(), &args),
+            Some("pick" | "close_editor" | "quit_editors" | "new_window") if editor.picking => {
+                Err("mx:busy".into())
+            }
+            Some("pick") => match editor.files.pick(
+                args,
+                &editor.window,
+                self.proxy.clone(),
+                (key, id),
+                self.runtime,
+            ) {
+                Ok(()) => {
+                    editor.picking = true;
+                    return Ok(());
+                }
+                Err(e) => Err(e),
+            },
+            Some("new_window") => {
+                let result = serde_json::from_value(args["copy"].clone())
+                    .map_err(|e| e.to_string())
+                    .and_then(|copy| Files::copy(copy).map_err(|e| e.to_string()))
+                    .and_then(|files| self.open(target, files).map_err(|e| e.to_string()));
+                return self.windows[&key].reply(id, result.map(|_| Value::Null));
+            }
+            Some("quit_editors") => {
+                editor.reply(id, Ok(Value::Null))?;
+                return self.quit(key);
+            }
+            Some("cancel_close") => {
+                if self.quitting == Some(key) {
+                    self.quitting = None;
+                }
+                Ok(Value::Null)
+            }
+            Some("close_editor") => {
+                editor.reply(id, Ok(Value::Null))?;
+                return self.close(key);
+            }
+            cmd => editor.files.command(cmd.unwrap_or_default(), args),
+        };
+        editor.reply(id, result)
+    }
+}
+
+// Finder can deliver the same launch paths before Tao's first MainEventsCleared.
+fn enqueue(pending: &mut Vec<Option<PathBuf>>, startup: &mut Vec<PathBuf>, path: PathBuf) {
+    if let Some(pos) = startup.iter().position(|p| p == &path) {
+        startup.remove(pos);
+    } else {
+        pending.push(Some(path));
+    }
+}
+
+pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let mut events = EventLoopBuilder::with_user_event().build();
+    let proxy = events.create_proxy();
+    #[cfg(windows)]
+    let Some(_server) = crate::instance::listen(root, &paths, proxy.clone(), &runtime)?
+    else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    #[cfg(target_os = "macos")]
+    intercept_quit(proxy.clone())?;
+    let mut desktop = Desktop {
+        root,
+        runtime: &runtime,
+        proxy,
+        windows: BTreeMap::new(),
+        next_key: 1,
+        quitting: None,
+    };
+    let mut pending: Vec<_> = paths.iter().cloned().map(Some).collect();
+    let mut startup = paths;
+    let mut recovery = Some(Files::recover()?);
+    let mut status = ExitCode::SUCCESS;
+    events.run_return(|event, target, flow| {
+        let mut error = None;
+        match event {
+            Event::Opened { urls } => {
+                for path in urls.into_iter().filter_map(|url| url.to_file_path().ok()) {
+                    enqueue(&mut pending, &mut startup, path);
+                }
+            }
+            Event::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                if let Some(editor) = desktop.windows.values().next_back() {
+                    editor.window.set_minimized(false);
+                    editor.window.set_focus();
+                }
+            }
+            #[cfg(windows)]
+            Event::UserEvent((_, Message::Open(paths))) => {
+                if paths.is_empty() {
+                    pending.push(None)
+                }
+                pending.extend(paths.into_iter().map(Some));
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent((_, Message::Quit)) => {
+                if let Some((&key, _)) = desktop
+                    .windows
+                    .iter()
+                    .max_by_key(|(_, e)| e.window.is_focused())
+                {
+                    if let Err(e) = desktop.quit(key) {
+                        eprintln!("{e}")
+                    }
+                }
+            }
+            Event::UserEvent((key, message)) => {
+                if let Err(e) = desktop.message(target, key, message) {
+                    error = Some((key, e));
+                }
+            }
+            Event::WindowEvent {
+                window_id, event, ..
+            } => {
+                if let Some((&key, editor)) = desktop
+                    .windows
+                    .iter()
+                    .find(|(_, w)| w.window.id() == window_id)
+                {
+                    match event {
+                        WindowEvent::CloseRequested
+                            if !editor.picking && desktop.quitting.is_none() =>
+                        {
+                            if editor.deadline.is_some() {
+                                desktop.windows.remove(&key);
+                            } else if let Err(e) = editor.request_close() {
+                                eprintln!("{e}")
+                            }
+                        }
+                        WindowEvent::Resized(size) => diagnostic(format_args!(
+                            "native window resized {}x{}",
+                            size.width, size.height
+                        )),
+                        _ => {}
+                    }
+                }
+            }
+            Event::MainEventsCleared => {
+                if !desktop.windows.values().any(|w| w.picking) && desktop.quitting.is_none() {
+                    let mut recovered = recovery.take().unwrap_or_default();
+                    if !startup.is_empty() {
+                        startup.clear();
+                    }
+                    if pending.is_empty() && recovered.is_empty() && desktop.next_key == 1 {
+                        pending.push(None);
+                    }
+                    for files in pending
+                        .drain(..)
+                        .map(Files::new)
+                        .chain(recovered.drain(..).map(Ok))
+                    {
+                        if let Err(e) = files.and_then(|files| desktop.open(target, files)) {
+                            eprintln!("{e}");
+                            status = ExitCode::FAILURE;
+                        }
+                    }
+                }
+                let now = Instant::now();
+                if let Some((&key, _)) = desktop
+                    .windows
+                    .iter()
+                    .find(|(_, w)| w.deadline.is_some_and(|t| now >= t))
+                {
+                    error = Some((key, "Editor startup timed out".into()));
+                }
+            }
+            _ => {}
+        }
+        if let Some((key, e)) = error {
+            eprintln!("{e}");
+            status = ExitCode::FAILURE;
+            desktop.windows.remove(&key);
+            desktop.quitting = None;
+        }
+        *flow = if recovery.is_none() && desktop.windows.is_empty() && pending.is_empty() {
+            ControlFlow::Exit
+        } else {
+            desktop
+                .windows
+                .values()
+                .filter_map(|e| e.deadline)
+                .min()
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+        };
     });
+    drop(desktop);
     runtime.shutdown_background();
-    outcome.ok_or("Editor closed unexpectedly")?
+    Ok(status)
+}
+
+#[cfg(target_os = "macos")]
+fn intercept_quit(proxy: Proxy) -> Result<()> {
+    use objc2::{
+        ffi,
+        runtime::{AnyObject, Imp, Sel},
+        sel, MainThreadMarker,
+    };
+    use objc2_app_kit::NSApplication;
+    use std::cell::OnceCell;
+    thread_local! {
+        static PROXY: OnceCell<Proxy> = const { OnceCell::new() };
+    }
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &NSApplication) -> usize {
+        PROXY.with(|holder| {
+            if let Some(proxy) = holder.get() {
+                let _ = proxy.send_event((0, Message::Quit));
+            }
+        });
+        0 // NSTerminateCancel: leave the event loop alive until every page agrees.
+    }
+    let app =
+        NSApplication::sharedApplication(MainThreadMarker::new().ok_or("Expected main thread")?);
+    let delegate = app.delegate().ok_or("Missing Tao delegate")?;
+    let object: &AnyObject = delegate.as_ref();
+    type Reply = extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> usize;
+    // SAFETY: Add only the optional delegate callback absent from Tao. NSApplicationTerminateReply
+    // is NSUInteger; AppKit invokes this on the main thread. Never replace an existing method.
+    let added = unsafe {
+        ffi::class_addMethod(
+            std::ptr::from_ref(object.class()).cast_mut(),
+            sel!(applicationShouldTerminate:),
+            std::mem::transmute::<Reply, Imp>(should_terminate),
+            c"Q@:@".as_ptr(),
+        )
+    };
+    if !added.as_bool() {
+        return Err("Cannot install editor quit handler".into());
+    }
+    PROXY.with(|holder| {
+        let _ = holder.set(proxy);
+    });
+    app.setDelegate(Some(&delegate));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_startup_delivery_is_deduplicated() {
+        let path = PathBuf::from("项目 甲.drawio");
+        let mut startup = vec![path.clone()];
+        let mut pending = vec![Some(path.clone())];
+        enqueue(&mut pending, &mut startup, path.clone());
+        assert_eq!(pending.len(), 1);
+        enqueue(&mut pending, &mut startup, path);
+        assert_eq!(pending.len(), 2);
+    }
 }

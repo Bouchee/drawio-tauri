@@ -34,7 +34,7 @@ function exercise() {
       check(visible(panel), 'not visible: '+name)
     }
     check(ui.getCurrentFile() && graph.isEnabled() && !ui.dialog, 'blank editor not ready')
-    for (const command of ['cli_job','snapshot','open_recent']) {
+    for (const command of ['cli_job','capture_pdf','open_recent']) {
       const error = await window.desktop.invoke(command,{}).then(() => null, e => e.message)
       check(error === 'Unknown command', 'unexpected access to '+command)
     }
@@ -118,7 +118,7 @@ try {
   cpSync('dist',web,{recursive:true})
   appendFileSync(join(web,'desktop.js'),'\n;('+exercise.toString()+')()\n')
   const result = spawnSync(binary,['-c','--dist',web],{encoding:'utf8',timeout:30000,
-    env:{...process.env, HOME:dir,CFFIXED_USER_HOME:dir,DRAWIO_DIAGNOSTICS:'1',
+    env:{...process.env, HOME:dir,CFFIXED_USER_HOME:dir,DRAWIO_NATIVE_DATA_DIR:dir,DRAWIO_DIAGNOSTICS:'1',
       WEBVIEW2_USER_DATA_FOLDER:join(dir,'webview')}})
   console.log(result.stderr)
   if (result.error) throw result.error

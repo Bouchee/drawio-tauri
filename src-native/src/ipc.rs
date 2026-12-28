@@ -10,6 +10,10 @@ use wry::{http::Request, PageLoadEvent, WebView, WebViewBuilder};
 pub type Proxy = EventLoopProxy<(usize, Message)>;
 
 pub enum Message {
+    #[cfg(windows)]
+    Open(Vec<std::path::PathBuf>),
+    #[cfg(target_os = "macos")]
+    Quit,
     Picked(u64, bool, Option<std::path::PathBuf>),
     Pdf(u64, std::result::Result<String, String>),
     Ready,

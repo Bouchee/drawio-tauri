@@ -89,6 +89,7 @@
     return handle(await invoke('pick',{purpose,source:source(),name,filters}))
   }
   function installNativeFiles(ui) {
+    // Native snapshots own recovery. Keep the browser draft store disabled.
     EditorUi.enableDrafts = false
     ui.smShareBtn?.remove()
     ui.actions.get('share')?.setVisible(false)
@@ -96,16 +97,19 @@
       ['drawio','png','svg'].includes(type.extension))
     ui.editor.diagramFileTypes.push({description:'diagramXmlDesc', extension:'xml', mimeType:'text/xml'})
     window.desktopOpenFilters = [{name:'draw.io', extensions:ui.editor.diagramFileTypes.map(type => type.extension)}]
-    for (const name of ['makeCopy','import','print']) {
+    for (const name of ['import','print']) {
       const action = ui.actions.get(name)
       if (action) action.setVisible(false)
     }
     invoke('local_fonts').then(fonts => { Editor.localFonts = fonts }).catch(report)
     ui.pickFile = () => window.desktopClose(true,null,{})
     ui.actions.get('open').funct = ui.pickFile
-    ui.actions.get('new').funct = () => window.desktopClose(true)
+    ui.actions.get('new').funct = () => invoke('new_window',{copy:null}).catch(report)
     ui.actions.get('close').funct = () => window.desktopClose()
-    window.desktop.on('close-requested', () => window.desktopClose())
+    ui.actions.addAction('exit', () => invoke('quit_editors').catch(report))
+    window.desktop.on('close-requested', async () => {
+      if (!await window.desktopClose()) await invoke('cancel_close').catch(report)
+    })
   }
   function nativeCloseChoice(ui) {
     return new Promise(resolve => ui.showError(mxResources.get('unsavedChanges'),
@@ -156,35 +160,41 @@
     let liveReady = false
     report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
     if (native) installNativeFiles(ui)
+    // WebKit blocks window.open. Send only the document data, never the source handle.
+    ui.actions.get('makeCopy').funct = () => {
+      const file = ui.getCurrentFile()
+      if (!file) return
+      ui.editor.graph.stopEditing(false)
+      const copy = {title:ui.getCopyFilename(file),xml:ui.getFileData(true)}
+      return invoke('new_window',{copy}).catch(error => ui.handleError({message:String(error)}))
+    }
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
     syncTitle()
-    const drafts = native ? null : window.createDrafts(ui, payload => invoke('snapshot',payload))
+    const drafts = window.createDrafts(ui, payload => invoke('snapshot',payload))
     let closing = false
-    if (drafts) {
-      let draftTimer
-      // WebKit can suspend timers when another editor covers this window.
-      const tick = () => {
-        if (!closing && EditorUi.draftSaveDelay > 0) drafts.tick()
-      }
-      window.addEventListener('blur',tick)
-      document.addEventListener('visibilitychange',() => { if (document.hidden) tick() })
-      ui.scheduleDrafts = () => {
-        clearInterval(draftTimer)
-        const seconds = mxSettings.getDraftSaveDelay() ?? 5
-        EditorUi.draftSaveDelay = seconds * 1000
-        if (seconds > 0) draftTimer = setInterval(tick, EditorUi.draftSaveDelay)
-      }
-      ui.scheduleDrafts()
-      window.addEventListener('storage', event => {
-        if (event.key === mxSettings.key && event.newValue) {
-          const seconds = JSON.parse(event.newValue).draftSaveDelay ?? 5
-          if (seconds * 1000 === EditorUi.draftSaveDelay) return
-          mxSettings.setDraftSaveDelay(seconds)
-          ui.scheduleDrafts()
-        }
-      })
+    let draftTimer
+    // WebKit can suspend timers when another editor covers this window.
+    const tick = () => {
+      if (!closing && EditorUi.draftSaveDelay > 0) drafts.tick()
     }
+    window.addEventListener('blur',tick)
+    document.addEventListener('visibilitychange',() => { if (document.hidden) tick() })
+    ui.scheduleDrafts = () => {
+      clearInterval(draftTimer)
+      const seconds = mxSettings.getDraftSaveDelay() ?? 5
+      EditorUi.draftSaveDelay = seconds * 1000
+      if (seconds > 0) draftTimer = setInterval(tick, EditorUi.draftSaveDelay)
+    }
+    ui.scheduleDrafts()
+    window.addEventListener('storage', event => {
+      if (event.key === mxSettings.key && event.newValue) {
+        const seconds = JSON.parse(event.newValue).draftSaveDelay ?? 5
+        if (seconds * 1000 === EditorUi.draftSaveDelay) return
+        mxSettings.setDraftSaveDelay(seconds)
+        ui.scheduleDrafts()
+      }
+    })
     const savePending = window.installDocumentSave(ui,drafts)
     ui.saveLocalFile = async (data, filename, mime, encoded) => {
       let file
@@ -368,13 +378,13 @@
           if (file !== ui.getCurrentFile()) return
           if (file?.savingFile || ui.editor.graph.isEditing() || (open && (savePending() || file?.fileHandle !== original)) ||
               file?.lastChanged !== revision || (!discard && file && window.desktopIsUnsaved(file))) {
-            if (drafts && EditorUi.draftSaveDelay > 0) await drafts.tick()
+            if (EditorUi.draftSaveDelay > 0) await drafts.tick()
             return
           }
           if (!keepWindow) {
             await invoke('close_editor')
             paused = null
-            return
+            return true
           }
           const next = replacement || new LocalFile(ui,ui.emptyDiagramXml,null,true)
           // fileLoaded closes the old file before opening the new one. Keep its unsaved data for rollback.
@@ -397,7 +407,7 @@
             next.addUnsavedStatus()
           }
           await file?.fileHandle?.release?.()
-          if (replacement) await drafts?.clear()
+          if (replacement) await drafts.clear()
           if (draftChoice) {
             const {index,restore} = draftChoice
             await invoke('choose_draft',{index,restore})
@@ -410,7 +420,7 @@
           // An outstanding autosave must not commit changes while the user considers Discard.
           if (file.autosaveThread != null) paused = file
           file.clearAutosave()
-          if (drafts && EditorUi.draftSaveDelay > 0) await drafts.checkpoint(file)
+          if (EditorUi.draftSaveDelay > 0) await drafts.checkpoint(file)
           const choice = confirmDiscard ? await confirmDiscard() : native ? await nativeCloseChoice(ui) : await invoke('close_choice')
           if (file !== ui.getCurrentFile()) return
           if (choice === 'save') {
@@ -426,7 +436,7 @@
           else selected = open.path == null ? (await window.showOpenFilePicker())[0]
             : handle(await invoke('open_recent',{path:open.path}))
           if (!selected) return
-          if (drafts && selected.id != null && !foreign(selected.name)) {
+          if (selected.id != null && !foreign(selected.name)) {
             // Release candidate locks even if reading a chosen draft fails.
             draftChoice = await chooseDraft(selected).catch(async e => {
               await invoke('choose_draft',{index:null,restore:false}).catch(report)
@@ -460,7 +470,7 @@
           }
           return await finish(modified,next)
         }
-        await drafts?.clear()
+        await drafts.clear()
         return await finish(modified)
       } catch (e) {
         if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)})

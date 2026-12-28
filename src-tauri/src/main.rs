@@ -136,20 +136,7 @@ fn snapshot(
 ) -> Result<(), String> {
     let mut map = store.lock().unwrap();
     let files = editor(&mut map, &window)?;
-    if let Some(data) = data {
-        if let Some(id) = source {
-            let path = files.document(id)?.path.clone();
-            Draft::write_named(&path, &mut files.draft, &data.xml)
-        } else {
-            Draft::write(&drafts(window.app_handle()), &mut files.draft, data)
-        }
-    } else if preserve == Some(true) {
-        files.draft = None;
-        Ok(())
-    } else {
-        Draft::clear(&mut files.draft)
-    }
-    .map_err(|e| e.to_string())
+    files.snapshot(&drafts(window.app_handle()), data, source, preserve)
 }
 #[tauri::command]
 fn set_title(window: WebviewWindow, title: String) {
@@ -298,14 +285,11 @@ fn main() {
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-        if dialogs::active() {
-            return;
-        }
         let Ok(args) = cli::Args::try_parse_from(argv) else {
             return;
         };
         let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
+        dialogs::after_picker(move || {
             if args.inputs.is_empty() {
                 if let Err(e) = open_editor(&handle, None, None) {
                     eprintln!("{e}");
@@ -466,18 +450,21 @@ fn main() {
                 }
             }
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Opened { urls } if !dialogs::active() => {
-                let paths = urls.iter().filter_map(|u| u.to_file_path().ok());
+            tauri::RunEvent::Opened { urls } => {
+                let paths = urls.into_iter().filter_map(|u| u.to_file_path().ok());
                 // Finder can deliver openURLs before Tauri runs setup.
                 if app.try_state::<platform::Launch>().is_none() {
                     app.state::<StartupFiles>().0.lock().unwrap().extend(paths);
                     return;
                 }
-                for path in paths {
-                    if let Err(e) = open_editor(app, Some(path), None) {
-                        eprintln!("{e}")
+                let handle = app.clone();
+                dialogs::after_picker(move || {
+                    for path in paths {
+                        if let Err(e) = open_editor(&handle, Some(path), None) {
+                            eprintln!("{e}")
+                        }
                     }
-                }
+                });
             }
             _ => {}
         });

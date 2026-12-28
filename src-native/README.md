@@ -2,13 +2,21 @@
 
 This experimental Rust executable runs the draw.io 33.0.9 editor in a Wry WebView hosted by Tao. It shares the export options, output handling, platform font lookup and vector PDF capture with the Tauri app. It runs independently of Tauri.
 
-## Single-window editor
+## Editor windows
 
-Start without arguments or use `-c` for a blank Fusion window. Pass one local path or use **File → Open**. The editor supports draw.io and XML diagrams, plus PNG and SVG files with embedded diagram data.
+Start without arguments or use `-c` for a blank Fusion window. Pass one or more local paths to open separate windows. **File → Open** switches the document in the current window. **New** opens a separate window. A copy includes your unsaved edits and needs its own filename. The editor supports draw.io and XML diagrams, plus PNG and SVG files with embedded diagram data.
 
 Use **Save** to update a diagram or **Save As** to work on a copy. The editor checks for external changes before writing. If both copies changed, save your edits under a different name to keep both versions. By default, replacing an existing file keeps the previous version in a sibling file named `.$filename.bkp`. This file also contains diagram data.
 
-Save, cancel or discard changes before closing or switching diagrams. Draft recovery, multiple windows and editing diagrams inside PDFs are outside this build. The `-x` export path still runs in a hidden window.
+Save, cancel or discard changes before closing or switching diagrams. During quit, the editor asks about one modified window at a time. Cancelling or failing to save stops the remaining close requests. Windows you already closed stay closed.
+
+The macOS app bundle receives document URLs through Launch Services. On Windows, later launches forward local paths to the same executable, asset directory and profile in the current logon session. Opening a file again creates another window. The `-x` export path runs independently in a hidden window. This build does not register file associations or edit PDF documents.
+
+## Draft recovery
+
+The editor checks for changes every five seconds by default and when a window loses focus. A crash can still lose edits made since the last successful snapshot. After an interruption, reopen a saved diagram to review its draft. Untitled drafts open in separate windows at startup. Review the recovered contents before saving. A live window keeps its own draft locked. Unreadable drafts remain on disk.
+
+Saved diagrams use adjacent `.$filename.dtmp` files with numbered variants for concurrent edits. They contain diagram XML and may sync to other devices. Untitled drafts use `io.github.bouchee.drawio.native/drafts` under the user's Application Support directory on macOS or local application data on Windows. Set `DRAWIO_NATIVE_DATA_DIR` to an absolute directory to isolate the untitled drafts for testing. Use temporary diagrams to isolate adjacent drafts as well.
 
 ## Build and run
 
@@ -26,7 +34,7 @@ Use the location of the official draw.io app on your Mac. You can also use a mat
 cargo build --release --locked --manifest-path src-native/Cargo.toml
 exe=src-native/target/release/drawio-native
 "$exe"
-"$exe" "my diagram.drawio"
+"$exe" "my diagram.drawio" "second diagram.drawio"
 "$exe" --help
 "$exe" -x --timeout 8 -o output.svg input.drawio
 "$exe" -x -p 1 -t --width 1600 -o first.png input.drawio
@@ -65,7 +73,7 @@ Keep `WebView2Loader.dll` alongside the GNU executable. When moving the binary, 
 
 Page scripts use `window.desktop.invoke(command, args, options)`. The Tauri adapter in `bridge/host.js` forwards the original arguments, including binary buffers and headers. Wry injects its transport before the page loads. For older P1 assets with `desktop.js` and no `host.js`, Wry also supplies the previous `__TAURI__.core.invoke` entry.
 
-The editor receives a document handle from `ready` or the system picker. Use its ID for reads, writes, change detection and refresh. Closing a handle retires its ID. The editor receives `close-requested` before a normal window close.
+Each window owns its WebView, request sequence, document IDs and recovery choices. The editor receives a document handle from `ready` or the system picker. Use its ID for reads, writes, change detection and refresh. Closing a handle retires its ID. The editor receives `close-requested` before a normal window close.
 
 For exports Wry creates a fresh page per job. It handles `cli_job`, `cli_done`, `report`, `local_fonts` and `capture_pdf`. It sends JSON calls with a per-page request ID. Each promise receives one result or error. Set `options.timeoutMs` for a per-call deadline. The CLI deadline applies to one file. Wry listeners can subscribe with `window.desktop.on('host-ready', handler)` before the load event and call the returned function to unsubscribe. Page closure or a final reply retires outstanding calls and subscriptions.
 
@@ -77,12 +85,13 @@ cargo build --locked --manifest-path src-native/Cargo.toml
 node --test tests/ipc.mjs tests/policy-sync.mjs
 node tests/native-files.mjs src-native/target/debug/drawio-native src-tauri/target/release/drawio-tauri
 node tests/native-window.mjs
+node tests/native-recovery.mjs src-native/target/debug/drawio-native
 node tests/native-ipc.mjs
 node tests/cli.mjs src-native/target/release/drawio-native
 node tests/native-svg.mjs "/Applications/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 ```
 
-The file test requires a **debug** native executable. It supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
+The file and recovery tests require a **debug** native executable. The recovery test terminates its own isolated editor process after verifying draft writes, then restarts it. Each test supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
 
 The window test uses a temporary copy of `dist` to exercise editing and the unsaved changes dialog. The IPC tests cover out-of-order replies in isolated JS contexts and concurrent calls in real WebViews.
 
