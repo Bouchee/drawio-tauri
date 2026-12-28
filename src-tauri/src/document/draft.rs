@@ -155,7 +155,13 @@ impl Draft {
             if !item.file_type()?.is_file() || path.extension().is_none_or(|ext| ext != "json") {
                 continue;
             }
-            let file = fs::File::open(&path)?;
+            let file = match fs::File::open(&path) {
+                Ok(file) => file,
+                Err(error) => {
+                    eprintln!("Cannot open recovery draft {}: {error}", path.display());
+                    continue;
+                }
+            };
             if file.try_lock().is_ok() {
                 drafts.push(Self { path, file })
             }
@@ -266,4 +272,41 @@ fn malformed_draft_is_detached_and_kept() {
     assert!(Draft::load(&mut draft).is_err());
     assert!(draft.is_none());
     assert_eq!(fs::read(path).unwrap(), b"{");
+}
+
+#[test]
+fn unreadable_draft_does_not_block_recovery() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let broken = dir.path().join("blocked.json");
+    fs::write(&broken, b"keep")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o000))?;
+        if fs::File::open(&broken).is_ok() {
+            return Ok(()); // A privileged test runner can bypass permissions.
+        }
+    }
+    #[cfg(windows)]
+    let guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&broken)?
+    };
+    let good = dir.path().join("good.json");
+    fs::write(&good, br#"{"title":"good","xml":"<mxfile/>"}"#)?;
+    let found = Draft::recover(dir.path())?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, good);
+    #[cfg(windows)]
+    drop(guard);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o600))?;
+    }
+    assert_eq!(fs::read(broken)?, b"keep");
+    Ok(())
 }
