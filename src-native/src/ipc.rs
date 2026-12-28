@@ -12,11 +12,13 @@ pub type Proxy = EventLoopProxy<(usize, Message)>;
 pub enum Message {
     #[cfg(windows)]
     Open(Vec<std::path::PathBuf>),
+    #[cfg(windows)]
+    SaveImage,
     #[cfg(target_os = "macos")]
     Quit,
     #[cfg(target_os = "macos")]
     Menu(String),
-    Picked(u64, bool, Option<std::path::PathBuf>),
+    Picked(u64, crate::files::Purpose, Option<std::path::PathBuf>),
     Pdf(u64, std::result::Result<String, String>),
     Ready,
     Request(String),

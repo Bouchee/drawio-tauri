@@ -18,6 +18,14 @@ macOS uses the system menu bar for the focused editor. Windows uses the Fusion m
 
 When editing a label, Undo stops at the beginning of its text history. Finish editing the label to undo changes to the diagram. Interface Size adjusts the WebView separately from the canvas zoom.
 
+## Scrolling and image menus
+
+By default, the mouse wheel zooms the canvas. Hold Alt to scroll vertically or Shift to scroll horizontally. Precision scrolling pans the canvas. macOS supplies the device precision flag. Windows uses Fusion's gesture detection, so the result depends on the device driver.
+
+Set `zoomWheel` to `false` in the editor configuration to scroll with the mouse wheel. Restart the editor to apply the change. The editor keeps Fusion preferences in its WebView profile. Command-line exports use private sessions.
+
+While editing a rich-text label, right-click an embedded image to copy or save it. Save Image As writes a separate image. It does not change the open diagram's file binding. Ordinary WebView downloads stay disabled.
+
 ## Clipboard
 
 Use Copy, Cut and Paste to move editable selections between windows. Paste preserves the graph when the clipboard also contains a preview. If an application supplies a bitmap with placeholder HTML, the editor uses the bitmap. Use Copy as Image to share the selection as a PNG.
@@ -100,12 +108,15 @@ node tests/native-window.mjs
 node tests/native-recovery.mjs src-native/target/debug/drawio-native
 node tests/native-menu.mjs src-native/target/debug/drawio-native
 node tests/native-clipboard.mjs src-native/target/debug/drawio-native
+node tests/native-pointer.mjs src-native/target/debug/drawio-native
 node tests/native-ipc.mjs
 node tests/cli.mjs src-native/target/release/drawio-native
 node tests/native-svg.mjs "/Applications/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 ```
 
 The menu, file and recovery tests require a **debug** native executable. The recovery test terminates its own isolated editor process after verifying draft writes, then restarts it. Each test supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
+
+The pointer test uses synthetic events, a temporary profile and a picker queue. Check physical wheel and trackpad behavior separately, including the first gesture after switching windows.
 
 The clipboard test uses synthetic events and an isolated clipboard stub. A separate system clipboard test replaces the current clipboard contents. Use only disposable samples for that check.
 

@@ -26,15 +26,36 @@ use wry::WebView;
 mod clipboard;
 
 struct Editor {
+    #[cfg(target_os = "macos")]
+    _wheel: crate::pointer::Wheel,
     // Drop the WebView before its parent.
     view: WebView,
     window: Window,
     files: Files,
     #[cfg(target_os = "macos")]
     menu: crate::menu::State,
+    #[cfg(windows)]
+    image_token: Option<std::num::NonZeroU32>,
     deadline: Option<Instant>,
     picking: bool,
     last_id: u64,
+}
+
+pub(crate) fn image_window_focused(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        window.is_focused()
+    }
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        // WebView2 can hold keyboard focus in a child HWND while Tao reports false.
+        // SAFETY: only compare the foreground handle with the live parent window.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize
+                == window.hwnd()
+        }
+    }
 }
 
 impl Editor {
@@ -80,14 +101,20 @@ impl Desktop<'_> {
             .with_inner_size(tao::dpi::LogicalSize::new(1200, 800))
             .build(target)?;
         let view = open_view(&window, self.root, None, key, &self.proxy)?;
+        #[cfg(windows)]
+        crate::windows::install_image_menu(&view, self.root, self.proxy.clone(), key);
         self.windows.insert(
             key,
             Editor {
+                #[cfg(target_os = "macos")]
+                _wheel: crate::pointer::Wheel::new(&view)?,
                 view,
                 window,
                 files,
                 #[cfg(target_os = "macos")]
                 menu: Default::default(),
+                #[cfg(windows)]
+                image_token: None,
                 deadline: Some(Instant::now() + Duration::from_secs(30)),
                 picking: false,
                 last_id: 0,
@@ -127,10 +154,10 @@ impl Desktop<'_> {
         };
         let body = match message {
             Message::Closed => return Err("Web content process terminated".into()),
-            Message::Picked(id, save, path) => {
+            Message::Picked(id, purpose, path) => {
                 editor.picking = false;
-                let entry = path.map(|path| editor.files.select(path, save)).transpose();
-                return editor.reply(id, entry.map(|v| json!(v)));
+                let result = editor.files.finish_pick(path, purpose);
+                return editor.reply(id, result);
             }
             #[cfg(target_os = "macos")]
             Message::Menu(command) => {
@@ -148,6 +175,25 @@ impl Desktop<'_> {
                 };
                 if let Err(e) = result {
                     eprintln!("Menu dispatch failed: {e}");
+                }
+                return Ok(());
+            }
+            #[cfg(windows)]
+            Message::SaveImage => {
+                // A delayed script must not act on a newly opened context menu.
+                let Some(token) = editor.image_token.take() else {
+                    return Ok(());
+                };
+                if !editor.picking
+                    && editor.deadline.is_none()
+                    && image_window_focused(&editor.window)
+                {
+                    if let Err(error) = editor
+                        .view
+                        .evaluate_script(&format!("window.desktopImageMenu?.({token},0)"))
+                    {
+                        eprintln!("Image menu: {error}");
+                    }
                 }
                 return Ok(());
             }
@@ -195,6 +241,18 @@ impl Desktop<'_> {
                 _ => Err("Invalid interface zoom".into()),
             },
             cmd if editor.deadline.is_some() => shared_command(cmd.unwrap_or_default(), &args),
+            #[cfg(target_os = "macos")]
+            Some("image_menu") => crate::pointer::image_menu(&editor.view, args),
+            #[cfg(windows)]
+            Some("image_menu") => {
+                editor.image_token = None;
+                serde_json::from_value(args["token"].clone())
+                    .map(|token| {
+                        editor.image_token = token;
+                        Value::Null
+                    })
+                    .map_err(|_| "Invalid image menu".to_string())
+            }
             #[cfg(target_os = "macos")]
             Some("copy_png") => {
                 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -276,6 +334,7 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
     {
         intercept_quit(proxy.clone())?;
         crate::menu::listen(proxy.clone());
+        crate::pointer::install();
     }
     let mut desktop = Desktop {
         root,

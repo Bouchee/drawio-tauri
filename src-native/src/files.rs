@@ -22,6 +22,8 @@ use std::{
 #[derive(Default)]
 pub struct Files {
     docs: HashMap<usize, Document>,
+    // An image destination permits one write and never becomes a readable diagram.
+    image: Option<ImageTarget>,
     next_id: usize,
     pending: Option<Entry>,
     copy: Option<Snapshot>,
@@ -34,9 +36,10 @@ pub struct Files {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Purpose {
+pub(crate) enum Purpose {
     Open,
     Save,
+    Image,
 }
 
 #[derive(Deserialize)]
@@ -73,12 +76,16 @@ struct Choice {
 }
 
 fn draft_dir() -> Result<PathBuf, String> {
+    Ok(data_dir()?.join("drafts"))
+}
+
+pub(crate) fn data_dir() -> Result<PathBuf, String> {
     if let Some(root) = std::env::var_os("DRAWIO_NATIVE_DATA_DIR") {
         let root = PathBuf::from(root);
         if !root.is_absolute() {
             return Err("Expected an absolute data directory".into());
         }
-        return Ok(root.join("drafts"));
+        return Ok(root);
     }
     #[cfg(windows)]
     let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -86,7 +93,7 @@ fn draft_dir() -> Result<PathBuf, String> {
     let root = std::env::home_dir().map(|dir| dir.join("Library/Application Support"));
     Ok(root
         .ok_or("Missing application data directory")?
-        .join("io.github.bouchee.drawio.native/drafts"))
+        .join("io.github.bouchee.drawio.native"))
 }
 
 fn is_diagram(xml: &str) -> bool {
@@ -103,6 +110,90 @@ fn extension(path: &Path) -> String {
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase()
+}
+
+struct ImageTarget {
+    id: usize,
+    directory: (u64, u64),
+    doc: Document,
+}
+
+fn image_directory(path: &Path) -> Result<(u64, u64), String> {
+    let parent = path.parent().ok_or("Missing image directory")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dir = parent.metadata().map_err(|e| e.to_string())?;
+        Ok((dir.dev(), dir.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        std::fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)
+            .and_then(|dir| storage::windows_file::file_id(&dir))
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn image_extensions(ext: &str) -> Result<&[&str], String> {
+    match ext {
+        "jpg" | "jpeg" => Ok(&["jpg", "jpeg"]),
+        "png" => Ok(&["png"]),
+        "webp" => Ok(&["webp"]),
+        "gif" => Ok(&["gif"]),
+        "svg" => Ok(&["svg"]),
+        _ => Err("Invalid image extension".into()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn valid_bitmap(bytes: &[u8]) -> bool {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::NSData;
+
+    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
+        .is_some_and(|image| image.isValid())
+}
+
+#[cfg(windows)]
+fn valid_bitmap(bytes: &[u8]) -> bool {
+    use windows::Win32::{Graphics::Imaging::*, System::Com::*};
+
+    fn frame(bytes: &[u8]) -> windows_core::Result<()> {
+        // SAFETY: WebView2 initializes COM on this thread. No stream escapes its backing slice.
+        unsafe {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = factory.CreateStream()?;
+            stream.InitializeFromMemory(bytes)?;
+            factory
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)?
+                .GetFrame(0)?;
+        }
+        Ok(())
+    }
+    // The optional Windows WebP codec may be absent.
+    if bytes.starts_with(b"RIFF") {
+        return image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).is_ok();
+    }
+    frame(bytes).is_ok()
+}
+
+fn valid_image(path: &Path, bytes: &[u8]) -> bool {
+    let matches = match extension(path).as_str() {
+        "svg" => return std::str::from_utf8(bytes).is_ok_and(|s| validate_svg(s).is_ok()),
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        _ => false,
+    };
+    matches && valid_bitmap(bytes)
 }
 
 impl Files {
@@ -179,6 +270,40 @@ impl Files {
         Ok(entry)
     }
 
+    fn check_image_target(&self, path: &Path) -> Result<(), String> {
+        let stamp = storage::stamp(path).map_err(|e| e.to_string())?;
+        for doc in self.docs.values() {
+            // Hard links and case aliases share the same inode and metadata.
+            if doc.path == path
+                || (stamp.is_some()
+                    && stamp == storage::stamp(&doc.path).map_err(|e| e.to_string())?)
+            {
+                return Err("Cannot replace an open diagram with an image".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish_pick(
+        &mut self,
+        path: Option<PathBuf>,
+        purpose: Purpose,
+    ) -> Result<Value, String> {
+        let Some(path) = path else {
+            return Ok(Value::Null);
+        };
+        if matches!(purpose, Purpose::Image) {
+            image_extensions(&extension(&path))?;
+            self.check_image_target(&path)?;
+            let directory = image_directory(&path)?;
+            let id = self.register(path)?.id;
+            let doc = self.docs.remove(&id).ok_or("Missing image target")?;
+            self.image = Some(ImageTarget { id, directory, doc });
+            return Ok(json!({"id": id}));
+        }
+        Ok(json!(self.select(path, matches!(purpose, Purpose::Save))?))
+    }
+
     pub fn pick(
         &mut self,
         args: Value,
@@ -193,7 +318,7 @@ impl Files {
             name,
             filters,
         } = serde_json::from_value(args).map_err(|e| e.to_string())?;
-        let save = matches!(purpose, Purpose::Save);
+        let save = !matches!(purpose, Purpose::Open);
         if save != name.is_some()
             || name
                 .as_deref()
@@ -207,9 +332,25 @@ impl Files {
                 dialog = dialog.set_directory(dir);
             }
         }
+        self.image = None;
+        if matches!(purpose, Purpose::Image) {
+            let ext = extension(Path::new(name.as_deref().ok_or("Missing image name")?));
+            if !filters.is_empty() {
+                return Err("Unexpected image filter".into());
+            }
+            dialog = dialog.add_filter("Image", image_extensions(&ext)?);
+            // Check after asynchronous image extraction, before the sheet takes focus.
+            #[cfg(debug_assertions)]
+            let isolated = self.picks.is_some();
+            #[cfg(not(debug_assertions))]
+            let isolated = false;
+            if !isolated && !crate::editor::image_window_focused(window) {
+                return Err("mx:busy".into());
+            }
+        }
         let dialog = picker::configure(dialog, name.as_deref(), filters)?;
         let deliver = move |path| {
-            let _ = proxy.send_event((owner, ipc::Message::Picked(id, save, path)));
+            let _ = proxy.send_event((owner, ipc::Message::Picked(id, purpose, path)));
         };
         #[cfg(debug_assertions)]
         if let Some(picks) = self.picks.as_mut() {
@@ -230,6 +371,27 @@ impl Files {
     }
 
     pub fn command(&mut self, command: &str, args: Value) -> Result<Value, String> {
+        if command == "write_image" {
+            let ImageTarget {
+                id,
+                directory,
+                mut doc,
+            } = self.image.take().ok_or("Missing image target")?;
+            let write: Write = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if id != write.id || write.text.is_some() || write.backup.is_some() {
+                return Err("Invalid image request".into());
+            }
+            let bytes = handles::payload(write.data, None)?;
+            if !valid_image(&doc.path, &bytes) {
+                return Err("Invalid image".into());
+            }
+            if image_directory(&doc.path)? != directory {
+                return Err("Image directory changed".into());
+            }
+            self.check_image_target(&doc.path)?;
+            doc.save(&bytes, false).map_err(|e| e.to_string())?;
+            return Ok(Value::Null);
+        }
         if command == "write_document" {
             let Write {
                 id,
@@ -287,7 +449,12 @@ impl Files {
             "read_document" => Ok(self.document(id()?)?.read()),
             "writable" => Ok(json!(self.document(id()?)?.writable())),
             "release_document" => {
-                self.release(id()?)?;
+                let id = id()?;
+                if self.image.as_ref().is_some_and(|target| target.id == id) {
+                    self.image = None;
+                    return Ok(Value::Null);
+                }
+                self.release(id)?;
                 Ok(Value::Null)
             }
             "changed" => self
@@ -363,6 +530,85 @@ mod tests {
         other.command("choose_draft", choose)?;
         other.command("snapshot", json!({"data":null}))?;
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_images_use_single_write_targets_separate_from_diagrams() -> crate::Result<()> {
+        use std::fs;
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        // SAFETY: Rust unit tests run on threads without a WebView2 apartment.
+        unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+            .ok()?;
+        }
+
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("图纸.png");
+        let alias = dir.path().join("alias.png");
+        let output = dir.path().join("out.png");
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let bytes = handles::payload(Some(png.into()), None)?;
+        fs::write(&source, &bytes)?;
+        let mut files = Files::new(Some(source.clone()))?;
+        let pick =
+            |files: &mut Files, path: &Path| files.finish_pick(Some(path.into()), Purpose::Image);
+        assert!(pick(&mut files, &source).is_err());
+        fs::hard_link(&source, &alias)?;
+        assert!(pick(&mut files, &alias).is_err());
+        fs::remove_file(&alias)?;
+        #[cfg(unix)]
+        {
+            symlink(&source, &alias)?;
+            assert!(pick(&mut files, &alias).is_err());
+        }
+        assert!(pick(&mut files, &dir.path().join("out.drawio")).is_err());
+
+        let image = pick(&mut files, &output)?;
+        let write = json!({"id":image["id"],"data":png});
+        assert!(files.command("read_document", image).is_err());
+        assert!(files.command("write_document", write.clone()).is_err());
+        files.command("write_image", write.clone())?;
+        assert_eq!(fs::read(&output)?, bytes);
+        assert!(files.command("write_image", write).is_err());
+
+        let next = pick(&mut files, &output)?;
+        fs::write(&output, b"external")?;
+        assert!(files
+            .command("write_image", json!({"id":next["id"],"data":png}))
+            .is_err());
+        assert_eq!(fs::read(&output)?, b"external");
+        let invalid = pick(&mut files, &output)?;
+        assert!(files
+            .command(
+                "write_image",
+                json!({"id":invalid["id"],"data":"iVBORw0KGgo="})
+            )
+            .is_err());
+        assert_eq!(fs::read(&output)?, b"external");
+        let folder = dir.path().join("selected");
+        fs::create_dir(&folder)?;
+        let redirected = pick(&mut files, &folder.join("new.png"))?;
+        fs::rename(&folder, dir.path().join("moved"))?;
+        #[cfg(unix)]
+        symlink(dir.path(), &folder)?;
+        #[cfg(windows)]
+        fs::create_dir(&folder)?;
+        assert!(files
+            .command("write_image", json!({"id":redirected["id"],"data":png}))
+            .is_err());
+        assert!(!dir.path().join("new.png").exists());
+        assert_eq!(fs::read(&source)?, bytes);
+        #[cfg(windows)]
+        // SAFETY: Matches this test's CoInitializeEx.
+        unsafe {
+            windows::Win32::System::Com::CoUninitialize();
+        }
         Ok(())
     }
 

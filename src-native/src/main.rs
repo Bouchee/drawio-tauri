@@ -11,6 +11,8 @@ mod macos;
 mod menu;
 #[path = "../../src-tauri/src/cli/plan.rs"]
 mod plan;
+#[cfg(target_os = "macos")]
+mod pointer;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -214,6 +216,7 @@ fn open_view(
     let root = root.to_owned();
     let legacy_bridge =
         cli_init.is_some() && root.join("desktop.js").is_file() && !root.join("host.js").is_file();
+    let export = cli_init.is_some();
     let (entry, init) = match cli_init {
         Some(init) => (ENTRY.to_owned(), init),
         None => (
@@ -221,8 +224,15 @@ fn open_view(
             "window.nativePreview=true".into(),
         ),
     };
-    let builder = WebViewBuilder::new()
-        .with_incognito(true)
+    // Keep Fusion preferences across editor launches. Export jobs use private sessions.
+    #[cfg(target_os = "macos")]
+    let builder = WebViewBuilder::new();
+    #[cfg(windows)]
+    let mut context = wry::WebContext::new(Some(files::data_dir()?.join("WebView2")));
+    #[cfg(windows)]
+    let builder = WebViewBuilder::new_with_web_context(&mut context);
+    let builder = builder
+        .with_incognito(export)
         .with_url(&entry)
         .with_initialization_script(init)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -300,7 +310,7 @@ impl Page {
         let index = self.index;
         match message {
             #[cfg(windows)]
-            Message::Open(_) => return Err("Unexpected editor request".into()),
+            Message::Open(_) | Message::SaveImage => return Err("Unexpected editor request".into()),
             #[cfg(target_os = "macos")]
             Message::Quit | Message::Menu(_) => return Err("Unexpected quit request".into()),
             Message::Picked(..) => return Err("Unexpected editor dialog".into()),

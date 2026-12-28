@@ -152,10 +152,10 @@ window.installMenu = (ui,busy) => {
     }
   }
 
-  if (!windows && !native) {
+  if (native || !windows) {
     // WebKit supplies the text commands. Offer only the upstream image section.
     let token = 0, items
-    graph.addListener(mxEvent.EDITING_STOPPED, () => { items = null })
+    graph.addListener(mxEvent.EDITING_STOPPED, () => { items = null; token = (token + 1) >>> 0 })
     window.desktopImageMenu = (id,index) => {
       if (id !== token || !items || (index !== 0 && index !== 1)) return
       const action = items[index]
@@ -172,11 +172,12 @@ window.installMenu = (ui,busy) => {
       const file = ui.getCurrentFile()
       const cell = graph.cellEditor.editingCell
       const id = token
-      const live = () => id === token && !ui.dialog && file && file === ui.getCurrentFile() && file.isEditable() &&
+      const live = () => id === token && !ui.dialog && !busy?.() && file && file === ui.getCurrentFile() && file.isEditable() &&
         graph.isEnabled() && graph.isEditing() && cell === graph.cellEditor.editingCell &&
         graph.cellEditor.isContentEditing() && graph.cellEditor.textarea?.contains(image) &&
         image.isConnected && image.isContentEditable && image.src === src && (image.currentSrc || src) === src
-      if (event.isTrusted && !event.defaultPrevented && match && image.naturalWidth && live()) {
+      if (event.isTrusted && !event.defaultPrevented && match && image.naturalWidth && live() &&
+          (!native || !window.getSelection()?.toString())) {
         const fail = error => ui.handleError({message:String(error || mxResources.get('invalidOrMissingFile'))})
         const template = window.desktopMenus.getContextMenuTemplate({mediaType:'image',selectionText:'',srcURL:src}, {
           isDestroyed: () => !live(),
@@ -187,7 +188,9 @@ window.installMenu = (ui,busy) => {
               // Only the embedded data URL above is accepted. Preserve binary percent escapes.
               if (url !== src) return
               const blob = await (await fetch(src)).blob()
-              if (live()) await ui.saveLocalFile(blob,'download.'+ext,match[1],false)
+              if (!live() || !document.hasFocus()) return
+              if (native) await ui.saveEmbeddedImage(blob,'download.'+ext,live)
+              else await ui.saveLocalFile(blob,'download.'+ext,match[1],false)
             } catch (error) { fail(error) }
           },
           copyImageAt() {
@@ -200,8 +203,8 @@ window.installMenu = (ui,busy) => {
         },false)
         items = template.slice(-2)
       }
-      const labels = items ? items.map(item => item.label.replaceAll('&','')) : []
-      invoke('image_menu',{labels,token}).catch(console.error)
+      const labels = items && !windows ? items.map(item => item.label.replaceAll('&','')) : []
+      invoke('image_menu',windows ? {token:items ? token : null} : {labels,token}).catch(console.error)
     })
   }
 

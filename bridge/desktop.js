@@ -91,6 +91,15 @@
     return handle(await invoke('pick',{purpose,source:source(),name,filters}))
   }
   function installNativeFiles(ui) {
+    ui.saveEmbeddedImage = async (blob,name,live) => {
+      const data = (await asUrl(blob)).split(',')[1]
+      if (!live()) return
+      const target = await invoke('pick',{purpose:'image',source:source(),name,filters:[]})
+      if (!target) return
+      const {id} = target
+      if (!live()) return invoke('release_document',{id})
+      await invoke('write_image',{id,data})
+    }
     // Native snapshots own recovery. Keep the browser draft store disabled.
     EditorUi.enableDrafts = false
     ui.smShareBtn?.remove()

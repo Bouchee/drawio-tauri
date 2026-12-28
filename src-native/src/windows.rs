@@ -4,11 +4,55 @@ use std::path::PathBuf;
 use url::Url;
 use wry::{WebView, WebViewExtWindows};
 
+#[path = "../../src-tauri/src/platform/windows/image_actions.rs"]
+mod image_actions;
 #[path = "../../src-tauri/src/export/win_fonts.rs"]
 mod win_fonts;
 #[path = "../../src-tauri/src/export/win_pdf.rs"]
 mod win_pdf;
 pub use win_fonts::local_fonts;
+
+pub fn install_image_menu(view: &WebView, root: &std::path::Path, proxy: Proxy, owner: usize) {
+    use webview2_com::{
+        CoTaskMemPWSTR, CustomItemSelectedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    };
+    use windows_core::Interface;
+
+    let path = root.join("image-menu.json");
+    // Older asset directories lack this template. Keep WebView2's own menu.
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let order = match serde_json::from_slice(&bytes) {
+        Ok(order) => order,
+        Err(error) => return eprintln!("Image menu: {error}"),
+    };
+    let Ok(env) = view.environment().cast::<ICoreWebView2Environment9>() else {
+        return;
+    };
+    let handler = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+        let _ = proxy.send_event((owner, Message::SaveImage));
+        Ok(())
+    }));
+    // WebView2's built-in Save Image As starts a download, which the editor rejects.
+    // SAFETY: these COM objects are created and used on the WebView's UI thread.
+    image_actions::install(view.webview(), order, move |item| unsafe {
+        let mut label = Default::default();
+        item.Label(&mut label)?;
+        let label = CoTaskMemPWSTR::from(label);
+        let mut enabled = Default::default();
+        item.IsEnabled(&mut enabled)?;
+        let command = env.CreateContextMenuItem(
+            *label.as_ref().as_pcwstr(),
+            None,
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+        )?;
+        command.SetIsEnabled(enabled.as_bool())?;
+        command.add_CustomItemSelected(&handler, &mut 0)?;
+        *item = command;
+        Ok(())
+    });
+}
 
 pub struct Capture {
     output: PathBuf,
