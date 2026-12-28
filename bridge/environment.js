@@ -36,32 +36,3 @@ window.installMac = (ui,invoke) => {
     ui.editor.addListener('fileLoaded', apply)
   }
 }
-
-window.installDesktopViewport = ui => {
-  const {container, view} = ui.editor.graph
-  let last
-  // WebKit can clamp scrolling before Fusion expands the canvas to match a larger window.
-  container.addEventListener('scroll', () => {
-    const {x,y} = view.translate
-    const {scale} = view
-    const {scrollLeft:left,scrollTop:top,clientWidth:width,clientHeight:height} = container
-    if (last && last.scale === scale && last.page === ui.currentPage) {
-      if (last.x === x && width > last.width && left < last.left && left >= container.scrollWidth-width-1) {
-        last.clampedX = left
-      }
-      if (last.y === y && height > last.height && top < last.top && top >= container.scrollHeight-height-1) {
-        last.clampedY = top
-      }
-      const dx = Math.round((x-last.x)*scale), dy = Math.round((y-last.y)*scale)
-      if (last.clampedX != null && Math.abs(left-last.clampedX-dx) <= 1) {
-        if (!dx) return
-        container.scrollLeft = last.left + dx
-      }
-      if (last.clampedY != null && Math.abs(top-last.clampedY-dy) <= 1) {
-        if (!dy) return
-        container.scrollTop = last.top + dy
-      }
-    }
-    last = {left:container.scrollLeft, top:container.scrollTop, width, height, x, y, scale, page:ui.currentPage}
-  })
-}
