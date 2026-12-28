@@ -18,6 +18,12 @@ macOS uses the system menu bar for the focused editor. Windows uses the Fusion m
 
 When editing a label, Undo stops at the beginning of its text history. Finish editing the label to undo changes to the diagram. Interface Size adjusts the WebView separately from the canvas zoom.
 
+## Clipboard
+
+Use Copy, Cut and Paste to move editable selections between windows. Paste preserves the graph when the clipboard also contains a preview. If an application supplies a bitmap with placeholder HTML, the editor uses the bitmap. Use Copy as Image to share the selection as a PNG.
+
+The Cut menu action waits for the clipboard write before removing cells. For a system cut event, the WebView reports whether it accepted the data. It cannot confirm the final system write. Use Undo to recover a cut selection.
+
 ## Draft recovery
 
 The editor checks for changes every five seconds by default and when a window loses focus. A crash can still lose edits made since the last successful snapshot. After an interruption, reopen a saved diagram to review its draft. Untitled drafts open in separate windows at startup. Review the recovered contents before saving. A live window keeps its own draft locked. Unreadable drafts remain on disk.
@@ -93,12 +99,15 @@ node tests/native-files.mjs src-native/target/debug/drawio-native src-tauri/targ
 node tests/native-window.mjs
 node tests/native-recovery.mjs src-native/target/debug/drawio-native
 node tests/native-menu.mjs src-native/target/debug/drawio-native
+node tests/native-clipboard.mjs src-native/target/debug/drawio-native
 node tests/native-ipc.mjs
 node tests/cli.mjs src-native/target/release/drawio-native
 node tests/native-svg.mjs "/Applications/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 ```
 
 The menu, file and recovery tests require a **debug** native executable. The recovery test terminates its own isolated editor process after verifying draft writes, then restarts it. Each test supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
+
+The clipboard test uses synthetic events and an isolated clipboard stub. A separate system clipboard test replaces the current clipboard contents. Use only disposable samples for that check.
 
 The menu test checks Fusion actions, keyboard handling, modal dialogs and the saved files. Check system shortcuts separately in a signed-in session with two modified diagrams. Save the front diagram, verify that the other file is unchanged and repeat after switching windows.
 

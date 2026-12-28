@@ -9,6 +9,8 @@ use tauri::{
     AppHandle, Manager, Wry,
 };
 
+#[path = "clipboard.rs"]
+mod clipboard;
 #[path = "menu_model.rs"]
 mod model;
 use model::{valid_entries, Bar, Entry, Labels};
@@ -250,35 +252,7 @@ thread_local! {
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub fn copy_png(data: String) -> Result<tauri::ipc::Response, String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
-    use objc2_foundation::NSData;
-
-    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("Invalid PNG".into());
-    }
-    // SAFETY: AppKit exports a non-null, immutable NSString constant.
-    let kind = unsafe { NSPasteboardTypePNG };
-    let write = |board: &NSPasteboard| {
-        board.clearContents();
-        board
-            .setData_forType(Some(&NSData::with_bytes(&bytes)), kind)
-            .then_some(())
-            .ok_or("AppKit PNG copy failed")
-    };
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    if std::env::var("DRAWIO_SMOKE_TEST").as_deref() == Ok("1") {
-        let board = NSPasteboard::pasteboardWithUniqueName();
-        let result = write(&board).and_then(|_| board.dataForType(kind).ok_or("Missing PNG"));
-        // SAFETY: The test retains the data and has finished with this private pasteboard.
-        unsafe {
-            let _: () = objc2::msg_send![&*board, releaseGlobally];
-        }
-        return Ok(tauri::ipc::Response::new(result?.to_vec()));
-    }
-    write(&NSPasteboard::generalPasteboard())?;
-    Ok(tauri::ipc::Response::new(Vec::<u8>::new()))
+    clipboard::copy_png(&data).map(tauri::ipc::Response::new)
 }
 
 #[cfg(all(debug_assertions, target_os = "macos"))]

@@ -15,7 +15,7 @@ function page() {
     addEventListener: (name, fn) => { events[name] = fn },
     ipc: {postMessage: text => messages.push(JSON.parse(text))}
   }
-  runInNewContext(ipc, {window, setTimeout, clearTimeout})
+  runInNewContext(ipc, {window, setTimeout, clearTimeout, atob})
   runInNewContext(host, {window})
   return {window, messages, close:events.pagehide, ...window.desktop}
 }
@@ -35,6 +35,18 @@ test('Tauri preserves binary values, options and native errors', async () => {
   const {invoke} = window.desktop
   assert.equal(await invoke('encode_webp', input, headers), result)
   await assert.rejects(invoke('pick'), error => error === 'mx:busy')
+})
+
+test('Wry decodes private PNG readback and empty clipboard acknowledgments', async () => {
+  const p = page()
+  const data = 'iVBORw0KGgo='
+  for (const result of [data,'']) {
+    const pending = p.invoke('copy_png',{data})
+    p.receive({id:p.messages.at(-1).id,result})
+    const bytes = await pending
+    assert(ArrayBuffer.isView(bytes))
+    assert.deepEqual([...bytes],[...Buffer.from(result,'base64')])
+  }
 })
 
 test('reverse replies, errors and notifications stay in their own page', async () => {

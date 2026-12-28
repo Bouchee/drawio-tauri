@@ -43,7 +43,7 @@
         take(id)?.reject(error)
       }
     })
-    if (command === 'capture_pdf') {
+    if (command === 'capture_pdf' || command === 'copy_png') {
       return Uint8Array.fromBase64?.(result) ?? Uint8Array.from(atob(result), c => c.charCodeAt(0))
     }
     return result

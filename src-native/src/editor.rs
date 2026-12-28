@@ -21,6 +21,10 @@ use tao::{
 use tokio::runtime::Runtime;
 use wry::WebView;
 
+#[cfg(target_os = "macos")]
+#[path = "../../src-tauri/src/platform/macos/clipboard.rs"]
+mod clipboard;
+
 struct Editor {
     // Drop the WebView before its parent.
     view: WebView,
@@ -191,6 +195,19 @@ impl Desktop<'_> {
                 _ => Err("Invalid interface zoom".into()),
             },
             cmd if editor.deadline.is_some() => shared_command(cmd.unwrap_or_default(), &args),
+            #[cfg(target_os = "macos")]
+            Some("copy_png") => {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                if editor.picking || (!editor.window.is_focused() && !clipboard::private()) {
+                    Err("mx:busy".into())
+                } else {
+                    args["data"]
+                        .as_str()
+                        .ok_or_else(|| "Invalid PNG".to_owned())
+                        .and_then(clipboard::copy_png)
+                        .map(|bytes| Value::String(STANDARD.encode(bytes)))
+                }
+            }
             Some("pick" | "close_editor" | "quit_editors" | "new_window") if editor.picking => {
                 Err("mx:busy".into())
             }
