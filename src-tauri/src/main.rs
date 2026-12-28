@@ -51,6 +51,10 @@ fn diagram_path(path: &Path) -> bool {
         .is_some_and(|ext| EXTENSIONS.iter().any(|name| ext.eq_ignore_ascii_case(name)))
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct StartupFiles(Mutex<Vec<PathBuf>>);
+
 type Store = Mutex<HashMap<String, Files>>;
 fn editor<'a>(
     map: &'a mut HashMap<String, Files>,
@@ -333,7 +337,10 @@ fn main() {
         });
     }));
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(menu::build).on_menu_event(menu::dispatch);
+    let builder = builder
+        .manage(StartupFiles::default())
+        .menu(menu::build)
+        .on_menu_event(menu::dispatch);
     builder
         .manage(Store::default())
         .manage(live::Focus::default())
@@ -346,6 +353,9 @@ fn main() {
             platform::macos::install_wheel_monitor(app.handle().clone());
             #[cfg(target_os = "macos")]
             image_menu::install();
+            #[cfg(target_os = "macos")]
+            args.inputs
+                .append(&mut app.state::<StartupFiles>().0.lock().unwrap());
             for path in args.inputs {
                 if let Err(e) = open_editor(app.handle(), Some(path), None) {
                     eprintln!("{e}")
@@ -473,7 +483,13 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Opened { urls } if !dialogs::active() => {
-                for path in urls.iter().filter_map(|u| u.to_file_path().ok()) {
+                let paths = urls.iter().filter_map(|u| u.to_file_path().ok());
+                // Finder can deliver openURLs before Tauri runs setup.
+                if app.try_state::<platform::Launch>().is_none() {
+                    app.state::<StartupFiles>().0.lock().unwrap().extend(paths);
+                    return;
+                }
+                for path in paths {
                     if let Err(e) = open_editor(app, Some(path), None) {
                         eprintln!("{e}")
                     }

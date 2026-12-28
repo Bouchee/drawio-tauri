@@ -84,10 +84,23 @@ pub(crate) fn snapshot(path: &Path) -> io::Result<(Option<Version>, Option<Vec<u
     } else {
         None
     };
-    if stamp(path)? != version {
-        return Err(io::Error::other("File changed while reading. Retry."));
+    let current = stamp(path)?;
+    if current == version {
+        return Ok((version, bytes));
     }
-    Ok((version, bytes))
+    // Finder can update the last-used attribute while opening a document.
+    #[cfg(target_os = "macos")]
+    if let (Some(before), Some(after), Some(data)) = (&version, &current, &bytes) {
+        if before.inode == after.inode
+            && before.modified == after.modified
+            && before.length == after.length
+            && fs::read(path)? == *data
+            && stamp(path)? == current
+        {
+            return Ok((current, bytes));
+        }
+    }
+    Err(io::Error::other("File changed while reading. Retry."))
 }
 
 #[cfg(windows)]
