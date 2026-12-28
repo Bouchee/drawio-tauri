@@ -147,3 +147,42 @@ test('Fusion drops old scroll positions on page change, zoom or intentional pan'
   steady.c.scroll()
   assert.equal(steady.resize(2214,578)[0],1512)
 })
+
+test('keep local links inside WebView2 and ignore late font results', async () => {
+  const events = {}, reads = [], links = [], Editor = {}
+  const listen = (name,fn) => { events[name] = fn }
+  const window = {addEventListener:listen,installPreferences(){},loadDesktopPlugins(){}}
+  const document = {addEventListener:listen,querySelector(){}}
+  const location = new URL('http://tauri.localhost/index.html')
+  const graph = {addListener(){},openLink:href=>href}
+  const Graph = {}
+  runInNewContext(app.match(/Graph\.getUrlScheme=function[^}]+}/)[0],{Graph})
+  runInNewContext(script('environment'),{window,document,location,URL,Editor,Graph,mxClient:{language:'en'},mxEvent:{}})
+  window.installMac({editor:{graph}},(command,args) => {
+    if (command === 'local_fonts') return new Promise(resolve=>reads.push(resolve))
+    links.push(args.url)
+  })
+  const anchor = {href:new URL('#section',location).href,getAttribute:()=>'#section'}
+  events.click({target:{closest:()=>anchor},preventDefault:()=>assert.fail('local anchor')})
+  const local = new URL('other.drawio',location).href
+  assert.equal(graph.openLink(local),local)
+  graph.openLink('https://example.invalid/')
+  assert.deepEqual(links,['https://example.invalid/'])
+  for (const base of ['http://tauri.localhost/', 'tauri://localhost/']) {
+    await new Promise(setImmediate)
+    location.href = base
+    const internal = '//' + location.host + '/index.html'
+    assert.equal(graph.openLink(internal),internal)
+    const link = {getAttribute:()=>'//example.invalid/report'}
+    let prevented = false
+    events.click({target:{closest:()=>link},preventDefault:()=>{ prevented = true }})
+    assert.ok(prevented)
+  }
+  assert.deepEqual(links.slice(1),['https://example.invalid/report','https://example.invalid/report'])
+  events.focus()
+  reads[1](['New'])
+  await new Promise(setImmediate)
+  reads[0](['Old'])
+  await new Promise(setImmediate)
+  assert.deepEqual(Editor.localFonts,['New'])
+})
