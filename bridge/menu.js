@@ -7,6 +7,13 @@ window.installMenu = ui => {
     return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
   }
   const openWindow = (command,args) => invoke(command,args).catch(error => ui.handleError({message: String(error)}))
+  // Fusion falls back to undoing the diagram when the label has no text undo left.
+  const undo = ui.actions.get('undo')
+  const undoDiagram = undo.funct
+  undo.funct = function() {
+    if (graph.isEditing()) return document.execCommand('undo')
+    return undoDiagram.apply(this,arguments)
+  }
   // WebKit blocks window.open. Send only the document data, never the source handle.
   ui.actions.get('makeCopy').funct = () => {
     const file = ui.getCurrentFile()

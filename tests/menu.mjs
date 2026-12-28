@@ -180,6 +180,10 @@ export async function testMenu(ui, invoke) {
       if (previous == null) localStorage.removeItem('desktop.spellCheck')
       else localStorage.setItem('desktop.spellCheck', previous)
     }
+    graph.startEditingAtCell(cell)
+    ui.actions.get('undo').funct()
+    check(graph.isEditing() && graph.model.contains(cell) && cell.value === label, 'empty label undo stays in text')
+    graph.stopEditing(true)
     await select(cell)
     const writeImage = ui.writeImageToClipboardAsync
     let pendingImage
