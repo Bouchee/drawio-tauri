@@ -178,7 +178,7 @@ window.installMenu = ui => {
               // Only the embedded data URL above is accepted. Preserve binary percent escapes.
               if (url !== src) return
               const blob = await (await fetch(src)).blob()
-              if (live()) await ui.saveLocalFile(blob,'download.'+ext,match[1],false)
+              if (live() && document.hasFocus()) await ui.saveLocalFile(blob,'download.'+ext,match[1],false)
             } catch (error) { fail(error) }
           },
           copyImageAt() {
