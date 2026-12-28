@@ -27,12 +27,12 @@ try {
   const bridge = web+'/desktop.js'
   writeFileSync(bridge,readFileSync(bridge,'utf8')
     .replace('dlg.init()', "dlg.init(); dlg.container.querySelector('.gePrimaryBtn').click()")
-    .replace('const rawInvoke = window.__TAURI__.core.invoke',
+    .replace('const rawInvoke = window.desktop.invoke',
     `const rawInvoke = (cmd,data) => {
       if (cmd === 'pick' && window.testOpen && data.purpose === 'open') return window.testOpen()
       if (cmd === 'close_choice') return window.testChoice
       if (cmd === 'snapshot' && data.data === null && window.failClear) return Promise.reject(Error('clear failed'))
-      const pending = window.__TAURI__.core.invoke(cmd,data)
+      const pending = window.desktop.invoke(cmd,data)
       if (cmd === 'snapshot' && data.data === null) window.testDuringClear?.()
       return pending
     }`))
@@ -201,13 +201,13 @@ function test(testExports,testMenu,testSync,testLibrary) {
       revision,cells:[{x:0,y:0,label:'unexpected write'}]
     },Date.now()+3000)
     if (!revision || response.error !== 'Editor busy or read-only') throw Error('live write guard: '+stage+' '+JSON.stringify(response))
-    return window.__TAURI__.core.invoke('report',{message:'PASS live guard '+stage})
+    return window.desktop.invoke('report',{message:'PASS live guard '+stage})
   }
   const ready=window.desktopReady
   window.desktopReady=ui=>{
     ready(ui)
     if(window.desktopCli) return
-    const invoke=window.__TAURI__.core.invoke
+    const invoke=window.desktop.invoke
     setTimeout(async()=>{
       const f=ui.getCurrentFile()
       try { if (await testLibrary(ui,invoke)) return }

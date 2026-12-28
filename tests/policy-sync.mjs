@@ -30,11 +30,11 @@ test('window polling follows Save As, releases on hide and does not affect a sec
     const file = {fileHandle:{id:1}}
     const window = {
       installRecentMenu(){}, installRecovery(){},
-      __TAURI__:{core:{invoke:async (name,args) => {
+      desktop:{invoke:async (name,args) => {
         if (name === 'recent_files') return []
         if (name === 'changed') calls.push(args.id)
         return false
-      }}},
+      }},
       addEventListener:(name,fn) => { events[name] = fn }
     }
     runInNewContext(script('sync'),{
@@ -45,7 +45,7 @@ test('window polling follows Save As, releases on hide and does not affect a sec
     window.installSync({
       getCurrentFile:()=>file, editor:{addListener(){},graph:{isEditing:()=>false}},
       menus:{put(){}}, actions:{get:()=>({}),addAction(){return {}}}
-    },null,window.__TAURI__.core.invoke)
+    },null,window.desktop.invoke)
     return {events,calls,file,timers,tick:()=>Promise.all([...timers].map(fn=>fn()))}
   }
   const a=editor(), b=editor()

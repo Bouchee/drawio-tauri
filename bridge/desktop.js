@@ -1,5 +1,5 @@
 (() => {
-  const rawInvoke = window.__TAURI__.core.invoke
+  const rawInvoke = window.desktop.invoke
   async function invoke(command,args) {
     try { return await rawInvoke(command,args) }
     catch (error) {
@@ -9,7 +9,8 @@
       throw error
     }
   }
-  const report = error => invoke('report', {message: String(error)})
+  // Reporting a failed IPC call must not trigger another unhandled rejection.
+  const report = error => invoke('report', {message: String(error)}).catch(console.error)
   window.addEventListener('error', e => report(e.message))
   window.addEventListener('unhandledrejection', e => report(e.reason))
   const pdfName = name => /\.pdf$/i.test(name)
@@ -89,18 +90,25 @@
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {
-        if (!window.cliSvg) window.installExports(ui)
         do {
           const profile = window.cliProfile
-          if (profile) profile.ready = Date.now()
-          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}))
-          const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
-          if (profile) profile.encoded = Date.now()
-          jobId = await invoke('cli_done',{jobId,data,profile})
+          let completion
+          try {
+            if (!window.cliSvg) window.installExports(ui)
+            if (profile) profile.ready = Date.now()
+            const result = await window.renderCli(ui, await invoke('cli_job',{jobId}))
+            const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
+            if (profile) profile.encoded = Date.now()
+            completion = {jobId,data,profile}
+          } catch (error) {
+            completion = {jobId,error:String(error?.message || error)}
+          }
+          // A failed acknowledgement must not resubmit an already completed job.
+          jobId = await invoke('cli_done',completion)
           if (jobId != null && profile) window.cliProfile = {reused:true}
         } while (jobId != null)
       }
-      run().catch(e=>invoke('cli_done',{jobId,error:String(e?.message || e)}))
+      run().catch(report)
       return
     }
     editorUi = ui

@@ -1,6 +1,9 @@
 //! Single-document SVG export using the prepared draw.io desktop assets on macOS.
+mod ipc;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
+use ipc::Message;
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -28,24 +31,6 @@ use wry::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const ENTRY: &str = "tauri://localhost/index.html?offline=1&splash=0&local=1&noSaveBtn=0&plugins=0&gh=0&db=0&od=0&gapi=0&tr=0&openInSameWin=1&sync=none";
-
-// Only the main frame receives the two commands used by bridge/desktop.js in SVG mode.
-const INIT: &str = r#"
-window.desktopCli = true
-window.cliSvg = true
-window.cliJobId = 0
-window.__TAURI__ = {core: {invoke: async (command, args) => {
-    if (command === 'cli_job') {
-        return new Promise(resolve => {
-            window.receiveJob = resolve
-            window.ipc.postMessage(JSON.stringify({command, ...args}))
-        })
-    }
-    if (command !== 'cli_done') throw Error('Unknown command')
-    window.ipc.postMessage(JSON.stringify({command, ...args}))
-    return null
-}}}
-"#;
 
 #[derive(Parser)]
 #[command(about = "Export one local .drawio diagram to a new SVG file")]
@@ -126,6 +111,52 @@ fn save(output: &Path, svg: &str) -> Result<()> {
     Ok(())
 }
 
+enum Reply {
+    Value(Value),
+    Reject(&'static str),
+    Complete(String),
+}
+
+fn dispatch(input: &Path, sent: &mut bool, mut request: Value) -> Result<Reply> {
+    let mut args = request["args"].take();
+    match request["command"].as_str() {
+        Some("report") => {
+            let Some(message) = args["message"].as_str() else {
+                return Ok(Reply::Reject("Invalid report"));
+            };
+            if std::env::var_os("DRAWIO_DIAGNOSTICS").is_some() {
+                let _ = writeln!(io::stderr(), "{message}");
+            }
+            Ok(Reply::Value(Value::Null))
+        }
+        Some("cli_job" | "cli_done") if args["jobId"] != 0 => Err("Expired job".into()),
+        Some("cli_job") if !*sent => {
+            let job = json!({
+                "name": input.file_name().ok_or("Missing input name")?.to_string_lossy(),
+                "format": "svg",
+                "data": STANDARD.encode(fs::read(input)?)
+            });
+            *sent = true;
+            Ok(Reply::Value(job))
+        }
+        Some("cli_done") if *sent => {
+            if let Some(error) = args.get("error") {
+                return Err(error
+                    .as_str()
+                    .unwrap_or("Invalid export error")
+                    .to_owned()
+                    .into());
+            }
+            let Value::String(svg) = args["data"].take() else {
+                return Err("Missing SVG data".into());
+            };
+            Ok(Reply::Complete(svg))
+        }
+        Some("cli_job" | "cli_done") => Err("Unexpected export command".into()),
+        _ => Ok(Reply::Reject("Unknown command")),
+    }
+}
+
 fn render(args: &Args) -> Result<String> {
     let root = args.dist.canonicalize()?;
     if asset(&root, &Request::get(ENTRY).body(Vec::new())?).is_none() {
@@ -139,51 +170,68 @@ fn render(args: &Args) -> Result<String> {
         .with_visible(false)
         .with_focused(false)
         .build(&events)?;
-    let webview = WebViewBuilder::new()
+    let legacy_bridge = root.join("desktop.js").is_file() && !root.join("host.js").is_file();
+    let builder = WebViewBuilder::new()
         .with_incognito(true)
         .with_url(ENTRY)
-        .with_initialization_script(INIT)
-        .with_navigation_handler(|url| url == ENTRY)
+        .with_initialization_script("window.desktopCli=true;window.cliSvg=true;window.cliJobId=0")
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
-        .with_custom_protocol("tauri".into(), move |_, request| serve(&root, request))
-        .with_ipc_handler(move |request| {
-            if request.uri() == ENTRY {
-                let _ = proxy.send_event(request.into_body());
-            }
-        })
-        .build(&window)?;
+        .with_custom_protocol("tauri".into(), move |_, request| serve(&root, request));
+    let mut builder = ipc::attach(builder, ENTRY, proxy.clone());
+    if legacy_bridge {
+        // P1 assets access core.invoke before any page adapter runs.
+        builder = builder
+            .with_initialization_script("window.__TAURI__={core:{invoke:window.desktop.invoke}}");
+    }
+    let webview = builder.build(&window)?;
 
     let mut sent = false;
-    let mut result = None;
-    let mut receive = |body: &str| -> Result<Option<String>> {
-        let mut message: Value = serde_json::from_str(body)?;
-        if message["jobId"] != 0 {
-            return Err("Expired job".into());
-        }
-        match message["command"].as_str() {
-            Some("cli_job") if !sent => {
-                let job = json!({
-                    "name": args.input.file_name().ok_or("Missing input name")?.to_string_lossy(),
-                    "format": "svg",
-                    "data": STANDARD.encode(fs::read(&args.input)?)
-                });
-                sent = true;
-                webview.evaluate_script(&format!("window.receiveJob({job})"))?;
-                Ok(None)
-            }
-            Some("cli_done") if sent => {
-                if let Some(error) = message["error"].as_str() {
-                    return Err(error.to_owned().into());
+    let mut last_id = 0;
+    let mut terminal = None;
+    let mut receive = |message| -> Result<Option<String>> {
+        match message {
+            Message::Closed => return Err("Web content process terminated".into()),
+            Message::Delivered(accepted) => {
+                let outcome: Result<String> =
+                    terminal.take().ok_or("Unexpected IPC acknowledgement")?;
+                let svg = outcome?;
+                if !accepted {
+                    return Err("Editor did not accept export reply".into());
                 }
-                let Value::String(svg) = message["data"].take() else {
-                    return Err("Missing SVG data".into());
-                };
-                Ok(Some(svg))
+                return Ok(Some(svg));
             }
-            _ => Err("Unexpected export command".into()),
+            _ if terminal.is_some() => return Ok(None),
+            Message::Ready => {
+                ipc::send(
+                    &webview,
+                    json!({"event":"host-ready","payload":{"jobId":0}}),
+                    None,
+                )?;
+            }
+            Message::Request(body) => {
+                let Some((id, request)) = ipc::request(&body, &mut last_id)? else {
+                    return Ok(None);
+                };
+                let reply = match dispatch(&args.input, &mut sent, request) {
+                    Ok(Reply::Value(value)) => json!({"id": id, "result": value}),
+                    Ok(Reply::Reject(error)) => json!({"id": id, "error": error}),
+                    Ok(Reply::Complete(svg)) => {
+                        terminal = Some(Ok(svg));
+                        json!({"id": id, "result": null})
+                    }
+                    Err(error) => {
+                        let reply = json!({"id": id, "error": error.to_string()});
+                        terminal = Some(Err(error));
+                        reply
+                    }
+                };
+                ipc::send(&webview, reply, terminal.as_ref().map(|_| &proxy))?;
+            }
         }
+        Ok(None)
     };
+    let mut result = None;
     events.run_return(|event, _, flow| {
         if result.is_some() {
             return;
@@ -191,8 +239,8 @@ fn render(args: &Args) -> Result<String> {
         *flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         if deadline.is_some_and(|limit| Instant::now() >= limit) {
             result = Some(Err("Export timed out".into()));
-        } else if let Event::UserEvent(body) = event {
-            result = receive(&body).transpose();
+        } else if let Event::UserEvent(message) = event {
+            result = receive(message).transpose();
         }
         if result.is_some() {
             *flow = ControlFlow::Exit;
@@ -239,6 +287,36 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_and_repeated_requests_cannot_take_another_job() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("demo.drawio");
+        fs::write(&input, b"fixture")?;
+        let mut sent = false;
+        let mut call = |command: &str, args: Value| {
+            dispatch(&input, &mut sent, json!({"command":command,"args":args}))
+        };
+        assert!(matches!(call("unused", json!({}))?, Reply::Reject(_)));
+        assert!(matches!(call("report", json!({}))?, Reply::Reject(_)));
+        assert!(matches!(
+            call("report", json!({"message":"ok"}))?,
+            Reply::Value(Value::Null)
+        ));
+        assert!(call("cli_done", json!({"jobId":0,"data":"early"})).is_err());
+        assert!(call("cli_job", json!({"jobId":1})).is_err());
+        let Reply::Value(job) = call("cli_job", json!({"jobId":0}))? else {
+            panic!("expected a job");
+        };
+        assert_eq!(job["data"], STANDARD.encode(b"fixture"));
+        assert!(call("cli_job", json!({"jobId":0})).is_err());
+        assert!(call("cli_done", json!({"jobId":1,"data":"stale"})).is_err());
+        assert!(call("cli_done", json!({"jobId":0,"error":1,"data":"bad"})).is_err());
+        assert!(
+            matches!(call("cli_done", json!({"jobId":0,"data":"ok"}))?, Reply::Complete(svg) if svg == "ok")
+        );
+        Ok(())
+    }
 
     #[test]
     fn resources_stay_in_the_trusted_editor_directory() -> Result<()> {

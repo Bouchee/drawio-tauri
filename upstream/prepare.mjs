@@ -24,7 +24,7 @@ const upstream = copyDesktop(app,out,version)
 assert.equal(upstream.desktop,readFileSync(source+'/js/diagramly/ElectronApp.js','utf8').replaceAll('\r\n','\n'),'Editor and desktop menu revisions differ')
 
 // Preserve the runtime script order and the legacy mac.js asset name on both platforms.
-const scripts = ['company.js','preferences.js','mac.js','menu.js','pdf-text.js','export.js','import.js','drafts.js','document-save.js','cli.js','sync.js','library.js','live.js','desktop.js']
+const scripts = ['host.js','company.js','preferences.js','mac.js','menu.js','pdf-text.js','export.js','import.js','drafts.js','document-save.js','cli.js','sync.js','library.js','live.js','desktop.js']
 for (const name of scripts) {
   if (name === 'menu.js' || name === 'company.js') continue
   const file = name === 'mac.js' ? 'environment.js' : name

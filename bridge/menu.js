@@ -1,7 +1,7 @@
 window.installMenu = ui => {
   const windows = location.hostname === 'tauri.localhost'
   const graph = ui.editor.graph
-  const invoke = window.__TAURI__.core.invoke
+  const invoke = window.desktop.invoke
   const editingText = () => {
     const el = document.activeElement
     return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))

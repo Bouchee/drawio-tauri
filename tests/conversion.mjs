@@ -29,6 +29,7 @@ test('file picker localizes host resource keys and preserves cancellation and OS
   const {readFileSync} = await import('node:fs')
   let error = 'mx:busy'
   const window = {addEventListener(){},__TAURI__:{core:{invoke:async () => { throw error }}}}
+  runInNewContext(readFileSync(new URL('../bridge/host.js',import.meta.url),'utf8'), {window})
   runInNewContext(readFileSync(new URL('../bridge/desktop.js',import.meta.url),'utf8'), {
     window, mxResources:{get:key => 'resource/' + key}
   })

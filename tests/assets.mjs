@@ -90,7 +90,7 @@ for (const [target,buttons] of [
   assert.equal(close.buttons[close.discard].replace('&',''),'Discard Changes')
 }
 const required = ['close-mac.json','close-windows.json','html-export.js','js/app.min.js', 'js/extensions.min.js', 'js/stencils.min.js',
-  'math4/es5/drawio-mathjax.min.js', 'resources/dia_zh.txt', 'desktop.js',
+  'math4/es5/drawio-mathjax.min.js', 'resources/dia_zh.txt', 'host.js', 'desktop.js',
   'js/fusion.min.js','styles/fusion.min.css']
 const themeInit = bootstrap.match(/if \(!window.desktopCli\) \{\s+urlParams.*appLang[\s\S]*?\n\}/)[0]
 for (const theme of ['kennedy','simple','min','sketch','atlas','fusion','','invalid',null]) {
@@ -105,11 +105,13 @@ runInNewContext(themeInit,{window:{desktopCli:true},urlParams:cli})
 assert.equal(cli.ui,undefined)
 const excluded = ['js/diagramly/ElectronApp.js', 'js/diagramly/DesktopLibrary.js',
   'js/integrate.min.js', 'js/grapheditor/Editor.js', 'mxgraph/src/mxClient.js']
+const hostPosition = index.indexOf('src="host.js"')
+assert(hostPosition >= 0, 'Missing desktop host adapter')
 for (const name of ['company.js','preferences.js','menu.js','pdf-text.js','export.js','import.js','drafts.js','document-save.js','cli.js','mac.js','library.js','sync.js','live.js']) {
   required.push(name)
   if (name === 'export.js') required.push('pdf-lib.min.js','pdf-lib.LICENSE.md')
   const pos = index.indexOf('src="'+name+'"')
-  assert(pos >= 0 && pos < index.indexOf('src="desktop.js"'), name)
+  assert(pos > hostPosition && pos < index.indexOf('src="desktop.js"'), name)
 }
 for (const name of required) assert(statSync(join(dir,name)).size > 0, name)
 for (const name of excluded) assert(!existsSync(join(dir,name)), name)

@@ -1,5 +1,5 @@
 window.installExports = ui => {
-  const invoke = window.__TAURI__.core.invoke
+  const invoke = window.desktop.invoke
   const fail = error => ui.handleError({message: error?.message || String(error)})
 
   // WKWebView falls back to PNG when asked for WebP.
