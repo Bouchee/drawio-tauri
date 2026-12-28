@@ -1,6 +1,12 @@
-# Command-line export on macOS and Windows x64
+# Native editor preview and command-line export on macOS and Windows x64
 
-This experimental Rust executable runs the draw.io 33.0.9 editor in a hidden Wry WebView. It shares the export options, output handling, platform font lookup and vector PDF capture with the Tauri app. It runs independently of Tauri.
+This experimental Rust executable runs the draw.io 33.0.9 editor in a Wry WebView hosted by Tao. It shares the export options, output handling, platform font lookup and vector PDF capture with the Tauri app. It runs independently of Tauri.
+
+## Editor preview
+
+Run without arguments or use `-c` to open one blank Fusion window. You can draw, move shapes, edit labels and zoom. **The preview cannot open or save documents.** Closing a modified drawing lets you cancel or discard changes. There are no recovery drafts. Use the Tauri application for work you need to keep.
+
+The `-x` export path still runs in a hidden window.
 
 ## Build and run
 
@@ -17,6 +23,7 @@ Use the location of the official draw.io app on your Mac. You can also use a mat
 ```sh
 cargo build --release --locked --manifest-path src-native/Cargo.toml
 exe=src-native/target/release/drawio-native
+"$exe"
 "$exe" --help
 "$exe" -x --timeout 8 -o output.svg input.drawio
 "$exe" -x -p 1 -t --width 1600 -o first.png input.drawio
@@ -28,7 +35,7 @@ exe=src-native/target/release/drawio-native
 
 Export PDF (default), PNG, JPG/JPEG, SVG, XML, HTML or JSON. A single output file's extension takes precedence over `-f`. Recursive batches preserve relative paths. An individual render failure leaves subsequent jobs in the queue. Exit codes are 0 for success, 1 for file or conversion errors and 2 for argument errors. See the [CLI examples](../docs/usage.zh-CN.md).
 
-The executable first looks for a trusted `dist/` next to the binary, then uses the build checkout's `dist/`. An explicit `--dist` takes precedence. Finish `npm test` or `npm run prepare:web` before starting exports. Both commands rebuild this directory.
+The executable first looks for a trusted `dist/` next to the binary, then uses the build checkout's `dist/`. An explicit `--dist` takes precedence. Finish `npm test` or `npm run prepare:web` before starting either mode. Both commands rebuild this directory.
 
 ## Windows x64
 
@@ -43,6 +50,7 @@ npm run check:windows
 cargo build --locked --release --target x86_64-pc-windows-gnu --manifest-path src-native/Cargo.toml
 $exe = 'src-native\target\x86_64-pc-windows-gnu\release\drawio-native.exe'
 & $exe -x --timeout 20 -o first.svg input.drawio
+node tests/native-window.mjs $exe
 node tests/native-ipc.mjs $exe
 node tests/cli.mjs $exe
 ```
@@ -53,19 +61,22 @@ Keep `WebView2Loader.dll` alongside the GNU executable. When moving the binary, 
 
 Page scripts use `window.desktop.invoke(command, args, options)`. The Tauri adapter in `bridge/host.js` forwards the original arguments, including binary buffers and headers. Wry injects its transport before the page loads. For older P1 assets with `desktop.js` and no `host.js`, Wry also supplies the previous `__TAURI__.core.invoke` entry.
 
-Wry creates a fresh page per job. It handles `cli_job`, `cli_done`, `report`, `local_fonts` and `capture_pdf`. It sends JSON calls with a per-page request ID. Each promise receives one result or error. Set `options.timeoutMs` for a per-call deadline. The CLI deadline applies to one file. Wry listeners can subscribe with `window.desktop.on('host-ready', handler)` before the load event and call the returned function to unsubscribe. Page closure or a final reply retires outstanding calls and subscriptions.
+The editor handles `ready`, `set_title`, `report`, `local_fonts` and `close_editor`. The page receives `close-requested` before a normal window close. It checks for changes and asks for confirmation when needed.
+
+For exports Wry creates a fresh page per job. It handles `cli_job`, `cli_done`, `report`, `local_fonts` and `capture_pdf`. It sends JSON calls with a per-page request ID. Each promise receives one result or error. Set `options.timeoutMs` for a per-call deadline. The CLI deadline applies to one file. Wry listeners can subscribe with `window.desktop.on('host-ready', handler)` before the load event and call the returned function to unsubscribe. Page closure or a final reply retires outstanding calls and subscriptions.
 
 ## Verify and compare
 
 ```sh
 cargo test --locked --manifest-path src-native/Cargo.toml
-node --test tests/ipc.mjs
+node --test tests/ipc.mjs tests/policy-sync.mjs
+node tests/native-window.mjs
 node tests/native-ipc.mjs
 node tests/cli.mjs src-native/target/release/drawio-native
 node tests/native-svg.mjs "/Applications/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 ```
 
-The IPC tests cover out-of-order replies in isolated JS contexts and concurrent calls in real WebViews.
+The window test uses a temporary copy of `dist` to exercise Fusion editing, blocked saving and both close choices in a visible window. The IPC tests cover out-of-order replies in isolated JS contexts and concurrent calls in real WebViews.
 
 For the SVG comparison, pass the path of the matching Tauri executable. The optional second argument selects the candidate executable. The third sets an even round count, with zero for correctness checks only.
 

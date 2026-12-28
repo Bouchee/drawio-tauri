@@ -28,7 +28,7 @@ fn page_url(entry: &str) -> String {
 
 pub fn attach<'a>(
     builder: WebViewBuilder<'a>,
-    entry: &'static str,
+    entry: &str,
     proxy: Proxy,
     job_id: usize,
 ) -> WebViewBuilder<'a> {
@@ -96,6 +96,10 @@ pub fn request(body: &str, last_id: &mut u64) -> Result<Option<(u64, Value)>> {
     if message["event"] == "pagehide" {
         return Err("IPC page closed".into());
     }
+    request_id(&message, last_id).map(|id| id.map(|id| (id, message)))
+}
+
+fn request_id(message: &Value, last_id: &mut u64) -> Result<Option<u64>> {
     let id = message["id"]
         .as_u64()
         .filter(|id| (1..=9_007_199_254_740_991).contains(id))
@@ -105,7 +109,21 @@ pub fn request(body: &str, last_id: &mut u64) -> Result<Option<(u64, Value)>> {
         return Ok(None);
     }
     *last_id = id;
-    Ok(Some((id, message)))
+    Ok(Some(id))
+}
+
+// An invalid frame must not close an editor containing unsaved work.
+pub fn editor_request(body: &str, last_id: &mut u64) -> Result<Option<(u64, Value)>> {
+    let Ok(message) = serde_json::from_str::<Value>(body) else {
+        return Ok(None);
+    };
+    if message["event"] == "pagehide" {
+        return Err("IPC page closed".into());
+    }
+    Ok(request_id(&message, last_id)
+        .ok()
+        .flatten()
+        .map(|id| (id, message)))
 }
 
 pub fn send(
@@ -155,6 +173,17 @@ mod tests {
         ] {
             assert!(from_page(entry, frame(uri)).is_none());
         }
+    }
+
+    #[test]
+    fn malformed_editor_frames_do_not_consume_the_next_call_or_mask_page_close() {
+        let mut last = 0;
+        for body in ["invalid", "null", r#"{"id":0}"#, r#"{"id":"1"}"#] {
+            assert!(editor_request(body, &mut last).unwrap().is_none());
+        }
+        let body = r#"{"id":1,"command":"report"}"#;
+        assert!(editor_request(body, &mut last).unwrap().is_some());
+        assert!(editor_request(r#"{"event":"pagehide"}"#, &mut last).is_err());
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Command-line export using the prepared draw.io desktop assets.
+//! Single-window editor preview and command-line export using the prepared desktop assets.
+mod editor;
 mod ipc;
 #[cfg(target_os = "macos")]
 #[path = "../../src-tauri/src/export/macos.rs"]
@@ -48,10 +49,12 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const ENTRY: &str = "tauri://localhost/index.html?offline=1&splash=0&local=1&noSaveBtn=0&plugins=0&gh=0&db=0&od=0&gapi=0&tr=0&openInSameWin=1&sync=none";
 
 #[derive(Parser)]
-#[command(version, about = "Export local diagrams in a separate WebView session",
-    group(clap::ArgGroup::new("export_request").required(true).arg("export")),
-    mut_arg("create", |a| a.hide(true)),
-    mut_arg("zoom", |a| a.hide(true)))]
+#[command(version, about = "Open a blank editor preview or export local diagrams",
+    mut_arg("zoom", |a| a.hide(true)),
+    mut_args(|a| match a.get_id().as_str() {
+        "dist" | "create" | "export" => a,
+        _ => a.requires("export").conflicts_with("create"),
+    }))]
 struct NativeArgs {
     #[command(flatten)]
     cli: plan::Args,
@@ -134,6 +137,23 @@ enum Reply {
     Complete(String),
 }
 
+fn diagnostic(message: impl std::fmt::Display) {
+    if std::env::var_os("DRAWIO_DIAGNOSTICS").is_some() {
+        let _ = writeln!(io::stderr(), "{message}");
+    }
+}
+
+fn shared_command(command: &str, args: &Value) -> std::result::Result<Value, String> {
+    match command {
+        "report" => {
+            diagnostic(args["message"].as_str().ok_or("Invalid report")?);
+            Ok(Value::Null)
+        }
+        "local_fonts" => local_fonts().map(|fonts| json!(fonts)),
+        _ => Err("Unknown command".into()),
+    }
+}
+
 fn dispatch(
     job: &plan::Job,
     cli: &plan::Args,
@@ -143,19 +163,6 @@ fn dispatch(
 ) -> Result<Reply> {
     let mut args = request["args"].take();
     match request["command"].as_str() {
-        Some("report") => {
-            let Some(message) = args["message"].as_str() else {
-                return Ok(Reply::Reject("Invalid report".into()));
-            };
-            if std::env::var_os("DRAWIO_DIAGNOSTICS").is_some() {
-                let _ = writeln!(io::stderr(), "{message}");
-            }
-            Ok(Reply::Value(Value::Null))
-        }
-        Some("local_fonts") => Ok(match local_fonts() {
-            Ok(fonts) => Reply::Value(json!(fonts)),
-            Err(error) => Reply::Reject(error),
-        }),
         Some("capture_pdf") if *sent && cli.options.format == "pdf" => {
             Ok(match serde_json::from_value(args) {
                 Ok(capture) => Reply::Capture(capture),
@@ -185,8 +192,48 @@ fn dispatch(
             Ok(Reply::Complete(data))
         }
         Some("cli_job" | "cli_done") => Err("Unexpected export command".into()),
-        _ => Ok(Reply::Reject("Unknown command".into())),
+        other => Ok(match shared_command(other.unwrap_or_default(), &args) {
+            Ok(value) => Reply::Value(value),
+            Err(error) => Reply::Reject(error),
+        }),
     }
+}
+
+fn open_view(
+    window: &Window,
+    root: &Path,
+    cli_init: Option<String>,
+    index: usize,
+    proxy: &ipc::Proxy,
+) -> Result<WebView> {
+    let root = root.to_owned();
+    let legacy_bridge =
+        cli_init.is_some() && root.join("desktop.js").is_file() && !root.join("host.js").is_file();
+    let (entry, init) = match cli_init {
+        Some(init) => (ENTRY.to_owned(), init),
+        None => (
+            ENTRY.replace("noSaveBtn=0", "noSaveBtn=1&drafts=0"),
+            "window.nativePreview=true".into(),
+        ),
+    };
+    let builder = WebViewBuilder::new()
+        .with_incognito(true)
+        .with_url(&entry)
+        .with_initialization_script(init)
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+        .with_custom_protocol("tauri".into(), move |_, request| serve(&root, request));
+    let mut builder = ipc::attach(builder, &entry, proxy.clone(), index);
+    if legacy_bridge {
+        // P1 assets access core.invoke before any page adapter runs.
+        builder = builder
+            .with_initialization_script("window.__TAURI__={core:{invoke:window.desktop.invoke}}");
+    }
+
+    let view = builder.build(window)?;
+    #[cfg(windows)]
+    ipc::watch_process(&view, proxy.clone(), index)?;
+    Ok(view)
 }
 
 struct Page {
@@ -226,26 +273,7 @@ impl Page {
         if std::env::var_os("DRAWIO_PROFILE").is_some() {
             init.push_str(";window.cliProfile={init:Date.now()}")
         }
-        let root = root.to_owned();
-        let legacy_bridge = root.join("desktop.js").is_file() && !root.join("host.js").is_file();
-        let builder = WebViewBuilder::new()
-            .with_incognito(true)
-            .with_url(ENTRY)
-            .with_initialization_script(init)
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_download_started_handler(|_, _| false)
-            .with_custom_protocol("tauri".into(), move |_, request| serve(&root, request));
-        let mut builder = ipc::attach(builder, ENTRY, proxy.clone(), index);
-        if legacy_bridge {
-            // P1 assets access core.invoke before any page adapter runs.
-            builder = builder.with_initialization_script(
-                "window.__TAURI__={core:{invoke:window.desktop.invoke}}",
-            );
-        }
-
-        let view = builder.build(window)?;
-        #[cfg(windows)]
-        ipc::watch_process(&view, proxy.clone(), index)?;
+        let view = open_view(window, root, Some(init), index, proxy)?;
         Ok(Self {
             view,
             index,
@@ -433,8 +461,12 @@ fn render(root: &Path, batch: plan::Batch) -> Result<ExitCode> {
 }
 
 fn run(args: NativeArgs) -> Result<ExitCode> {
-    let batch = plan::Batch::plan(args.cli)?;
-    if batch.queue.is_empty() {
+    let batch = args
+        .cli
+        .export
+        .then(|| plan::Batch::plan(args.cli))
+        .transpose()?;
+    if batch.as_ref().is_some_and(|batch| batch.queue.is_empty()) {
         return Ok(ExitCode::SUCCESS);
     }
     let dist = match args.dist {
@@ -452,6 +484,9 @@ fn run(args: NativeArgs) -> Result<ExitCode> {
     if asset(&root, &Request::get(ENTRY).body(Vec::new())?).is_none() {
         return Err("Missing editor index.html in --dist".into());
     }
+    let Some(batch) = batch else {
+        return editor::run(&root);
+    };
     if batch.args.options.format != "pdf" {
         return render(&root, batch);
     }
@@ -480,6 +515,31 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_preview_never_swallows_files_or_export_options() {
+        for args in [&["app"][..], &["app", "-c"], &["app", "--dist", "web"]] {
+            assert!(!NativeArgs::try_parse_from(args).unwrap().cli.export);
+        }
+        for args in [
+            &["app", "test.drawio"][..],
+            &["app", "-c", "test.drawio"],
+            &["app", "-f", "png"],
+            &["app", "-c", "--timeout", "1"],
+            &["app", "-z", "2"],
+            &["app", "-c", "-z", "2"],
+            &["app", "-x"],
+            &["app", "-xc", "test.drawio"],
+        ] {
+            assert!(NativeArgs::try_parse_from(args).is_err(), "{args:?}");
+        }
+        assert!(
+            NativeArgs::try_parse_from(["app", "-xr", "-f", "png", "dir"])
+                .unwrap()
+                .cli
+                .export
+        );
+    }
 
     #[test]
     fn invalid_and_repeated_requests_cannot_take_another_job() -> Result<()> {

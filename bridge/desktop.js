@@ -85,8 +85,43 @@
       : purpose === 'export' ? window.desktopExportFilters(ext) : editorUi.createFileSystemFilters(ext)
     return handle(await invoke('pick',{purpose,source:source(),name,filters}))
   }
+  function startPreview(ui) {
+    const graph = ui.editor.graph
+    EditorUi.enableDrafts = false
+    const warning = mxResources.get('drawPrev') + ' — ' + mxResources.get('save') + ' (' + mxResources.get('disabled') + ')'
+    ui.smShareBtn?.remove()
+    ui.actions.get('share')?.setVisible(false)
+    // Fusion's normal modified status includes a clickable Save link.
+    const file = ui.getCurrentFile()
+    if (file) file.addUnsavedStatus = () => ui.updateStatus(() =>
+      ui.editor.setStatus(mxUtils.htmlEntities(mxResources.get('changesNotSaved'))))
+    const unavailable = () => ui.alert(warning)
+    const picker = async () => { throw new DOMException(warning, 'NotSupportedError') }
+    window.showOpenFilePicker = window.showSaveFilePicker = picker
+    ui.pickFile = ui.saveFile = ui.saveData = ui.openFiles = ui.loadFileSystemEntry = unavailable
+    for (const name of ['new','open','save','saveAs','makeCopy','import','print']) {
+      const action = ui.actions.get(name)
+      if (action) action.funct = unavailable
+    }
+    invoke('local_fonts').then(fonts => { Editor.localFonts = fonts }).catch(report)
+    invoke('set_title', {title:warning}).catch(report)
+
+    const close = () => {
+      if (ui.dialog) return
+      graph.stopEditing(false)
+      const exit = () => invoke('close_editor').catch(report)
+      if (!ui.getCurrentFile()?.isModified()) return exit()
+      // Make Cancel the safe default for Enter and Escape.
+      ui.confirm(mxResources.get('allChangesLost'), null, exit,
+        mxResources.get('cancel'), mxResources.get('discardChanges'))
+    }
+    window.desktop.on('close-requested', close)
+    const action = ui.actions.get('close')
+    if (action) action.funct = close
+    invoke('ready').catch(report)
+  }
   window.desktopReady = ui => {
-    if (!window.desktopCli || !window.cliSvg) window.installMac(ui,invoke)
+    if (!window.nativePreview && (!window.desktopCli || !window.cliSvg)) window.installMac(ui,invoke)
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {
@@ -112,6 +147,7 @@
       return
     }
     editorUi = ui
+    window.installDesktopViewport(ui)
     window.installSaveFilters(ui)
     // WebView2 can anchor the initial Fusion layout below the search field.
     if (mxClient.IS_WIN && Editor.isSimpleModern() && ui.sidebar?.wrapper) {
@@ -126,6 +162,7 @@
     }
     let liveReady = false
     report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
+    if (window.nativePreview === true) return startPreview(ui)
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
     syncTitle()
