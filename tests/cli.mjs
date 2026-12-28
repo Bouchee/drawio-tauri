@@ -1,6 +1,6 @@
 import {visio} from './visio.mjs'
 import assert from 'node:assert/strict'
-import {execFileSync, spawnSync} from 'node:child_process'
+import {spawnSync} from 'node:child_process'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
@@ -68,7 +68,13 @@ try {
   assert.equal(fitted.readUInt32BE(16),255)
   const jpeg = convert(source,'image.jpg','--height','120','-q','75')
   assert.equal(jpeg.readUInt16BE(0),0xffd8)
-  assert.match(execFileSync('/usr/bin/sips',['-g','pixelHeight',join(dir,'image.jpg')],{encoding:'utf8'}), /pixelHeight: 120\b/)
+  // Read the JPEG start-of-frame height on both WebKit and WebView2.
+  let frame = 2
+  while (frame + 9 <= jpeg.length && ![0xffc0,0xffc1,0xffc2].includes(jpeg.readUInt16BE(frame))) {
+    frame += 2 + jpeg.readUInt16BE(frame+2)
+  }
+  assert(frame + 9 <= jpeg.length, 'Missing JPEG frame')
+  assert.equal(jpeg.readUInt16BE(frame+5),120)
   const svg = convert(source,'image.svg','-l','1','--width','401','-t','--embed-svg-metadata',
     '--embed-svg-images','--embed-svg-fonts','false').toString()
   assert.match(svg,/width="401px"/)
