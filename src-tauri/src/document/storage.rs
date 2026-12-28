@@ -13,25 +13,14 @@ pub(crate) struct Version {
     changed: (i64, i64),
 }
 #[cfg(windows)]
-pub(crate) fn file_id(file: &fs::File) -> io::Result<(u64, u64)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::*;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle remains open and info is writable for the whole call.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((
-        info.dwVolumeSerialNumber.into(),
-        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
-    ))
-}
+#[path = "windows_file.rs"]
+pub(crate) mod windows_file;
 
 #[cfg(windows)]
 fn version_of(file: &fs::File) -> io::Result<Version> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::*;
-    let (volume, inode) = file_id(file)?;
+    let (volume, inode) = windows_file::file_id(file)?;
     let meta = file.metadata()?;
     let mut basic = FILE_BASIC_INFO::default();
     // SAFETY: FileBasicInfo uses a FILE_BASIC_INFO buffer of the supplied size.

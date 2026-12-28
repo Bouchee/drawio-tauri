@@ -1,10 +1,24 @@
-//! Command-line export using the prepared draw.io desktop assets on macOS.
+//! Command-line export using the prepared draw.io desktop assets.
 mod ipc;
+#[cfg(target_os = "macos")]
 #[path = "../../src-tauri/src/export/macos.rs"]
 mod macos;
 #[path = "../../src-tauri/src/cli/plan.rs"]
 mod plan;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+#[path = "../../src-tauri/src/document/windows_file.rs"]
+mod windows_file;
 
+#[cfg(target_os = "macos")]
+use macos::local_fonts;
+#[cfg(target_os = "macos")]
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+#[cfg(windows)]
+use windows::local_fonts;
+
+#[cfg(any(test, target_os = "macos"))]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
 use ipc::Message;
@@ -21,10 +35,7 @@ use std::{
 use tao::{
     event::Event,
     event_loop::{ControlFlow, EventLoopBuilder},
-    platform::{
-        macos::{ActivationPolicy, EventLoopExtMacOS},
-        run_return::EventLoopExtRunReturn,
-    },
+    platform::run_return::EventLoopExtRunReturn,
     window::{Window, WindowBuilder},
 };
 use wry::{
@@ -37,7 +48,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const ENTRY: &str = "tauri://localhost/index.html?offline=1&splash=0&local=1&noSaveBtn=0&plugins=0&gh=0&db=0&od=0&gapi=0&tr=0&openInSameWin=1&sync=none";
 
 #[derive(Parser)]
-#[command(version, about = "Export local diagrams in a separate WebKit session",
+#[command(version, about = "Export local diagrams in a separate WebView session",
     group(clap::ArgGroup::new("export_request").required(true).arg("export")),
     mut_arg("create", |a| a.hide(true)),
     mut_arg("zoom", |a| a.hide(true)))]
@@ -45,8 +56,8 @@ struct NativeArgs {
     #[command(flatten)]
     cli: plan::Args,
     /// Trusted local editor assets prepared with npm run prepare:web.
-    #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../dist"))]
-    dist: PathBuf,
+    #[arg(long)]
+    dist: Option<PathBuf>,
 }
 
 fn asset(root: &Path, request: &Request<Vec<u8>>) -> Option<PathBuf> {
@@ -141,7 +152,7 @@ fn dispatch(
             }
             Ok(Reply::Value(Value::Null))
         }
-        Some("local_fonts") => Ok(match macos::local_fonts() {
+        Some("local_fonts") => Ok(match local_fonts() {
             Ok(fonts) => Reply::Value(json!(fonts)),
             Err(error) => Reply::Reject(error),
         }),
@@ -179,15 +190,19 @@ fn dispatch(
 }
 
 struct Page {
+    #[cfg(windows)]
+    capture: Option<windows::Capture>,
     view: WebView,
     index: usize,
     deadline: Option<Instant>,
     sent: bool,
     last_id: u64,
     terminal: Option<Result<String>>,
+    #[cfg(target_os = "macos")]
     capture: Option<tokio::task::JoinHandle<()>>,
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Page {
     fn drop(&mut self) {
         if let Some(task) = self.capture.take() {
@@ -228,8 +243,11 @@ impl Page {
             );
         }
 
+        let view = builder.build(window)?;
+        #[cfg(windows)]
+        ipc::watch_process(&view, proxy.clone(), index)?;
         Ok(Self {
-            view: builder.build(window)?,
+            view,
             index,
             deadline,
             sent: false,
@@ -283,6 +301,17 @@ impl Page {
                     Ok(Reply::Capture(_)) if self.capture.is_some() => {
                         json!({"id":id,"error":"PDF capture in progress"})
                     }
+                    #[cfg(windows)]
+                    Ok(Reply::Capture(page)) => {
+                        match windows::capture_pdf(&self.view, page, index, id, proxy.clone()) {
+                            Ok(capture) => {
+                                self.capture = Some(capture);
+                                return Ok(None);
+                            }
+                            Err(error) => json!({"id":id,"error":error}),
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
                     Ok(Reply::Capture(page)) => {
                         let proxy = proxy.clone();
                         self.capture = Some(tokio::spawn(async move {
@@ -321,15 +350,23 @@ impl Page {
 
 fn render(root: &Path, batch: plan::Batch) -> Result<ExitCode> {
     let mut events = EventLoopBuilder::with_user_event().build();
+    #[cfg(target_os = "macos")]
     events.set_activation_policy(ActivationPolicy::Accessory);
     let proxy = events.create_proxy();
+    // Match the editor viewport used by the Tauri CLI for text layout.
     let window = WindowBuilder::new()
+        .with_inner_size(tao::dpi::LogicalSize::new(1200, 800))
         .with_visible(false)
         .with_focused(false)
         .build(&events)?;
     let cli = &batch.args;
-    let mut jobs = batch.queue.into_iter().enumerate();
-    let mut active = None;
+    let mut jobs = batch.queue.into_iter().enumerate().map(|(index, job)| {
+        Page::open(&window, root, cli, index, &proxy)
+            .map_err(|e| format!("{}: {e}", job.input.display()))
+            .map(|page| (job, page))
+    });
+    // Tao on Windows can wait for a first message forever when WebView2 startup fails.
+    let mut active = jobs.next().transpose()?;
     let mut failed = false;
     let mut finished = false;
     events.run_return(|event, _, flow| {
@@ -337,15 +374,15 @@ fn render(root: &Path, batch: plan::Batch) -> Result<ExitCode> {
             return;
         }
         if active.is_none() {
-            let Some((index, job)) = jobs.next() else {
-                finished = true;
-                *flow = ControlFlow::Exit;
-                return;
-            };
-            match Page::open(&window, root, cli, index, &proxy) {
-                Ok(page) => active = Some((job, page)),
-                Err(error) => {
-                    eprintln!("{}: {error}", job.input.display());
+            match jobs.next() {
+                None => {
+                    finished = true;
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                Some(Ok(pair)) => active = Some(pair),
+                Some(Err(error)) => {
+                    eprintln!("{error}");
                     failed = true;
                     *flow = ControlFlow::Poll;
                     return;
@@ -400,7 +437,18 @@ fn run(args: NativeArgs) -> Result<ExitCode> {
     if batch.queue.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    let root = args.dist.canonicalize()?;
+    let dist = match args.dist {
+        Some(path) => path,
+        None => {
+            let bundled = std::env::current_exe()?.with_file_name("dist");
+            if bundled.is_dir() {
+                bundled
+            } else {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dist")
+            }
+        }
+    };
+    let root = dist.canonicalize()?;
     if asset(&root, &Request::get(ENTRY).body(Vec::new())?).is_none() {
         return Err("Missing editor index.html in --dist".into());
     }
@@ -483,6 +531,7 @@ mod tests {
         fs::create_dir(&root)?;
         fs::write(root.join("index.html"), "editor")?;
         fs::write(dir.path().join("private"), "private")?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.path().join("private"), root.join("link"))?;
         let request = |uri: &str| Request::get(uri).body(Vec::new()).unwrap();
         assert_eq!(asset(&root, &request(ENTRY)), Some(root.join("index.html")));

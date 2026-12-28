@@ -3,7 +3,9 @@ use crate::Result;
 use serde_json::{json, Value};
 use std::cell::Cell;
 use tao::event_loop::EventLoopProxy;
-use wry::{http::Request, PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtDarwin};
+#[cfg(target_os = "macos")]
+use wry::WebViewBuilderExtDarwin;
+use wry::{http::Request, PageLoadEvent, WebView, WebViewBuilder};
 
 pub type Proxy = EventLoopProxy<(usize, Message)>;
 
@@ -15,6 +17,15 @@ pub enum Message {
     Closed,
 }
 
+fn page_url(entry: &str) -> String {
+    // WebView2 remaps the URL for navigation and IPC, but restores the protocol for assets.
+    if cfg!(windows) {
+        entry.replacen("tauri://", "http://tauri.", 1)
+    } else {
+        entry.to_owned()
+    }
+}
+
 pub fn attach<'a>(
     builder: WebViewBuilder<'a>,
     entry: &'static str,
@@ -22,25 +33,58 @@ pub fn attach<'a>(
     job_id: usize,
 ) -> WebViewBuilder<'a> {
     let loaded = proxy.clone();
-    let closed = proxy.clone();
+    #[cfg(target_os = "macos")]
+    let builder = {
+        let closed = proxy.clone();
+        builder.with_on_web_content_process_terminate_handler(move || {
+            let _ = closed.send_event((job_id, Message::Closed));
+        })
+    };
+    let source = page_url(entry);
+    let navigation = source.clone();
+    let loaded_url = source.clone();
     let navigated = Cell::new(false);
     builder
         .with_initialization_script(include_str!("ipc.js"))
         // A new document would restart the request counter while old replies are pending.
-        .with_navigation_handler(move |url| url == entry && !navigated.replace(true))
+        .with_navigation_handler(move |url| url == navigation && !navigated.replace(true))
         .with_on_page_load_handler(move |event, url| {
-            if matches!(event, PageLoadEvent::Finished) && url == entry {
+            if matches!(event, PageLoadEvent::Finished) && url == loaded_url {
                 let _ = loaded.send_event((job_id, Message::Ready));
             }
         })
-        .with_on_web_content_process_terminate_handler(move || {
-            let _ = closed.send_event((job_id, Message::Closed));
-        })
         .with_ipc_handler(move |request| {
-            if let Some(message) = from_page(entry, request) {
+            if let Some(message) = from_page(&source, request) {
                 let _ = proxy.send_event((job_id, message));
             }
         })
+}
+
+#[cfg(windows)]
+pub fn watch_process(view: &WebView, proxy: Proxy, job_id: usize) -> Result<()> {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
+    use wry::WebViewExtWindows;
+    // WebView2 keeps the handler on the UI thread for the lifetime of this view.
+    unsafe {
+        view.webview().add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    if matches!(
+                        kind,
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                            | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                    ) {
+                        let _ = proxy.send_event((job_id, Message::Closed));
+                    }
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
+    Ok(())
 }
 
 fn from_page(entry: &str, request: Request<String>) -> Option<Message> {
@@ -91,13 +135,19 @@ mod tests {
 
     #[test]
     fn only_the_configured_entry_can_send_ipc() {
-        let entry = "tauri://localhost/index.html?offline=1";
+        let expected = page_url("tauri://localhost/index.html?offline=1");
+        #[cfg(windows)]
+        assert_eq!(expected, "http://tauri.localhost/index.html?offline=1");
+        let entry = expected.as_str();
         let frame = |uri: &str| Request::get(uri).body("message".to_owned()).unwrap();
         assert!(matches!(
             from_page(entry, frame(entry)),
             Some(Message::Request(_))
         ));
         for uri in [
+            "http://tauri.remote/index.html?offline=1",
+            "http://tauri.localhost/index.html?offline=0",
+            "http://tauri.localhost/other.html?offline=1",
             "https://localhost/index.html?offline=1",
             "tauri://remote/index.html?offline=1",
             "tauri://localhost/other.html?offline=1",

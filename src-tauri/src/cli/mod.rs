@@ -1,5 +1,7 @@
 mod plan;
 
+#[cfg(windows)]
+use crate::document::storage::windows_file;
 pub use plan::{diagram_path, mark, Args};
 use plan::{extension, Batch, Job};
 use std::{sync::Mutex, time::Duration};

@@ -1,31 +1,101 @@
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, time::Duration};
+use super::Url;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::sync::mpsc;
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, PrintToPdfCompletedHandler,
 };
 use windows_core::{Interface, HSTRING};
 
-// WebView2 controllers are STA-bound. Retain them on the UI thread until completion or timeout.
-thread_local! {
-    static PENDING: RefCell<HashMap<PathBuf, ICoreWebView2Controller>> = RefCell::new(HashMap::new());
+struct Pending {
+    controller: Option<ICoreWebView2Controller>,
+    _dir: tempfile::TempDir,
 }
 
-pub async fn print(
-    window: tauri::WebviewWindow,
-    url: tauri::Url,
-    output: PathBuf,
+// Controllers and their files stay on the UI thread until completion or cancellation.
+thread_local! {
+    static PENDING: RefCell<HashMap<PathBuf, Pending>> = RefCell::new(HashMap::new());
+}
+
+pub struct PrintJob {
+    pub output: PathBuf,
+    dir: tempfile::TempDir,
+    url: Url,
     width: u32,
     height: u32,
-) -> Result<(), String> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let key = output.clone();
-    // SAFETY: all COM calls and callbacks run on the owning WebView2 thread.
-    window
-        .with_webview(move |host| unsafe {
+    tx: mpsc::UnboundedSender<Result<(), String>>,
+}
+
+type Completion = mpsc::UnboundedReceiver<Result<(), String>>;
+
+pub fn prepare(
+    svg: String,
+    width: u32,
+    height: u32,
+    transparent: bool,
+) -> Result<(PrintJob, Completion), String> {
+    if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
+        return Err("Invalid PDF page dimensions".into());
+    }
+    // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let source = dir.path().join("page.html");
+    let output = dir.path().join("page.pdf");
+    let background = if transparent { "transparent" } else { "white" };
+    let html = format!(
+        r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"><style>@page{{margin:0}}html,body{{margin:0;overflow:hidden;background:{background}}}img{{position:absolute;inset:0;width:100%;height:100%}}</style><img src="data:image/svg+xml;base64,{}">"#,
+        STANDARD.encode(svg),
+    );
+    std::fs::write(&source, html).map_err(|e| e.to_string())?;
+    let url = Url::from_file_path(&source).map_err(|_| "Invalid PDF source path")?;
+    let (tx, rx) = mpsc::unbounded_channel();
+    Ok((
+        PrintJob {
+            output,
+            dir,
+            url,
+            width,
+            height,
+            tx,
+        },
+        rx,
+    ))
+}
+
+impl PrintJob {
+    pub fn start(self, env: ICoreWebView2Environment, owner: ICoreWebView2Controller) {
+        let Self {
+            output: key,
+            dir,
+            url,
+            width,
+            height,
+            tx,
+        } = self;
+        if tx.is_closed() {
+            return;
+        }
+        // Reserve before asynchronous creation. A late controller must never revive a cancelled capture.
+        PENDING.with(|map| {
+            map.borrow_mut().insert(
+                key.clone(),
+                Pending {
+                    controller: None,
+                    _dir: dir,
+                },
+            )
+        });
+        // SAFETY: all COM calls and callbacks run on the owning WebView2 thread.
+        unsafe {
             let start = || -> windows_core::Result<()> {
-                let env = host.environment();
                 let mut parent = Default::default();
-                host.controller().ParentWindow(&mut parent)?;
+                owner.ParentWindow(&mut parent)?;
                 let settings = env
                     .cast::<ICoreWebView2Environment6>()?
                     .CreatePrintSettings()?;
@@ -44,12 +114,18 @@ pub async fn print(
                         let load = || -> windows_core::Result<()> {
                             status?;
                             let controller = controller.ok_or_else(windows_core::Error::empty)?;
-                            if done.is_closed() {
+                            let active = PENDING.with(|map| {
+                                let mut pending = map.borrow_mut();
+                                if let Some(slot) = pending.get_mut(&key) {
+                                    slot.controller = Some(controller.clone());
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            if !active {
                                 return controller.Close();
                             }
-                            PENDING.with(|map| {
-                                map.borrow_mut().insert(key.clone(), controller.clone())
-                            });
                             controller.SetIsVisible(false)?;
                             let view = controller.CoreWebView2()?;
                             view.Settings()?.SetIsScriptEnabled(false)?;
@@ -114,19 +190,47 @@ pub async fn print(
             if let Err(e) = start() {
                 let _ = tx.send(Err(e.to_string()));
             }
-        })
-        .map_err(|e| e.to_string())?;
-    let outcome = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await;
-    rx.close();
-    window
-        .run_on_main_thread(move || {
-            if let Some(controller) = PENDING.with(|map| map.borrow_mut().remove(&output)) {
-                // SAFETY: removal and close occur on the same thread as creation.
-                let _ = unsafe { controller.Close() };
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    outcome
+        }
+    }
+}
+
+pub async fn wait(mut rx: Completion, output: &Path) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(Duration::from_secs(60), rx.recv())
+        .await
         .map_err(|_| "WebView2 PDF printing timed out")?
-        .ok_or("PDF renderer closed")?
+        .ok_or("PDF renderer closed")??;
+    let bytes = std::fs::read(output).map_err(|e| e.to_string())?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("WebView2 did not produce a PDF".into());
+    }
+    Ok(bytes)
+}
+
+pub fn close(output: &Path) {
+    if let Some(pending) = PENDING.with(|map| map.borrow_mut().remove(output)) {
+        if let Some(controller) = pending.controller {
+            // SAFETY: removal and close occur on the same thread as creation.
+            let _ = unsafe { controller.Close() };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_page_rejects_invalid_bounds_and_keeps_svg_inert() {
+        for (width, height) in [(0, 1), (1, 0), (32769, 1), (1, 32769)] {
+            assert!(prepare(String::new(), width, height, false).is_err());
+        }
+        let (job, _rx) = prepare("<svg/>".into(), 1, 32768, true).unwrap();
+        let file = job.url.to_file_path().unwrap();
+        let html = std::fs::read_to_string(&file).unwrap();
+        assert!(html.contains("data:image/svg+xml;base64,PHN2Zy8+"));
+        assert!(html.contains("background:transparent"));
+        assert!(!html.contains("<svg/>"));
+        drop(job);
+        assert!(!file.exists());
+    }
 }

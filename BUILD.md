@@ -96,6 +96,12 @@ The window and export tests require a macOS desktop session. The smoke test
 opens temporary diagrams, uses a private pasteboard and terminates a test process
 to verify draft recovery. It substitutes file pickers and close confirmations.
 
+## Windows checks for both hosts
+
+On the migration branch, prepare the editor assets and install the Windows GNU target and MinGW-w64. Run `npm run check:windows` from the repository root. It checks both Cargo manifests with `--locked --all-targets` and skips installer resources for the Tauri check. A failure in either host fails the command.
+
+For each migration step, verify linking and run the affected tests on both a Mac and a Windows x64 desktop. Record the compiler checks, test runs and actual export results separately. See the [standalone CLI instructions](src-native/README.md) for the WebView2 runtime checks.
+
 ## Windows x64 installer on Windows
 
 Use Windows x64 with Git Bash, Node.js, npm, the Rust GNU toolchain, and MinGW-w64.

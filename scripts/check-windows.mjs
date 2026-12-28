@@ -1,0 +1,14 @@
+import {spawnSync} from 'node:child_process'
+
+// Check both hosts even when one fails. No NSIS staging files are required.
+for (const host of ['src-native','src-tauri']) {
+  const env = {...process.env}
+  if (host === 'src-tauri') env.TAURI_CONFIG = JSON.stringify({bundle:{resources:[]}})
+  console.log('Checking Windows x64 binaries and tests for',host)
+  const result = spawnSync('cargo', ['check','--locked','--all-targets','--target','x86_64-pc-windows-gnu',
+    '--manifest-path',host+'/Cargo.toml'], {env,stdio:'inherit'})
+  if (result.status !== 0) {
+    console.error('Windows check failed for',host,result.error?.message || result.signal || result.status)
+    process.exitCode = 1
+  }
+}

@@ -1,6 +1,6 @@
-# Command-line export on Apple Silicon
+# Command-line export on macOS and Windows x64
 
-This experimental Rust executable runs the draw.io 33.0.9 editor in a hidden Wry WebView. It shares the export options, output handling, macOS font lookup and vector PDF capture with the Tauri app. It runs independently of Tauri.
+This experimental Rust executable runs the draw.io 33.0.9 editor in a hidden Wry WebView. It shares the export options, output handling, platform font lookup and vector PDF capture with the Tauri app. It runs independently of Tauri.
 
 ## Build and run
 
@@ -28,7 +28,26 @@ exe=src-native/target/release/drawio-native
 
 Export PDF (default), PNG, JPG/JPEG, SVG, XML, HTML or JSON. A single output file's extension takes precedence over `-f`. Recursive batches preserve relative paths. An individual render failure leaves subsequent jobs in the queue. Exit codes are 0 for success, 1 for file or conversion errors and 2 for argument errors. See the [CLI examples](../docs/usage.zh-CN.md).
 
-The default asset directory is the build checkout's `dist/`. Finish `npm test` or `npm run prepare:web` before starting exports. Both commands rebuild this directory.
+The executable first looks for a trusted `dist/` next to the binary, then uses the build checkout's `dist/`. An explicit `--dist` takes precedence. Finish `npm test` or `npm run prepare:web` before starting exports. Both commands rebuild this directory.
+
+## Windows x64
+
+Use the [Windows build prerequisites](../BUILD.md) and a signed draw.io installation matching the pinned editor. Run these commands in PowerShell.
+
+```powershell
+git submodule update --init drawio
+npm ci
+$env:DRAWIO_FUSION_APP = 'C:\Program Files\draw.io'
+npm run prepare:web
+npm run check:windows
+cargo build --locked --release --target x86_64-pc-windows-gnu --manifest-path src-native/Cargo.toml
+$exe = 'src-native\target\x86_64-pc-windows-gnu\release\drawio-native.exe'
+& $exe -x --timeout 20 -o first.svg input.drawio
+node tests/native-ipc.mjs $exe
+node tests/cli.mjs $exe
+```
+
+Keep `WebView2Loader.dll` alongside the GNU executable. When moving the binary, also supply the prepared assets. Run WebView2 tests in a signed-in desktop session. A non-interactive SSH shell can fail with an invalid window handle (0x80070578). WebView2 initialization can block before the event loop checks `--timeout`. Use an external process deadline for unattended tests.
 
 ## Desktop bridge
 

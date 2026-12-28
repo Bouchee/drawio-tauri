@@ -24,3 +24,9 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSFontManager"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSArray", "NSError"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebView", "WKPDFConfiguration", "WKWebViewConfiguration", "WKNavigation", "WKNavigationDelegate", "objc2-app-kit", "objc2-core-foundation", "block2"] }
+
+[target.'cfg(windows)'.dependencies]
+url = "2"
+webview2-com = "0.39.1"
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem"] }

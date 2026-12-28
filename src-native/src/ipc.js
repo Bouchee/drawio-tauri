@@ -1,5 +1,6 @@
 // Each main frame owns its pending calls and subscriptions.
 (() => {
+  if (window.top !== window.self) return
   const pending = new Map()
   const listeners = new Set()
   let sequence = 0

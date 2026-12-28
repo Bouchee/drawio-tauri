@@ -50,7 +50,8 @@ try {
   copyFileSync(new URL('../bridge/host.js', import.meta.url), join(web,'host.js'))
   const index = join(web,'index.html')
   writeFileSync(index, `<!doctype html><script src="host.js"></script><script>(${exercise})()</script>`)
-  await Promise.all(['A "中文"','B 空格'].map(async name => {
+  const names = [process.platform === 'win32' ? 'A 中文' : 'A "中文"','B 空格']
+  await Promise.all(names.map(async name => {
     const {stderr} = await invoke(name)
     assert.match(stderr, /IPC ready/)
     assert(stderr.includes(name + '.drawio'), stderr)
@@ -68,7 +69,7 @@ try {
   }
   writeFileSync(index, '<!doctype html><script>window.dispatchEvent(new Event("pagehide"))</script>')
   await assert.rejects(invoke('closed', 0), error => error.code === 1 && /IPC page closed/.test(error.stderr))
-  assert.deepEqual(readdirSync(root).filter(name => name.endsWith('.svg')).sort(), ['A "中文".svg','B 空格.svg'])
+  assert.deepEqual(readdirSync(root).filter(name => name.endsWith('.svg')).sort(), names.map(name => name+'.svg'))
   console.log('PASS stale job, premature completion and page close without a deadline')
 
   // The first page never finishes. The next page must get its own deadline and input.

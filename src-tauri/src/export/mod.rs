@@ -36,46 +36,7 @@ pub async fn encode_webp(request: tauri::ipc::Request<'_>) -> Result<String, Str
 #[cfg(windows)]
 #[tauri::command]
 pub fn local_fonts() -> Result<Vec<String>, String> {
-    use std::collections::BTreeSet;
-    use windows_sys::Win32::Graphics::Gdi::*;
-    unsafe extern "system" fn collect(
-        font: *const LOGFONTW,
-        _: *const TEXTMETRICW,
-        _: u32,
-        ctx: isize,
-    ) -> i32 {
-        // SAFETY: EnumFontFamiliesExW supplies LOGFONTW and calls synchronously.
-        let face = unsafe { &(*font).lfFaceName };
-        let names = unsafe { &mut *(ctx as *mut BTreeSet<String>) };
-        let name = String::from_utf16_lossy(
-            &face[..face.iter().position(|&n| n == 0).unwrap_or(face.len())],
-        );
-        if !name.starts_with('@') {
-            names.insert(name);
-        }
-        1
-    }
-    let mut names = BTreeSet::<String>::new();
-    let font = LOGFONTW {
-        lfCharSet: DEFAULT_CHARSET,
-        ..Default::default()
-    };
-    // SAFETY: use the screen DC only during this synchronous enumeration.
-    unsafe {
-        let dc = GetDC(std::ptr::null_mut());
-        if dc.is_null() {
-            return Err("GetDC failed".into());
-        }
-        EnumFontFamiliesExW(
-            dc,
-            &font,
-            Some(collect),
-            std::ptr::addr_of_mut!(names) as isize,
-            0,
-        );
-        ReleaseDC(std::ptr::null_mut(), dc);
-    }
-    Ok(names.into_iter().collect())
+    win_fonts::local_fonts()
 }
 
 #[cfg(target_os = "macos")]
@@ -217,28 +178,22 @@ pub async fn capture_pdf(
     height: u32,
     transparent: bool,
 ) -> Result<tauri::ipc::Response, String> {
-    if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
-        return Err("Invalid PDF page dimensions".into());
-    }
-    // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let source = dir.path().join("page.html");
-    let output = dir.path().join("page.pdf");
-    let background = if transparent { "transparent" } else { "white" };
-    let html = format!(
-        r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"><style>@page{{margin:0}}html,body{{margin:0;overflow:hidden;background:{background}}}img{{position:absolute;inset:0;width:100%;height:100%}}</style><img src="data:image/svg+xml;base64,{}">"#,
-        STANDARD.encode(svg),
-    );
-    std::fs::write(&source, html).map_err(|e| e.to_string())?;
-    let url = tauri::Url::from_file_path(&source).map_err(|_| "Invalid PDF source path")?;
-    win_pdf::print(window, url, output.clone(), width, height).await?;
-    let bytes = std::fs::read(output).map_err(|e| e.to_string())?;
-    if !bytes.starts_with(b"%PDF-") {
-        return Err("WebView2 did not produce a PDF".into());
-    }
-    Ok(tauri::ipc::Response::new(bytes))
+    let (job, result) = win_pdf::prepare(svg, width, height, transparent)?;
+    let output = job.output.clone();
+    window
+        .with_webview(move |host| job.start(host.environment(), host.controller()))
+        .map_err(|e| e.to_string())?;
+    let bytes = win_pdf::wait(result, &output).await;
+    window
+        .run_on_main_thread(move || win_pdf::close(&output))
+        .map_err(|e| e.to_string())?;
+    bytes.map(tauri::ipc::Response::new)
 }
 
+#[cfg(windows)]
+use tauri::Url;
+#[cfg(windows)]
+mod win_fonts;
 #[cfg(windows)]
 mod win_pdf;
 

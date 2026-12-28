@@ -258,7 +258,7 @@ pub struct Batch {
 fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
     match fs::symlink_metadata(path) {
         #[cfg(windows)]
-        Ok(m) if m.is_file() => crate::document::storage::file_id(&fs::File::open(path)?).map(Some),
+        Ok(m) if m.is_file() => super::windows_file::file_id(&fs::File::open(path)?).map(Some),
         #[cfg(unix)]
         Ok(m) if m.is_file() => {
             use std::os::unix::fs::MetadataExt;
@@ -496,6 +496,7 @@ mod tests {
         let alias = dir.path().join("alias.xml");
         fs::write(&input, b"before").unwrap();
         fs::hard_link(&input, &alias).unwrap();
+        assert_eq!(identity(&input).unwrap(), identity(&alias).unwrap());
         let args = Args::try_parse_from([
             "app",
             "-x",
@@ -504,7 +505,9 @@ mod tests {
             input.to_str().unwrap(),
         ])
         .unwrap();
-        assert!(Batch::plan(args).is_err());
+        assert!(
+            Batch::plan(args).is_err_and(|e| e.to_string().contains("Output would replace input"))
+        );
         assert_eq!(fs::read(&input).unwrap(), b"before");
     }
     #[test]

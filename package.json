@@ -11,6 +11,7 @@
     "postbuild": "bash scripts/package-dmg.sh",
     "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test tests/ipc.mjs tests/conversion.mjs tests/drafts.mjs tests/document-save.mjs tests/pdf-text.mjs tests/policy-sync.mjs",
     "smoke": "node upstream/prepare.mjs --smoke && node tests/smoke.mjs",
+    "check:windows": "node scripts/check-windows.mjs",
     "build:windows": "bash scripts/package-windows.sh"
   },
   "devDependencies": {
