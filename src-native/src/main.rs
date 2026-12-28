@@ -1,5 +1,9 @@
-//! Single-document SVG export using the prepared draw.io desktop assets on macOS.
+//! Command-line export using the prepared draw.io desktop assets on macOS.
 mod ipc;
+#[path = "../../src-tauri/src/export/macos.rs"]
+mod macos;
+#[path = "../../src-tauri/src/cli/plan.rs"]
+mod plan;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
@@ -21,11 +25,11 @@ use tao::{
         macos::{ActivationPolicy, EventLoopExtMacOS},
         run_return::EventLoopExtRunReturn,
     },
-    window::WindowBuilder,
+    window::{Window, WindowBuilder},
 };
 use wry::{
     http::{Request, Response},
-    NewWindowResponse, WebViewBuilder,
+    NewWindowResponse, WebView, WebViewBuilder,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -33,19 +37,16 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const ENTRY: &str = "tauri://localhost/index.html?offline=1&splash=0&local=1&noSaveBtn=0&plugins=0&gh=0&db=0&od=0&gapi=0&tr=0&openInSameWin=1&sync=none";
 
 #[derive(Parser)]
-#[command(about = "Export one local .drawio diagram to a new SVG file")]
-struct Args {
-    #[arg(short = 'x', long, required = true)]
-    export: bool,
-    #[arg(short, long)]
-    output: PathBuf,
-    /// Deadline in seconds. Zero disables the timeout.
-    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u64).range(0..=86400))]
-    timeout: u64,
+#[command(version, about = "Export local diagrams in a separate WebKit session",
+    group(clap::ArgGroup::new("export_request").required(true).arg("export")),
+    mut_arg("create", |a| a.hide(true)),
+    mut_arg("zoom", |a| a.hide(true)))]
+struct NativeArgs {
+    #[command(flatten)]
+    cli: plan::Args,
     /// Trusted local editor assets prepared with npm run prepare:web.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../dist"))]
     dist: PathBuf,
-    input: PathBuf,
 }
 
 fn asset(root: &Path, request: &Request<Vec<u8>>) -> Option<PathBuf> {
@@ -89,7 +90,7 @@ fn serve(root: &Path, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>>
         .unwrap()
 }
 
-fn save(output: &Path, svg: &str) -> Result<()> {
+fn validate_svg(svg: &str) -> Result<()> {
     // draw.io emits an SVG 1.1 doctype. Keep external entity resolution disabled.
     let document = roxmltree::Document::parse_with_options(
         svg,
@@ -104,40 +105,57 @@ fn save(output: &Path, svg: &str) -> Result<()> {
     {
         return Err("Expected an SVG document".into());
     }
-    let mut file = tempfile::NamedTempFile::new_in(output.parent().ok_or("Invalid output path")?)?;
-    file.write_all(svg.as_bytes())?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(output)?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct Capture {
+    svg: String,
+    width: u32,
+    height: u32,
+    transparent: bool,
 }
 
 enum Reply {
     Value(Value),
-    Reject(&'static str),
+    Reject(String),
+    Capture(Capture),
     Complete(String),
 }
 
-fn dispatch(input: &Path, sent: &mut bool, mut request: Value) -> Result<Reply> {
+fn dispatch(
+    job: &plan::Job,
+    cli: &plan::Args,
+    index: usize,
+    sent: &mut bool,
+    mut request: Value,
+) -> Result<Reply> {
     let mut args = request["args"].take();
     match request["command"].as_str() {
         Some("report") => {
             let Some(message) = args["message"].as_str() else {
-                return Ok(Reply::Reject("Invalid report"));
+                return Ok(Reply::Reject("Invalid report".into()));
             };
             if std::env::var_os("DRAWIO_DIAGNOSTICS").is_some() {
                 let _ = writeln!(io::stderr(), "{message}");
             }
             Ok(Reply::Value(Value::Null))
         }
-        Some("cli_job" | "cli_done") if args["jobId"] != 0 => Err("Expired job".into()),
+        Some("local_fonts") => Ok(match macos::local_fonts() {
+            Ok(fonts) => Reply::Value(json!(fonts)),
+            Err(error) => Reply::Reject(error),
+        }),
+        Some("capture_pdf") if *sent && cli.options.format == "pdf" => {
+            Ok(match serde_json::from_value(args) {
+                Ok(capture) => Reply::Capture(capture),
+                Err(error) => Reply::Reject(error.to_string()),
+            })
+        }
+        Some("cli_job" | "cli_done") if args["jobId"] != index => Err("Expired job".into()),
         Some("cli_job") if !*sent => {
-            let job = json!({
-                "name": input.file_name().ok_or("Missing input name")?.to_string_lossy(),
-                "format": "svg",
-                "data": STANDARD.encode(fs::read(input)?)
-            });
+            let data = job.request(cli)?;
             *sent = true;
-            Ok(Reply::Value(job))
+            Ok(Reply::Value(data))
         }
         Some("cli_done") if *sent => {
             if let Some(error) = args.get("error") {
@@ -147,22 +165,161 @@ fn dispatch(input: &Path, sent: &mut bool, mut request: Value) -> Result<Reply> 
                     .to_owned()
                     .into());
             }
-            let Value::String(svg) = args["data"].take() else {
-                return Err("Missing SVG data".into());
+            let Value::String(data) = args["data"].take() else {
+                return Err("Missing export data".into());
             };
-            Ok(Reply::Complete(svg))
+            if std::env::var_os("DRAWIO_PROFILE").is_some() && !args["profile"].is_null() {
+                eprintln!("SVG_TIMING {}", args["profile"]);
+            }
+            Ok(Reply::Complete(data))
         }
         Some("cli_job" | "cli_done") => Err("Unexpected export command".into()),
-        _ => Ok(Reply::Reject("Unknown command")),
+        _ => Ok(Reply::Reject("Unknown command".into())),
     }
 }
 
-fn render(args: &Args) -> Result<String> {
-    let root = args.dist.canonicalize()?;
-    if asset(&root, &Request::get(ENTRY).body(Vec::new())?).is_none() {
-        return Err("Missing editor index.html in --dist".into());
+struct Page {
+    view: WebView,
+    index: usize,
+    deadline: Option<Instant>,
+    sent: bool,
+    last_id: u64,
+    terminal: Option<Result<String>>,
+    capture: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        if let Some(task) = self.capture.take() {
+            task.abort();
+        }
     }
-    let deadline = (args.timeout > 0).then(|| Instant::now() + Duration::from_secs(args.timeout));
+}
+
+impl Page {
+    fn open(
+        window: &Window,
+        root: &Path,
+        cli: &plan::Args,
+        index: usize,
+        proxy: &ipc::Proxy,
+    ) -> Result<Self> {
+        let deadline = (cli.timeout > 0).then(|| Instant::now() + Duration::from_secs(cli.timeout));
+        let svg = cli.options.format == "svg";
+        let mut init =
+            format!("window.desktopCli=true;window.cliSvg={svg};window.cliJobId={index}");
+        if std::env::var_os("DRAWIO_PROFILE").is_some() {
+            init.push_str(";window.cliProfile={init:Date.now()}")
+        }
+        let root = root.to_owned();
+        let legacy_bridge = root.join("desktop.js").is_file() && !root.join("host.js").is_file();
+        let builder = WebViewBuilder::new()
+            .with_incognito(true)
+            .with_url(ENTRY)
+            .with_initialization_script(init)
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_custom_protocol("tauri".into(), move |_, request| serve(&root, request));
+        let mut builder = ipc::attach(builder, ENTRY, proxy.clone(), index);
+        if legacy_bridge {
+            // P1 assets access core.invoke before any page adapter runs.
+            builder = builder.with_initialization_script(
+                "window.__TAURI__={core:{invoke:window.desktop.invoke}}",
+            );
+        }
+
+        Ok(Self {
+            view: builder.build(window)?,
+            index,
+            deadline,
+            sent: false,
+            last_id: 0,
+            terminal: None,
+            capture: None,
+        })
+    }
+
+    fn receive(
+        &mut self,
+        message: Message,
+        job: &plan::Job,
+        cli: &plan::Args,
+        proxy: &ipc::Proxy,
+    ) -> Result<Option<String>> {
+        let index = self.index;
+        match message {
+            Message::Closed => return Err("Web content process terminated".into()),
+            Message::Delivered(accepted) => {
+                let data = self
+                    .terminal
+                    .take()
+                    .ok_or("Unexpected IPC acknowledgement")??;
+                if !accepted {
+                    return Err("Editor did not accept export reply".into());
+                }
+                return Ok(Some(data));
+            }
+            _ if self.terminal.is_some() => return Ok(None),
+            Message::Ready => ipc::send(
+                &self.view,
+                json!({"event":"host-ready","payload":{"jobId":index}}),
+                None,
+            )?,
+            Message::Pdf(id, result) => {
+                self.capture = None;
+                let reply = match result {
+                    Ok(data) => json!({"id":id,"result":data}),
+                    Err(error) => json!({"id":id,"error":error}),
+                };
+                ipc::send(&self.view, reply, None)?;
+            }
+            Message::Request(body) => {
+                let Some((id, request)) = ipc::request(&body, &mut self.last_id)? else {
+                    return Ok(None);
+                };
+                let reply = match dispatch(job, cli, index, &mut self.sent, request) {
+                    Ok(Reply::Value(value)) => json!({"id": id, "result": value}),
+                    Ok(Reply::Reject(error)) => json!({"id": id, "error": error}),
+                    Ok(Reply::Capture(_)) if self.capture.is_some() => {
+                        json!({"id":id,"error":"PDF capture in progress"})
+                    }
+                    Ok(Reply::Capture(page)) => {
+                        let proxy = proxy.clone();
+                        self.capture = Some(tokio::spawn(async move {
+                            let result = macos::capture_pdf(
+                                page.svg,
+                                page.width,
+                                page.height,
+                                page.transparent,
+                            )
+                            .await
+                            .map(|bytes| STANDARD.encode(bytes));
+                            let _ = proxy.send_event((index, Message::Pdf(id, result)));
+                        }));
+                        return Ok(None);
+                    }
+                    Ok(Reply::Complete(data)) => {
+                        self.terminal = Some(Ok(data));
+                        json!({"id": id, "result": null})
+                    }
+                    Err(error) => {
+                        let reply = json!({"id": id, "error": error.to_string()});
+                        self.terminal = Some(Err(error));
+                        reply
+                    }
+                };
+                ipc::send(
+                    &self.view,
+                    reply,
+                    self.terminal.as_ref().map(|_| (proxy, index)),
+                )?;
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn render(root: &Path, batch: plan::Batch) -> Result<ExitCode> {
     let mut events = EventLoopBuilder::with_user_event().build();
     events.set_activation_policy(ActivationPolicy::Accessory);
     let proxy = events.create_proxy();
@@ -170,113 +327,101 @@ fn render(args: &Args) -> Result<String> {
         .with_visible(false)
         .with_focused(false)
         .build(&events)?;
-    let legacy_bridge = root.join("desktop.js").is_file() && !root.join("host.js").is_file();
-    let builder = WebViewBuilder::new()
-        .with_incognito(true)
-        .with_url(ENTRY)
-        .with_initialization_script("window.desktopCli=true;window.cliSvg=true;window.cliJobId=0")
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_download_started_handler(|_, _| false)
-        .with_custom_protocol("tauri".into(), move |_, request| serve(&root, request));
-    let mut builder = ipc::attach(builder, ENTRY, proxy.clone());
-    if legacy_bridge {
-        // P1 assets access core.invoke before any page adapter runs.
-        builder = builder
-            .with_initialization_script("window.__TAURI__={core:{invoke:window.desktop.invoke}}");
-    }
-    let webview = builder.build(&window)?;
-
-    let mut sent = false;
-    let mut last_id = 0;
-    let mut terminal = None;
-    let mut receive = |message| -> Result<Option<String>> {
-        match message {
-            Message::Closed => return Err("Web content process terminated".into()),
-            Message::Delivered(accepted) => {
-                let outcome: Result<String> =
-                    terminal.take().ok_or("Unexpected IPC acknowledgement")?;
-                let svg = outcome?;
-                if !accepted {
-                    return Err("Editor did not accept export reply".into());
-                }
-                return Ok(Some(svg));
-            }
-            _ if terminal.is_some() => return Ok(None),
-            Message::Ready => {
-                ipc::send(
-                    &webview,
-                    json!({"event":"host-ready","payload":{"jobId":0}}),
-                    None,
-                )?;
-            }
-            Message::Request(body) => {
-                let Some((id, request)) = ipc::request(&body, &mut last_id)? else {
-                    return Ok(None);
-                };
-                let reply = match dispatch(&args.input, &mut sent, request) {
-                    Ok(Reply::Value(value)) => json!({"id": id, "result": value}),
-                    Ok(Reply::Reject(error)) => json!({"id": id, "error": error}),
-                    Ok(Reply::Complete(svg)) => {
-                        terminal = Some(Ok(svg));
-                        json!({"id": id, "result": null})
-                    }
-                    Err(error) => {
-                        let reply = json!({"id": id, "error": error.to_string()});
-                        terminal = Some(Err(error));
-                        reply
-                    }
-                };
-                ipc::send(&webview, reply, terminal.as_ref().map(|_| &proxy))?;
-            }
-        }
-        Ok(None)
-    };
-    let mut result = None;
+    let cli = &batch.args;
+    let mut jobs = batch.queue.into_iter().enumerate();
+    let mut active = None;
+    let mut failed = false;
+    let mut finished = false;
     events.run_return(|event, _, flow| {
-        if result.is_some() {
+        if finished {
             return;
         }
-        *flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
-        if deadline.is_some_and(|limit| Instant::now() >= limit) {
-            result = Some(Err("Export timed out".into()));
-        } else if let Event::UserEvent(message) = event {
-            result = receive(message).transpose();
+        if active.is_none() {
+            let Some((index, job)) = jobs.next() else {
+                finished = true;
+                *flow = ControlFlow::Exit;
+                return;
+            };
+            match Page::open(&window, root, cli, index, &proxy) {
+                Ok(page) => active = Some((job, page)),
+                Err(error) => {
+                    eprintln!("{}: {error}", job.input.display());
+                    failed = true;
+                    *flow = ControlFlow::Poll;
+                    return;
+                }
+            }
         }
-        if result.is_some() {
-            *flow = ControlFlow::Exit;
+        let (job, page) = active.as_mut().unwrap();
+        *flow = page
+            .deadline
+            .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+        let result = if page.deadline.is_some_and(|limit| Instant::now() >= limit) {
+            Err("Export timed out".into())
+        } else if let Event::UserEvent((index, message)) = event {
+            // A previous page can still deliver WebKit or PDF callbacks after a timeout.
+            if index != page.index {
+                return;
+            }
+            page.receive(message, job, cli, &proxy)
+        } else {
+            return;
+        };
+        let Some(result) = result.transpose() else {
+            return;
+        };
+        match result.and_then(|data| {
+            if cli.options.format == "svg" {
+                validate_svg(&data)?
+            }
+            Ok(job.write(data, cli)?)
+        }) {
+            Ok(output) => println!("{} -> {}", job.input.display(), output.display()),
+            Err(error) => {
+                eprintln!("{}: {error}", job.input.display());
+                failed = true;
+            }
         }
+        active = None;
+        *flow = ControlFlow::Poll;
     });
-    result.ok_or("Editor closed before export")?
+    if !finished {
+        return Err("Editor closed before export".into());
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
-fn run(args: Args) -> Result<()> {
-    if !args
-        .input
-        .extension()
-        .is_some_and(|s| s.eq_ignore_ascii_case("drawio"))
-        || !args.input.is_file()
-    {
-        return Err("Expected a local .drawio file".into());
+fn run(args: NativeArgs) -> Result<ExitCode> {
+    let batch = plan::Batch::plan(args.cli)?;
+    if batch.queue.is_empty() {
+        return Ok(ExitCode::SUCCESS);
     }
-    if !args
-        .output
-        .extension()
-        .is_some_and(|s| s.eq_ignore_ascii_case("svg"))
-    {
-        return Err("Expected a .svg output path".into());
+    let root = args.dist.canonicalize()?;
+    if asset(&root, &Request::get(ENTRY).body(Vec::new())?).is_none() {
+        return Err("Missing editor index.html in --dist".into());
     }
-    match args.output.symlink_metadata() {
-        Ok(_) => return Err("Output already exists".into()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    if batch.args.options.format != "pdf" {
+        return render(&root, batch);
     }
-    let svg = render(&args)?;
-    save(&args.output, &svg)
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_time()
+        .build()?;
+    let guard = runtime.enter();
+    let status = render(&root, batch);
+    drop(guard);
+    // Cancelled captures can require the main thread to release their AppKit objects.
+    runtime.shutdown_background();
+    status
 }
 
 fn main() -> ExitCode {
-    match run(Args::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    match run(NativeArgs::parse()) {
+        Ok(status) => status,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
@@ -293,9 +438,22 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let input = dir.path().join("demo.drawio");
         fs::write(&input, b"fixture")?;
+        let batch = plan::Batch::plan(plan::Args::try_parse_from([
+            "app",
+            "-x",
+            "-f",
+            "svg",
+            input.to_str().unwrap(),
+        ])?)?;
         let mut sent = false;
         let mut call = |command: &str, args: Value| {
-            dispatch(&input, &mut sent, json!({"command":command,"args":args}))
+            dispatch(
+                &batch.queue[0],
+                &batch.args,
+                0,
+                &mut sent,
+                json!({"command":command,"args":args}),
+            )
         };
         assert!(matches!(call("unused", json!({}))?, Reply::Reject(_)));
         assert!(matches!(call("report", json!({}))?, Reply::Reject(_)));
@@ -340,17 +498,9 @@ mod tests {
     }
 
     #[test]
-    fn export_only_creates_complete_svg_files() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let output = dir.path().join("新 图.svg");
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
-        assert!(save(&output, "<svg>").is_err());
-        assert!(save(&output, "<html/>").is_err());
-        assert!(!output.exists());
-        fs::write(&output, b"existing")?;
-        assert!(save(&output, svg).is_err());
-        assert_eq!(fs::read(&output)?, b"existing");
-        assert_eq!(dir.path().read_dir()?.count(), 1);
-        Ok(())
+    fn export_only_creates_complete_svg_files() {
+        assert!(validate_svg("<svg>").is_err());
+        assert!(validate_svg("<html/>").is_err());
+        assert!(validate_svg(r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).is_ok());
     }
 }

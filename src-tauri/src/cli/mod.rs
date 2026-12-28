@@ -1,352 +1,24 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
-use clap::Parser;
-use serde::Serialize;
-use std::{
-    collections::{HashSet, VecDeque},
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-    sync::Mutex,
-    time::Duration,
-};
+mod plan;
+
+pub use plan::{diagram_path, mark, Args};
+use plan::{extension, Batch, Job};
+use std::{sync::Mutex, time::Duration};
 use tauri::{Manager, WebviewWindow};
 
-#[derive(Parser, Debug)]
-#[command(
-    version,
-    about = "Open local diagrams or export them in a separate WebKit session"
-)]
-pub struct Args {
-    /// Convert files and directories without opening the editor
-    #[arg(short = 'x', long, requires = "inputs")]
-    pub export: bool,
-    /// Open a blank document when no input is given
-    #[arg(short = 'c', long, conflicts_with = "export")]
-    pub create: bool,
-    /// Desktop interface scale (0.5 to 3)
-    #[arg(short='z', long, value_parser=parse_zoom, conflicts_with="export")]
-    pub zoom: Option<f64>,
-    #[arg(short = 'r', long)]
-    recursive: bool,
-    /// Keep existing files and number new exports before the extension
-    #[arg(short = 'k', long)]
-    check: bool,
-    /// Destination file (extension takes precedence) or directory
-    #[arg(short, long)]
-    output: Option<PathBuf>,
-    /// Per-file timeout in seconds (0 disables it)
-    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=86400))]
-    timeout: u64,
-    /// Deprecated. An explicit --theme takes precedence.
-    #[arg(long,value_parser=["auto","light","dark"])]
-    svg_theme: Option<String>,
-    #[command(flatten)]
-    pub options: Options,
-    pub inputs: Vec<PathBuf>,
-}
-const FORMATS: [&str; 8] = ["pdf", "png", "jpg", "jpeg", "svg", "xml", "html", "json"];
-
-#[derive(clap::Args, Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Options {
-    #[arg(short,long,default_value="pdf",value_parser=FORMATS)]
-    format: String,
-    #[arg(short='a',long,conflicts_with_all=["from","range"])]
-    all_pages: bool,
-    #[arg(short='p',long="page-index",value_parser=clap::value_parser!(u32).range(1..))]
-    from: Option<u32>,
-    #[arg(skip)]
-    to: Option<u32>,
-    /// Inclusive, 1-based, e.g. 2..4
-    #[serde(skip)]
-    #[arg(short = 'g', long = "page-range", conflicts_with = "from")]
-    range: Option<String>,
-    /// Comma-separated zero-based layer indices
-    #[arg(short, long)]
-    layers: Option<String>,
-    /// Align exports from separate layers
-    #[arg(long)]
-    all_layers_bounds: bool,
-    /// Repair the graph before rendering
-    #[arg(long)]
-    pub normalize: bool,
-    /// Layout preset or JSON layout sequence
-    #[arg(long)]
-    pub layout: Option<String>,
-    #[arg(short, long)]
-    scale: Option<f64>,
-    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
-    width: Option<u32>,
-    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
-    height: Option<u32>,
-    #[arg(short,long,default_value_t=90,value_parser=clap::value_parser!(u8).range(0..=100))]
-    quality: u8,
-    #[arg(short, long, default_value_t = 0)]
-    border: u32,
-    #[arg(short, long)]
-    transparent: bool,
-    #[arg(long)]
-    crop: bool,
-    #[arg(short = 'e', long = "embed-diagram")]
-    embed: bool,
-    #[arg(long)]
-    embed_svg_images: bool,
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
-    embed_svg_fonts: bool,
-    #[arg(long)]
-    embed_svg_metadata: bool,
-    #[arg(long)]
-    optimize_svg: bool,
-    #[arg(long,default_value="auto",value_parser=["auto","new-win","same-win"])]
-    svg_links_target: String,
-    #[arg(short, long)]
-    uncompressed: bool,
-    #[arg(long,default_value="diagram",value_parser=["page","diagram"])]
-    size: String,
-    /// Theme of the exported image (default auto)
-    #[arg(long,value_parser=["auto","light","dark"])]
-    theme: Option<String>,
-    #[arg(long,default_value="auto",value_parser=["auto","light","dark"])]
-    html_theme: String,
-    #[arg(long,default_value="auto",value_parser=["auto","blank","self"])]
-    html_link_target: String,
-    #[arg(long)]
-    html_link_color: Option<String>,
-    #[arg(long)]
-    html_edit_link: Option<String>,
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
-    html_zoom: bool,
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
-    html_layers: bool,
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
-    html_tags: bool,
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
-    html_lightbox: bool,
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
-    html_fit: bool,
-    #[arg(long,default_value_t=false,action=clap::ArgAction::Set,value_parser=clap::builder::BoolishValueParser::new())]
-    pub mermaid_image: bool,
-}
-pub fn mark(stage: &str) {
-    if std::env::var_os("DRAWIO_PROFILE").is_some() {
-        eprintln!(
-            "@{} {}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_micros(),
-            stage
-        );
-    }
-}
-fn parse_zoom(raw: &str) -> Result<f64, String> {
-    raw.parse::<f64>()
-        .ok()
-        .filter(|v| (0.5..=3.).contains(v))
-        .ok_or_else(|| "Expected a zoom factor between 0.5 and 3".into())
-}
-fn invalid(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, msg)
-}
-fn extension(p: &Path) -> String {
-    p.extension()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_ascii_lowercase()
-}
-fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        if item.file_name().as_encoded_bytes().starts_with(b".") {
-            continue;
-        }
-        let path = item.path();
-        let kind = item.file_type()?;
-        if kind.is_dir() && recursive && path != skip {
-            inputs(&path, true, skip, out)?
-        }
-        if kind.is_file() && (crate::diagram_path(&path) || extension(&path) == "csv") {
-            out.push(path)
-        }
-    }
-    Ok(())
-}
-struct Job {
-    input: PathBuf,
-    output: PathBuf,
-    existing: Option<(u64, u64)>,
-}
 impl Job {
-    // Match Desktop getUnusedFileName for the exported title and again at write time.
-    fn output_path(&self, check: bool) -> io::Result<PathBuf> {
-        let mut path = self.output.clone();
-        if check {
-            for counter in 1u64.. {
-                match fs::symlink_metadata(&path) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
-                    Err(e) => return Err(e),
-                    Ok(_) => {}
-                }
-                let mut name = self.output.file_stem().unwrap().to_os_string();
-                name.push(format!("-{counter}"));
-                if let Some(ext) = self.output.extension() {
-                    name.push(".");
-                    name.push(ext);
-                }
-                path.set_file_name(name);
-            }
-        }
-        Ok(path)
-    }
-
     fn native_diagram(&self) -> bool {
         matches!(extension(&self.input).as_str(), "drawio" | "dio" | "xml")
     }
 }
-struct Batch {
-    args: Args,
-    queue: VecDeque<Job>,
+
+struct Session {
+    plan: Batch,
     index: usize,
     window_index: usize,
     failed: bool,
 }
-fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
-    match fs::symlink_metadata(path) {
-        #[cfg(windows)]
-        Ok(m) if m.is_file() => crate::document::storage::file_id(&fs::File::open(path)?).map(Some),
-        #[cfg(unix)]
-        Ok(m) if m.is_file() => {
-            use std::os::unix::fs::MetadataExt;
-            Ok(Some((m.dev(), m.ino())))
-        }
-        Ok(_) => Err(invalid("Expected a regular file")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-impl Batch {
-    fn plan(mut args: Args) -> io::Result<Self> {
-        let opt = &mut args.options;
-        if opt.theme.is_none() {
-            opt.theme = args.svg_theme.take();
-        }
-        if let Some(range) = &opt.range {
-            let err = || invalid("Expected --page-range 1..3");
-            let (a, b) = range.split_once("..").ok_or_else(err)?;
-            let a = a.parse::<u32>().map_err(|_| err())?;
-            let b = b.parse::<u32>().map_err(|_| err())?;
-            if a == 0 || b < a {
-                return Err(err());
-            }
-            opt.from = Some(a);
-            opt.to = Some(b);
-        } else {
-            opt.to = opt.from
-        }
-        if opt.scale.is_some_and(|v| !v.is_finite() || v <= 0.) {
-            return Err(invalid("Expected positive finite scale"));
-        }
-        if opt
-            .layers
-            .as_ref()
-            .is_some_and(|v| v.split(',').any(|n| n.parse::<u32>().is_err()))
-        {
-            return Err(invalid("Invalid layer indices"));
-        }
-        let many = args.inputs.len() > 1 || args.inputs.iter().any(|p| p.is_dir());
-        let single = args.output.as_ref().filter(|p| {
-            (!many || args.check)
-                && !p.is_dir()
-                && (p.extension().is_some() || (args.check && p.is_file()))
-        });
-        if let Some(dest) = single.filter(|p| p.extension().is_some()) {
-            opt.format = extension(dest);
-            if !FORMATS.contains(&opt.format.as_str()) {
-                return Err(invalid("Unsupported output extension"));
-            }
-        }
-        let mut queue = VecDeque::new();
-        let mut outputs = HashSet::new();
-        let mut sources = HashSet::new();
-        let mut existing_outputs = HashSet::new();
-        for root in &args.inputs {
-            let root = fs::canonicalize(root)?;
-            let mut files = Vec::new();
-            let folder = root.is_dir();
-            let base = if folder {
-                root.as_path()
-            } else {
-                root.parent().unwrap()
-            };
-            let dest = args.output.as_deref().unwrap_or(base);
-            if folder {
-                inputs(
-                    &root,
-                    args.recursive,
-                    &dest.canonicalize().unwrap_or_default(),
-                    &mut files,
-                )?;
-                files.sort();
-            } else {
-                files.push(root.clone())
-            }
-            for input in files {
-                let relative = input.strip_prefix(base).unwrap();
-                let output = single
-                    .cloned()
-                    .unwrap_or_else(|| dest.join(relative).with_extension(&opt.format));
-                if folder && single.is_none() {
-                    let mut nested = dest.to_path_buf();
-                    for component in relative.parent().unwrap().components() {
-                        nested.push(component);
-                        if nested.is_symlink() {
-                            return Err(invalid("Refusing redirected output directory"));
-                        }
-                    }
-                }
-                sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
-                let parent = output
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new("."));
-                fs::create_dir_all(parent)?;
-                let output = parent.canonicalize()?.join(
-                    output
-                        .file_name()
-                        .ok_or_else(|| invalid("Missing output name"))?,
-                );
-                let existing = if args.check { None } else { identity(&output)? };
-                if !args.check
-                    && (!outputs.insert(output.to_string_lossy().to_lowercase())
-                        || existing.is_some_and(|id| !existing_outputs.insert(id)))
-                {
-                    return Err(invalid(
-                        "Duplicate destination; use separate output directories",
-                    ));
-                }
-                queue.push_back(Job {
-                    input,
-                    output,
-                    existing,
-                })
-            }
-        }
-        if !existing_outputs.is_disjoint(&sources) {
-            return Err(invalid("Output would replace input; specify another -o"));
-        }
-        if queue.is_empty() && !args.check {
-            return Err(invalid("No matching files"));
-        }
-        Ok(Self {
-            args,
-            queue,
-            index: 0,
-            window_index: 0,
-            failed: false,
-        })
-    }
-}
-type Work = Mutex<Batch>;
+
+type Work = Mutex<Session>;
 #[tauri::command]
 fn cli_job(
     window: WebviewWindow,
@@ -357,50 +29,12 @@ fn cli_job(
     if !batch.current(window.label(), job_id) {
         return Err("Expired job".into());
     }
-    mark("job");
-    let job = batch.queue.front().ok_or("No job")?;
-    let mut value = serde_json::to_value(&batch.args.options).map_err(|e| e.to_string())?;
-    value["name"] = job
-        .input
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .to_string()
-        .into();
-    let output = job
-        .output_path(batch.args.check)
-        .map_err(|e| e.to_string())?;
-    value["outputName"] = serde_json::json!(output.file_name().unwrap().to_string_lossy());
-    value["data"] = STANDARD
-        .encode(fs::read(&job.input).map_err(|e| e.to_string())?)
-        .into();
-    mark("read");
-    Ok(value)
-}
-fn write(job: &Job, data: String, args: &Args) -> io::Result<PathBuf> {
-    mark("ipc");
-    let bytes = if args.options.format == "svg" {
-        data.into_bytes()
-    } else {
-        STANDARD.decode(data).map_err(io::Error::other)?
-    };
-    if bytes.is_empty() {
-        return Err(invalid("Empty export"));
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(job.output.parent().unwrap())?;
-    mark("decoded");
-    tmp.write_all(&bytes)?;
-    tmp.as_file().sync_all()?;
-    let output = job.output_path(args.check)?;
-    if identity(&output)? != job.existing {
-        return Err(invalid("Output changed during export"));
-    }
-    if job.existing.is_none() {
-        tmp.persist_noclobber(&output)?;
-    } else {
-        tmp.persist(&output)?;
-    }
-    Ok(output)
+    batch
+        .plan
+        .queue
+        .front()
+        .ok_or("No job")?
+        .request(&batch.plan.args)
 }
 #[tauri::command]
 async fn cli_done(
@@ -429,9 +63,20 @@ enum Advance {
     Restart,
 }
 
-impl Batch {
+impl Session {
+    fn new(plan: Batch) -> Self {
+        Self {
+            plan,
+            index: 0,
+            window_index: 0,
+            failed: false,
+        }
+    }
+
     fn current(&self, label: &str, id: usize) -> bool {
-        id == self.index && label == format!("cli-{}", self.window_index) && !self.queue.is_empty()
+        id == self.index
+            && label == format!("cli-{}", self.window_index)
+            && !self.plan.queue.is_empty()
     }
 
     fn complete(&mut self, label: &str, id: usize, result: Result<String, String>) -> Advance {
@@ -439,22 +84,22 @@ impl Batch {
         if !self.current(label, id) {
             return Advance::Ignore;
         }
-        let job = self.queue.pop_front().unwrap();
+        let job = self.plan.queue.pop_front().unwrap();
         self.index += 1;
-        let reuse = match result.and_then(|s| write(&job, s, &self.args).map_err(|e| e.to_string()))
-        {
-            Ok(output) => {
-                println!("{} -> {}", job.input.display(), output.display());
-                self.args.options.format == "svg"
-                    && job.native_diagram()
-                    && self.queue.front().is_some_and(Job::native_diagram)
-            }
-            Err(e) => {
-                eprintln!("{}: {e}", job.input.display());
-                self.failed = true;
-                false
-            }
-        };
+        let reuse =
+            match result.and_then(|s| job.write(s, &self.plan.args).map_err(|e| e.to_string())) {
+                Ok(output) => {
+                    println!("{} -> {}", job.input.display(), output.display());
+                    self.plan.args.options.format == "svg"
+                        && job.native_diagram()
+                        && self.plan.queue.front().is_some_and(Job::native_diagram)
+                }
+                Err(e) => {
+                    eprintln!("{}: {e}", job.input.display());
+                    self.failed = true;
+                    false
+                }
+            };
         mark("written");
         if reuse {
             Advance::Reuse(self.index)
@@ -476,7 +121,7 @@ fn finish(
     match batch.complete(label, job_id, result) {
         Advance::Ignore => return None,
         Advance::Reuse(next) => {
-            arm_timeout(app, label, next, batch.args.timeout);
+            arm_timeout(app, label, next, batch.plan.args.timeout);
             return Some(next);
         }
         Advance::Restart => {}
@@ -491,12 +136,12 @@ fn finish(
 fn start(app: &tauri::AppHandle) {
     let state = app.state::<Work>();
     let batch = state.lock().unwrap();
-    let timeout = batch.args.timeout;
+    let timeout = batch.plan.args.timeout;
     let index = batch.index;
     let label = format!("cli-{index}");
     let code = batch.failed as i32;
-    let done = batch.queue.is_empty();
-    let svg = batch.args.options.format == "svg";
+    let done = batch.plan.queue.is_empty();
+    let svg = batch.plan.args.options.format == "svg";
     drop(batch);
     if done {
         app.exit(code);
@@ -538,8 +183,8 @@ pub fn run(
     context: tauri::Context<tauri::Wry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     mark("context");
-    let batch = Batch::plan(args)?;
-    if batch.queue.is_empty() {
+    let batch = Session::new(Batch::plan(args)?);
+    if batch.plan.queue.is_empty() {
         return Ok(());
     }
     tauri::Builder::default()

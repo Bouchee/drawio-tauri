@@ -7,6 +7,7 @@ mod live;
 mod platform;
 
 use clap::Parser;
+use cli::diagram_path;
 use document::{dialogs, draft, library, Document};
 use draft::{Draft, Snapshot};
 #[cfg(target_os = "macos")]
@@ -40,17 +41,6 @@ struct Files {
     placement: placement::Placement,
     pending_frame: Option<tauri::async_runtime::JoinHandle<()>>,
 }
-// Visio 2003 XML (VDX/VSX) cannot be converted by the offline importer.
-fn diagram_path(path: &Path) -> bool {
-    const EXTENSIONS: [&str; 14] = [
-        "drawio", "dio", "xml", "png", "svg", "pdf", "vsdx", "vstx", "vssx", "vsd", "vst", "vss",
-        "mmd", "mermaid",
-    ];
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| EXTENSIONS.iter().any(|name| ext.eq_ignore_ascii_case(name)))
-}
-
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 struct StartupFiles(Mutex<Vec<PathBuf>>);

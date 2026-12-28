@@ -5,7 +5,10 @@ use std::cell::Cell;
 use tao::event_loop::EventLoopProxy;
 use wry::{http::Request, PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtDarwin};
 
+pub type Proxy = EventLoopProxy<(usize, Message)>;
+
 pub enum Message {
+    Pdf(u64, std::result::Result<String, String>),
     Ready,
     Request(String),
     Delivered(bool),
@@ -15,7 +18,8 @@ pub enum Message {
 pub fn attach<'a>(
     builder: WebViewBuilder<'a>,
     entry: &'static str,
-    proxy: EventLoopProxy<Message>,
+    proxy: Proxy,
+    job_id: usize,
 ) -> WebViewBuilder<'a> {
     let loaded = proxy.clone();
     let closed = proxy.clone();
@@ -26,15 +30,15 @@ pub fn attach<'a>(
         .with_navigation_handler(move |url| url == entry && !navigated.replace(true))
         .with_on_page_load_handler(move |event, url| {
             if matches!(event, PageLoadEvent::Finished) && url == entry {
-                let _ = loaded.send_event(Message::Ready);
+                let _ = loaded.send_event((job_id, Message::Ready));
             }
         })
         .with_on_web_content_process_terminate_handler(move || {
-            let _ = closed.send_event(Message::Closed);
+            let _ = closed.send_event((job_id, Message::Closed));
         })
         .with_ipc_handler(move |request| {
             if let Some(message) = from_page(entry, request) {
-                let _ = proxy.send_event(message);
+                let _ = proxy.send_event((job_id, message));
             }
         })
 }
@@ -63,18 +67,18 @@ pub fn request(body: &str, last_id: &mut u64) -> Result<Option<(u64, Value)>> {
 pub fn send(
     webview: &WebView,
     mut message: Value,
-    terminal: Option<&EventLoopProxy<Message>>,
+    terminal: Option<(&Proxy, usize)>,
 ) -> wry::Result<()> {
     if terminal.is_some() {
         message["terminal"] = Value::Bool(true);
     }
     let text = json!(message.to_string());
     let script = format!("window.desktop.receive(JSON.parse({text}))");
-    if let Some(proxy) = terminal {
+    if let Some((proxy, job_id)) = terminal {
         // Keep the WebView alive until it has settled the final Promise.
         let proxy = proxy.clone();
         webview.evaluate_script_with_callback(&script, move |accepted| {
-            let _ = proxy.send_event(Message::Delivered(accepted == "true"));
+            let _ = proxy.send_event((job_id, Message::Delivered(accepted == "true")));
         })
     } else {
         webview.evaluate_script(&script)

@@ -54,8 +54,9 @@ function run(host, name, {timeout = 8, extra = [], fail = false} = {}) {
     return {output, error:result.stderr}
   }
   assert.equal(result.status, 0, result.stderr)
-  const svg = readFileSync(output, 'utf8')
-  rmSync(output)
+  const written = extra.includes('-k') ? output.replace(/\.svg$/, '-1.svg') : output
+  const svg = readFileSync(written, 'utf8')
+  rmSync(written)
   return {svg, ms}
 }
 
@@ -96,8 +97,9 @@ try {
 
   const existing = join(dir, 'multi-wry.svg')
   writeFileSync(existing, 'preserve')
-  run('wry', 'multi', {fail:true})
+  compare(run('wry', 'multi', {extra:['-k']}).svg, references.multi, 'numbered output')
   assert.equal(readFileSync(existing, 'utf8'), 'preserve')
+  compare(run('wry', 'multi').svg, references.multi, 'replaced output')
   const idle = join(dir, 'idle')
   mkdirSync(idle)
   writeFileSync(join(idle, 'index.html'), '<!doctype html><title>Idle</title>')

@@ -70,6 +70,51 @@ try {
   await assert.rejects(invoke('closed', 0), error => error.code === 1 && /IPC page closed/.test(error.stderr))
   assert.deepEqual(readdirSync(root).filter(name => name.endsWith('.svg')).sort(), ['A "中文".svg','B 空格.svg'])
   console.log('PASS stale job, premature completion and page close without a deadline')
+
+  // The first page never finishes. The next page must get its own deadline and input.
+  writeFileSync(index, `<!doctype html><script>
+    desktop.on('host-ready', async ({jobId}) => {
+      const job = await desktop.invoke('cli_job', {jobId})
+      if (jobId !== 1 || window.cliJobId !== 1) return
+      await desktop.invoke('cli_done', {jobId, data:'<svg xmlns="http://www.w3.org/2000/svg">'+job.name+'</svg>'})
+    })
+  </script>`)
+  const out = join(root,'batch')
+  await assert.rejects(run(binary, ['-x','--dist',web,'--timeout','2','-f','svg','-o',out,
+    join(root,'invalid.drawio'),join(root,'closed.drawio')], {timeout:10000}),
+    error => error.code === 1 && /invalid\.drawio: Export timed out/.test(error.stderr))
+  assert.deepEqual(readdirSync(out), ['closed.svg'])
+  assert.match(readFileSync(join(out,'closed.svg'),'utf8'), /closed\.drawio/)
+  console.log('PASS timeout isolates the next batch item')
+
+  // Cancel an in-flight capture, then verify that subsequent PDF replies reach their own page.
+  writeFileSync(index, `<!doctype html><script>
+    desktop.on('host-ready', async ({jobId}) => {
+      await desktop.invoke('cli_job', {jobId})
+      const page = {svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',width:jobId === 1 ? 0 : 144,
+        height:72,transparent:false}
+      try {
+        const capture = desktop.invoke('capture_pdf', page)
+        if (jobId === 0) window.dispatchEvent(new Event('pagehide'))
+        const bytes = await capture
+        if (!(bytes instanceof Uint8Array)) throw Error('Expected PDF bytes')
+        await desktop.invoke('cli_done', {jobId, data:btoa(String.fromCharCode(...bytes))})
+      } catch (error) {
+        if (jobId === 1) await desktop.invoke('cli_done', {jobId,error:error.message})
+      }
+    })
+  </script>`)
+  const pdf = join(root,'pdf')
+  const inputs = ['cancel','size','valid'].map(name => {
+    const path = join(root,name+'.drawio')
+    writeFileSync(path,name)
+    return path
+  })
+  await assert.rejects(run(binary, ['-x','--dist',web,'--timeout','5','-o',pdf,...inputs], {timeout:18000}),
+    error => error.code === 1 && /IPC page closed/.test(error.stderr) && /Invalid PDF page dimensions/.test(error.stderr))
+  assert.deepEqual(readdirSync(pdf), ['valid.pdf'])
+  assert.equal(readFileSync(join(pdf,'valid.pdf')).subarray(0,4).toString(), '%PDF')
+  console.log('PASS cancelled PDF, invalid dimensions and binary PDF in the next job')
 } finally {
   rmSync(root, {recursive:true,force:true})
 }

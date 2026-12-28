@@ -32,7 +32,7 @@
     })
     if (closed) throw Error('Page closed')
     if (!Number.isSafeInteger(id)) throw Error('IPC request limit reached')
-    return new Promise((resolve, reject) => {
+    const result = await new Promise((resolve, reject) => {
       const call = {resolve, reject}
       if (timeout) call.timer = setTimeout(() => take(id)?.reject(Error('IPC request timed out')), timeout)
       pending.set(id, call)
@@ -42,6 +42,10 @@
         take(id)?.reject(error)
       }
     })
+    if (command === 'capture_pdf') {
+      return Uint8Array.fromBase64?.(result) ?? Uint8Array.from(atob(result), c => c.charCodeAt(0))
+    }
+    return result
   }
 
   function on(event, listener) {
