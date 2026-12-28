@@ -195,6 +195,30 @@ export async function testMenu(ui, invoke) {
     check(pendingImage, 'upstream copyAsImage action dispatched')
     const bytes = await pendingImage
     check(new Uint8Array(bytes).slice(0, 4).join(',') === '137,80,78,71', 'AppKit PNG')
+    const mixed = new DataTransfer()
+    mixed.setData('text/html', '<b>placeholder</b>')
+    mixed.setData('text/plain', mxUtils.getXml(graph.encodeCells([cell])))
+    mixed.items.add(new File([bytes], 'preview.png', {type: 'image/png'}))
+    check(send('paste', mixed), 'capture mixed clipboard')
+    const copy = graph.getChildVertices(layer).find(c => c !== cell)
+    check(copy?.value === label && copy.geometry.width === cell.geometry.width, 'prefer graph over preview')
+    graph.removeCells([copy])
+    graph.setSelectionCell(cell)
+    const old = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const handle = ui.handleError
+    let refused = false
+    try {
+      Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+        writeText: async () => { throw Error('test refusal') }
+      }})
+      ui.handleError = error => { refused = error.message === 'test refusal' }
+      await ui.actions.get('cut').funct()
+      check(refused && graph.model.contains(cell), 'refused cut keeps the selection')
+    } finally {
+      ui.handleError = handle
+      if (old) Object.defineProperty(navigator, 'clipboard', old)
+      else delete navigator.clipboard
+    }
     const image = new DataTransfer()
     image.setData('text/html', '<span>placeholder</span>')
     image.items.add(new File([bytes], 'clipboard.png', {type: 'image/png'}))
