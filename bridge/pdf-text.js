@@ -39,6 +39,39 @@ function originalRuns(runs, labels) {
   return runs.map(run => run.replace(/\S/gu, c => changes.get(offset++) ?? c))
 }
 
+// PDFKit searches ToUnicode even inside ActualText. Only amend singleton
+// mappings when every occurrence agrees and no label uses the literal radical.
+function restoreUnicode(pdf, page, runs, original, labels) {
+  const keep = new Set(original.join('') + labels.join(''))
+  const replacements = new Map()
+  const chars = Array.from(original.join(''))
+  Array.from(runs.join('')).forEach((c, i) => {
+    if (keep.has(c)) return
+    const normalized = c.normalize('NFKC')
+    if (normalized === chars[i]) replacements.set(c, normalized)
+    else keep.add(c)
+  })
+  if (!replacements.size) return
+  const fonts = page.Resources()?.lookup(PDFLib.PDFName.of('Font'))
+  if (!(fonts instanceof PDFLib.PDFDict)) return
+  const key = PDFLib.PDFName.of('ToUnicode')
+  for (const [, ref] of fonts.entries()) {
+    const font = pdf.context.lookup(ref)
+    const map = font instanceof PDFLib.PDFDict && font.lookup(key)
+    if (!(map instanceof PDFLib.PDFRawStream)) continue
+    const data = PDFLib.arrayAsString(PDFLib.decodePDFRawStream(map).decode())
+    const updated = data.replace(/\bbeginbf(char|range)\b[\s\S]*?\bendbf\1\b/g, (block, kind) => {
+      const entry = kind === 'char' ? /^(<([0-9a-f]{2,4})> +<)([0-9a-f]{4})>$/gim
+        : /^(<([0-9a-f]{2,4})><\2><)([0-9a-f]{4})>$/gim
+      return block.replace(entry, (line, prefix, code, hex) => {
+        const c = String.fromCharCode(parseInt(hex, 16))
+        return !keep.has(c) && replacements.has(c) ? prefix + replacements.get(c).charCodeAt(0).toString(16) + '>' : line
+      })
+    })
+    if (updated !== data) font.set(key, pdf.context.register(pdf.context.flateStream(updated)))
+  }
+}
+
 function restoreSearchText(pdf, labels) {
   const page = pdf.getPage(0).node
   const runs = PDFLib.extractPageContents(page).filter(item => item.kind === 'text')
@@ -64,6 +97,7 @@ function restoreSearchText(pdf, labels) {
     count += objects.length
   }
   if (count !== runs.length) return
+  restoreUnicode(pdf, page, runs, original, labels)
   let i = 0
   for (const {index, data, objects} of streams) {
     const chunks = []
