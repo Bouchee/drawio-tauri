@@ -247,7 +247,7 @@ window.installMenu = ui => {
       if (!canvas() || !event.clipboardData || graph.isSelectionEmpty()) return
       event.stopImmediatePropagation()
       const cut = type === 'cut'
-      if (!event.clipboardData || (cut && !writable())) return
+      if (cut && !writable()) return
       try {
         const cells = selection(cut)
         if (!cells.length) return
