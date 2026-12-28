@@ -63,26 +63,87 @@ test('window polling follows Save As, releases on hide and does not affect a sec
   assert.deepEqual(a.calls,[1,2,2])
 })
 
-test('Fusion keeps the same diagram position when a larger window clamps scrolling', () => {
-  const window = {}
-  runInNewContext(script('environment'),{window})
-  let scroll
-  const container = {addEventListener(name,fn){if (name==='scroll') scroll = fn}}
-  const view = {scale:1, translate:{x:702,y:578}}
-  const ui = {editor:{graph:{container,view}}}
-  window.installDesktopViewport(ui)
-  const move = (width,extent,left,x) => {
-    Object.assign(container,{clientWidth:width,scrollWidth:extent,scrollLeft:left})
-    view.translate.x = x
-    scroll()
-    return container.scrollLeft
+// Exercise the bundled listener and sizeDidChange together, including the second Fusion layout.
+const app = readFileSync(new URL('../dist/js/app.min.js',import.meta.url),'utf8')
+const [,canvas,graphName] = app.match(/this\.editor\.extendCanvas\)\{(var [\w$]+=([\w$]+)\.view\.validate,[\s\S]*?"undefined"!==typeof ResizeObserver\)\))/)
+const [,uiName] = canvas.match(/null!=([\w$]+)\.currentPage/)
+
+function viewport(horizontal,vertical) {
+  const ui = {currentPage:{}}
+  const c = {clientWidth:726,scrollWidth:2254,scrollLeft:592,clientHeight:602,scrollHeight:1980,scrollTop:381}
+  const view = {scale:1,translate:{x:702,y:578},setTranslate(x,y){this.translate={x,y}}}
+  const graph = {container:c,view,isViewer:()=>false,getContainerMetrics:()=>({scrollbars:true}),
+    updateMinimumSize(){},getPageLayout:()=>({}),getDefaultTranslate:()=>graph.next || view.translate,sizeDidChange(){}}
+  runInNewContext(canvas+'{}',{[graphName]:graph,[uiName]:ui,
+    mxPoint:class {constructor(x,y){this.x=x;this.y=y}},
+    mxEvent:{addListener(target,event,fn){target[event]=fn}}})
+  c.scroll()
+  graph.sizeDidChange()
+  if (horizontal) Object.assign(c,{clientWidth:2286,scrollWidth:2286,scrollLeft:0})
+  if (vertical) Object.assign(c,{clientHeight:2010,scrollHeight:2010,scrollTop:0})
+  c.scroll()
+  if (horizontal) Object.assign(c,{clientWidth:2238,scrollWidth:2254})
+  if (vertical) Object.assign(c,{clientHeight:1960,scrollHeight:1980})
+  function resize(x,y) {
+    graph.next = {x,y}
+    graph.sizeDidChange()
+    return [c.scrollLeft,c.scrollTop]
   }
-  move(726,2254,592,702)
-  move(2286,2286,0,702)
-  assert.equal(move(2238,5278,1512,2214),2104)
-  assert.equal(move(726,2254,592,702),592)
-  move(2286,2286,0,702)
-  ui.currentPage = {}
-  assert.equal(move(2238,5278,1512,2214),1512)
-  assert.equal(move(2238,5278,0,2214),0)
+  return {ui,c,view,resize}
+}
+
+test('Fusion keeps the same diagram position when a larger window clamps scrolling', () => {
+  const {resize,c} = viewport(true,false)
+  assert.deepEqual(resize(2214,578),[2104,381])
+  Object.assign(c,{scrollWidth:5278,clientWidth:726})
+  c.scroll()
+  assert.deepEqual(resize(702,578),[592,381])
+})
+
+test('vertical and horizontal restoration do not wait for each other', () => {
+  assert.deepEqual(viewport(false,true).resize(702,1350),[592,1153])
+  assert.deepEqual(viewport(true,true).resize(2214,1350),[2104,1153])
+  for (const verticalFirst of [true,false]) {
+    const {resize,c} = viewport(true,true)
+    if (verticalFirst) {
+      assert.equal(resize(702,1350)[1],1153)
+      c.scrollLeft = 0
+    } else {
+      assert.equal(resize(2214,578)[0],2104)
+      c.scrollTop = 0
+    }
+    c.scroll()
+    assert.deepEqual(resize(2214,1350),[2104,1153])
+  }
+})
+
+test('a second clamp preserves the original position, but a pan cancels it', () => {
+  function replay(width,height,offset) {
+    const {c,resize} = viewport(false,false)
+    Object.assign(c,{clientWidth:2129,clientHeight:1855,scrollLeft:125,scrollTop:125})
+    c.scroll()
+    Object.assign(c,{clientWidth:width,clientHeight:height,scrollLeft:offset,scrollTop:offset})
+    c.scroll()
+    return resize(2214,1350)
+  }
+  assert.deepEqual(replay(2174,1900,80),[2104,1153])
+  assert.deepEqual(replay(2129,1855,80),[1592,852])
+  assert.deepEqual(replay(2094,1820,160),[1672,932])
+})
+
+test('Fusion drops old scroll positions on page change, zoom or intentional pan', () => {
+  const page = viewport(true,false)
+  page.ui.currentPage = {}
+  assert.equal(page.resize(2214,578)[0],1512)
+  const zoom = viewport(true,false)
+  zoom.view.scale = 2
+  assert.equal(zoom.resize(2214,578)[0],3024)
+  const pan = viewport(true,false)
+  pan.c.scrollLeft = 8
+  pan.c.scroll()
+  assert.equal(pan.resize(2214,578)[0],1520)
+  const steady = viewport(false,false)
+  steady.c.scrollLeft = 0
+  steady.c.scroll()
+  assert.equal(steady.resize(2214,578)[0],1512)
 })

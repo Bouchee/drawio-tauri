@@ -1,10 +1,39 @@
 import assert from 'node:assert/strict'
 import {replace} from './helpers.mjs'
 
+// A second Fusion layout can move the edge after WebKit has already clamped the scroll.
+function patchScroll(code) {
+  const [,page] = code.match(/null!=([\w$]+\.currentPage)/)
+  const [,last] = code.match(/null!=([\w$]+)&&\1\.scale==this\.view\.scale/)
+  const once = (pattern, replacement) => {
+    assert.equal(code.match(pattern)?.length,1,'Unexpected scroll code: '+pattern)
+    code = code.replace(pattern,replacement)
+  }
+  // Preserve the last scroll through ordinary size notifications, scoped to its page.
+  once(/}}([\w$]+)=null;(?=[\w$]+\.apply\(this,arguments\))/g,(_, cache) => {
+    assert.equal(cache,last)
+    return '}}'
+  })
+  once(/([\w$]+)\.tx==this\.view\.translate\.x&&\s*\1\.ty==this\.view\.translate\.y/g,`${last}.page==${page}`)
+  once(/(?<=\{)x:[\w$]+\.x,y:[\w$]+\.y,width:[\w$]+\.x!=([\w$]+)\.scrollLeft/g,
+    `page:${page},left:$1.scrollLeft,top:$1.scrollTop,$&`)
+  // Keep the offset if another resize clamps it further on the same axis.
+  once(/([\w$]+)\.x>=([\w$]+)\.scrollWidth-\2\.clientWidth-1/g,
+    `${last}.tx==this.view.translate.x&&($1.x==${last}.left||$1.x<${last}.left&&$&)`)
+  once(/([\w$]+)\.y>=([\w$]+)\.scrollHeight-\2\.clientHeight-1/g,
+    `${last}.ty==this.view.translate.y&&($1.y==${last}.top||$1.y<${last}.top&&$&)`)
+  return code
+}
+
 export function patchEditor(out) {
+  const editor = out+'/js/app.min.js'
+  let scrollSections = 0
+  replace(editor,/\.getUnclampedScroll=function[\s\S]*?(?=,"undefined"!==typeof ResizeObserver)/g,code => {
+    assert.equal(++scrollSections,1,'Duplicate getUnclampedScroll')
+    return patchScroll(code)
+  })
   // Keep browser document storage off. Enable local configuration, preferences and the
   // local scratchpad. Assert the upstream guards still exist after upgrades.
-  const editor = out+'/js/app.min.js'
   const allowDesktop = '(isLocalStorage||!window.desktopCli)'
   replace(editor,/isLocalStorage(?=\)try\{var \w+=localStorage\.getItem\("\.drawio-config"\);[^;]*\.language)/,allowDesktop)
   replace(editor,/(null==urlParams\.lang&&)isLocalStorage(?=&&[^;]{0,55}mxSettings\.settings\.language)/g,'$1'+allowDesktop)
