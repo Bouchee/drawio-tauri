@@ -1,5 +1,6 @@
-//! Single-window editor preview and command-line export using the prepared desktop assets.
+//! Single-window editor and command-line export using the prepared desktop assets.
 mod editor;
+mod files;
 mod ipc;
 #[cfg(target_os = "macos")]
 #[path = "../../src-tauri/src/export/macos.rs"]
@@ -9,8 +10,7 @@ mod plan;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-#[path = "../../src-tauri/src/document/windows_file.rs"]
-mod windows_file;
+use files::storage::windows_file;
 
 #[cfg(target_os = "macos")]
 use macos::local_fonts;
@@ -49,10 +49,11 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const ENTRY: &str = "tauri://localhost/index.html?offline=1&splash=0&local=1&noSaveBtn=0&plugins=0&gh=0&db=0&od=0&gapi=0&tr=0&openInSameWin=1&sync=none";
 
 #[derive(Parser)]
-#[command(version, about = "Open a blank editor preview or export local diagrams",
+#[command(version, about = "Open a local diagram or export diagrams",
     mut_arg("zoom", |a| a.hide(true)),
     mut_args(|a| match a.get_id().as_str() {
         "dist" | "create" | "export" => a,
+        "inputs" => a.conflicts_with("create"),
         _ => a.requires("export").conflicts_with("create"),
     }))]
 struct NativeArgs {
@@ -212,7 +213,7 @@ fn open_view(
     let (entry, init) = match cli_init {
         Some(init) => (ENTRY.to_owned(), init),
         None => (
-            ENTRY.replace("noSaveBtn=0", "noSaveBtn=1&drafts=0"),
+            ENTRY.replace("noSaveBtn=0", "noSaveBtn=0&drafts=0"),
             "window.nativePreview=true".into(),
         ),
     };
@@ -294,6 +295,7 @@ impl Page {
     ) -> Result<Option<String>> {
         let index = self.index;
         match message {
+            Message::Picked(..) => return Err("Unexpected editor dialog".into()),
             Message::Closed => return Err("Web content process terminated".into()),
             Message::Delivered(accepted) => {
                 let data = self
@@ -460,7 +462,17 @@ fn render(root: &Path, batch: plan::Batch) -> Result<ExitCode> {
     })
 }
 
-fn run(args: NativeArgs) -> Result<ExitCode> {
+fn run(mut args: NativeArgs) -> Result<ExitCode> {
+    if !args.cli.export && args.cli.inputs.len() > 1 {
+        use clap::CommandFactory;
+        NativeArgs::command()
+            .error(
+                clap::error::ErrorKind::TooManyValues,
+                "Open one diagram at a time",
+            )
+            .exit();
+    }
+    let path = (!args.cli.export).then(|| args.cli.inputs.pop()).flatten();
     let batch = args
         .cli
         .export
@@ -485,7 +497,7 @@ fn run(args: NativeArgs) -> Result<ExitCode> {
         return Err("Missing editor index.html in --dist".into());
     }
     let Some(batch) = batch else {
-        return editor::run(&root);
+        return editor::run(&root, path);
     };
     if batch.args.options.format != "pdf" {
         return render(&root, batch);
@@ -517,13 +529,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blank_preview_never_swallows_files_or_export_options() {
-        for args in [&["app"][..], &["app", "-c"], &["app", "--dist", "web"]] {
+    fn editor_accepts_a_path_but_not_export_options() {
+        for args in [
+            &["app"][..],
+            &["app", "-c"],
+            &["app", "--dist", "web"],
+            &["app", "test.drawio"],
+        ] {
             assert!(!NativeArgs::try_parse_from(args).unwrap().cli.export);
         }
         for args in [
-            &["app", "test.drawio"][..],
-            &["app", "-c", "test.drawio"],
+            &["app", "-c", "test.drawio"][..],
             &["app", "-f", "png"],
             &["app", "-c", "--timeout", "1"],
             &["app", "-z", "2"],

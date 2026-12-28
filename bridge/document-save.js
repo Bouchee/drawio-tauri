@@ -10,7 +10,7 @@ window.installDocumentSave = (ui, drafts) => {
     const current = () => ui.getCurrentFile() === file
     async function finish() {
       if (!current() || file.isModified()) return false
-      try { await drafts.clear() }
+      try { await drafts?.clear() }
       catch (err) {
         ui.showError(mxResources.get('saved') + ' – ' + mxResources.get('draftWriteErr'),String(err),mxResources.get('ok'))
         return false

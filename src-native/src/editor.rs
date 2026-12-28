@@ -1,8 +1,8 @@
-//! The editor has no file access. The page decides whether a close request can proceed.
+//! The page decides whether a close request can proceed.
 use crate::{diagnostic, ipc, open_view, shared_command, Result};
 use serde_json::{json, Value};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -13,13 +13,26 @@ use tao::{
     window::WindowBuilder,
 };
 
-pub fn run(root: &Path) -> Result<ExitCode> {
+pub fn run(root: &Path, path: Option<PathBuf>) -> Result<ExitCode> {
+    let mut files = crate::files::Files::new(path)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()?;
+    let mut picking = false;
     let mut events = EventLoopBuilder::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("draw.io — Preview")
+        .with_title("draw.io")
         .with_inner_size(tao::dpi::LogicalSize::new(1200, 800))
         .build(&events)?;
-    let view = open_view(&window, root, None, 0, &events.create_proxy())?;
+    let proxy = events.create_proxy();
+    let view = open_view(&window, root, None, 0, &proxy)?;
+    let reply = |id, result: std::result::Result<Value, String>| {
+        let message = match result {
+            Ok(value) => json!({"id":id,"result":value}),
+            Err(error) => json!({"id":id,"error":error}),
+        };
+        ipc::send(&view, message, None)
+    };
     diagnostic("native window visible");
     let mut deadline = Some(Instant::now() + Duration::from_secs(30));
     let mut last_id = 0;
@@ -32,6 +45,9 @@ pub fn run(root: &Path) -> Result<ExitCode> {
                     event: WindowEvent::CloseRequested,
                     ..
                 } => {
+                    if picking {
+                        return Ok(false);
+                    }
                     diagnostic("native window close requested");
                     if deadline.is_some() {
                         return Ok(true);
@@ -50,18 +66,33 @@ pub fn run(root: &Path) -> Result<ExitCode> {
                 Event::UserEvent((_, ipc::Message::Closed)) => {
                     return Err("Web content process terminated".into())
                 }
+                Event::UserEvent((_, ipc::Message::Picked(id, save, path))) => {
+                    picking = false;
+                    let entry = path.map(|path| files.select(path, save)).transpose();
+                    reply(id, entry.map(|entry| json!(entry)))?;
+                }
                 Event::UserEvent((_, ipc::Message::Request(body))) => {
-                    let Some((id, request)) = ipc::editor_request(&body, &mut last_id)? else {
+                    let Some((id, mut request)) = ipc::editor_request(&body, &mut last_id)? else {
                         return Ok(false);
                     };
-                    let args = &request["args"];
+                    let args = request["args"].take();
                     let mut close = false;
                     let result = match request["command"].as_str() {
                         Some("ready") => {
                             if deadline.take().is_some() {
                                 diagnostic("native window ready");
                             }
-                            Ok(Value::Null)
+                            Ok(files.ready())
+                        }
+                        Some("pick" | "close_editor") if picking => Err("mx:busy".into()),
+                        Some("pick") if deadline.is_none() => {
+                            match files.pick(args, &window, proxy.clone(), id, &runtime) {
+                                Ok(()) => {
+                                    picking = true;
+                                    return Ok(false);
+                                }
+                                Err(e) => Err(e),
+                            }
                         }
                         Some("set_title") => match args["title"].as_str() {
                             Some(title) if !title.contains('\0') => {
@@ -74,13 +105,12 @@ pub fn run(root: &Path) -> Result<ExitCode> {
                             close = true;
                             Ok(Value::Null)
                         }
-                        command => shared_command(command.unwrap_or_default(), args),
+                        command if deadline.is_none() => {
+                            files.command(command.unwrap_or_default(), args)
+                        }
+                        command => shared_command(command.unwrap_or_default(), &args),
                     };
-                    let reply = match result {
-                        Ok(value) => json!({"id":id,"result":value}),
-                        Err(error) => json!({"id":id,"error":error}),
-                    };
-                    ipc::send(&view, reply, None)?;
+                    reply(id, result)?;
                     return Ok(close);
                 }
                 _ => {}
@@ -103,5 +133,6 @@ pub fn run(root: &Path) -> Result<ExitCode> {
             *flow = ControlFlow::Exit;
         }
     });
+    runtime.shutdown_background();
     outcome.ok_or("Editor closed unexpectedly")?
 }

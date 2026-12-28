@@ -1,10 +1,12 @@
 (() => {
+  const native = window.nativePreview === true
   const rawInvoke = window.desktop.invoke
   async function invoke(command,args) {
     try { return await rawInvoke(command,args) }
     catch (error) {
-      if (typeof error === 'string' && error.startsWith('mx:')) {
-        throw mxResources.get(error.slice(3),null,error)
+      const message = error?.message ?? error
+      if (typeof message === 'string' && message.startsWith('mx:')) {
+        throw mxResources.get(message.slice(3),null,message)
       }
       throw error
     }
@@ -53,6 +55,7 @@
         let payload, content
         return {
           async write(value) {
+            if (native && /\.png$/i.test(name) && typeof value === 'string') throw Error(mxResources.get('unsupportedFormat'))
             if (pdfName(name) && typeof value === 'string') {
               if (editorUi.getCurrentFile()?.fileHandle?.id !== id || !/^\s*<(mxfile|mxGraphModel)\b/.test(value)) {
                 throw new Error(mxResources.get('didYouMeanToExportToPdf'))
@@ -85,43 +88,34 @@
       : purpose === 'export' ? window.desktopExportFilters(ext) : editorUi.createFileSystemFilters(ext)
     return handle(await invoke('pick',{purpose,source:source(),name,filters}))
   }
-  function startPreview(ui) {
-    const graph = ui.editor.graph
+  function installNativeFiles(ui) {
     EditorUi.enableDrafts = false
-    const warning = mxResources.get('drawPrev') + ' — ' + mxResources.get('save') + ' (' + mxResources.get('disabled') + ')'
     ui.smShareBtn?.remove()
     ui.actions.get('share')?.setVisible(false)
-    // Fusion's normal modified status includes a clickable Save link.
-    const file = ui.getCurrentFile()
-    if (file) file.addUnsavedStatus = () => ui.updateStatus(() =>
-      ui.editor.setStatus(mxUtils.htmlEntities(mxResources.get('changesNotSaved'))))
-    const unavailable = () => ui.alert(warning)
-    const picker = async () => { throw new DOMException(warning, 'NotSupportedError') }
-    window.showOpenFilePicker = window.showSaveFilePicker = picker
-    ui.pickFile = ui.saveFile = ui.saveData = ui.openFiles = ui.loadFileSystemEntry = unavailable
-    for (const name of ['new','open','save','saveAs','makeCopy','import','print']) {
+    ui.editor.diagramFileTypes = ui.editor.diagramFileTypes.filter(type =>
+      ['drawio','png','svg'].includes(type.extension))
+    ui.editor.diagramFileTypes.push({description:'diagramXmlDesc', extension:'xml', mimeType:'text/xml'})
+    window.desktopOpenFilters = [{name:'draw.io', extensions:ui.editor.diagramFileTypes.map(type => type.extension)}]
+    for (const name of ['makeCopy','import','print']) {
       const action = ui.actions.get(name)
-      if (action) action.funct = unavailable
+      if (action) action.setVisible(false)
     }
     invoke('local_fonts').then(fonts => { Editor.localFonts = fonts }).catch(report)
-    invoke('set_title', {title:warning}).catch(report)
-
-    const close = () => {
-      if (ui.dialog) return
-      graph.stopEditing(false)
-      const exit = () => invoke('close_editor').catch(report)
-      if (!ui.getCurrentFile()?.isModified()) return exit()
-      // Make Cancel the safe default for Enter and Escape.
-      ui.confirm(mxResources.get('allChangesLost'), null, exit,
-        mxResources.get('cancel'), mxResources.get('discardChanges'))
-    }
-    window.desktop.on('close-requested', close)
-    const action = ui.actions.get('close')
-    if (action) action.funct = close
-    invoke('ready').catch(report)
+    ui.pickFile = () => window.desktopClose(true,null,{})
+    ui.actions.get('open').funct = ui.pickFile
+    ui.actions.get('new').funct = () => window.desktopClose(true)
+    ui.actions.get('close').funct = () => window.desktopClose()
+    window.desktop.on('close-requested', () => window.desktopClose())
+  }
+  function nativeCloseChoice(ui) {
+    return new Promise(resolve => ui.showError(mxResources.get('unsavedChanges'),
+      mxResources.get('allChangesLost'), mxResources.get('cancel'), () => resolve('cancel'), null,
+      mxResources.get('save'), () => resolve('save'),
+      mxResources.get('discardChanges'), () => { ui.hideDialog(); resolve('discard') },
+      440, null, true, () => setTimeout(() => resolve('cancel'),0)))
   }
   window.desktopReady = ui => {
-    if (!window.nativePreview && (!window.desktopCli || !window.cliSvg)) window.installMac(ui,invoke)
+    if (!native && (!window.desktopCli || !window.cliSvg)) window.installMac(ui,invoke)
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {
@@ -161,34 +155,36 @@
     }
     let liveReady = false
     report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
-    if (window.nativePreview === true) return startPreview(ui)
+    if (native) installNativeFiles(ui)
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
     syncTitle()
-    const drafts = window.createDrafts(ui, payload => invoke('snapshot',payload))
+    const drafts = native ? null : window.createDrafts(ui, payload => invoke('snapshot',payload))
     let closing = false
-    let draftTimer
-    // WebKit can suspend timers when another editor covers this window.
-    const tick = () => {
-      if (!closing && EditorUi.draftSaveDelay > 0) drafts.tick()
-    }
-    window.addEventListener('blur',tick)
-    document.addEventListener('visibilitychange',() => { if (document.hidden) tick() })
-    ui.scheduleDrafts = () => {
-      clearInterval(draftTimer)
-      const seconds = mxSettings.getDraftSaveDelay() ?? 5
-      EditorUi.draftSaveDelay = seconds * 1000
-      if (seconds > 0) draftTimer = setInterval(tick, EditorUi.draftSaveDelay)
-    }
-    ui.scheduleDrafts()
-    window.addEventListener('storage', event => {
-      if (event.key === mxSettings.key && event.newValue) {
-        const seconds = JSON.parse(event.newValue).draftSaveDelay ?? 5
-        if (seconds * 1000 === EditorUi.draftSaveDelay) return
-        mxSettings.setDraftSaveDelay(seconds)
-        ui.scheduleDrafts()
+    if (drafts) {
+      let draftTimer
+      // WebKit can suspend timers when another editor covers this window.
+      const tick = () => {
+        if (!closing && EditorUi.draftSaveDelay > 0) drafts.tick()
       }
-    })
+      window.addEventListener('blur',tick)
+      document.addEventListener('visibilitychange',() => { if (document.hidden) tick() })
+      ui.scheduleDrafts = () => {
+        clearInterval(draftTimer)
+        const seconds = mxSettings.getDraftSaveDelay() ?? 5
+        EditorUi.draftSaveDelay = seconds * 1000
+        if (seconds > 0) draftTimer = setInterval(tick, EditorUi.draftSaveDelay)
+      }
+      ui.scheduleDrafts()
+      window.addEventListener('storage', event => {
+        if (event.key === mxSettings.key && event.newValue) {
+          const seconds = JSON.parse(event.newValue).draftSaveDelay ?? 5
+          if (seconds * 1000 === EditorUi.draftSaveDelay) return
+          mxSettings.setDraftSaveDelay(seconds)
+          ui.scheduleDrafts()
+        }
+      })
+    }
     const savePending = window.installDocumentSave(ui,drafts)
     ui.saveLocalFile = async (data, filename, mime, encoded) => {
       let file
@@ -298,7 +294,7 @@
     }
     window.desktopOpen = async entry => {
       const source = handle(entry)
-      if (!foreign(entry.name)) {
+      if (!native && !foreign(entry.name)) {
         try { if (await recover(source)) return }
         catch (error) {
           await invoke('choose_draft',{index:null,restore:false}).catch(report)
@@ -358,7 +354,7 @@
       })
     }
     window.desktopClose = async (keepWindow = false, confirmDiscard = null, open = null) => {
-      if (closing || savePending()) return
+      if (closing || savePending() || (native && ui.dialog)) return
       closing = true
       let paused, selected, draftChoice, recovery
       try {
@@ -367,12 +363,12 @@
         if (file?.savingFile) return
         // DrawioFile replaces lastChanged on every edit, even when already dirty.
         const revision = file?.lastChanged
-        const original = file?.fileHandle
+        let original = file?.fileHandle
         const finish = async (discard = false, replacement = null) => {
           if (file !== ui.getCurrentFile()) return
           if (file?.savingFile || ui.editor.graph.isEditing() || (open && (savePending() || file?.fileHandle !== original)) ||
               file?.lastChanged !== revision || (!discard && file && window.desktopIsUnsaved(file))) {
-            if (EditorUi.draftSaveDelay > 0) await drafts.tick()
+            if (drafts && EditorUi.draftSaveDelay > 0) await drafts.tick()
             return
           }
           if (!keepWindow) {
@@ -401,7 +397,7 @@
             next.addUnsavedStatus()
           }
           await file?.fileHandle?.release?.()
-          if (replacement) await drafts.clear()
+          if (replacement) await drafts?.clear()
           if (draftChoice) {
             const {index,restore} = draftChoice
             await invoke('choose_draft',{index,restore})
@@ -409,26 +405,28 @@
           }
           return true
         }
-        const modified = file && window.desktopIsUnsaved(file)
+        let modified = file && window.desktopIsUnsaved(file)
         if (modified) {
           // An outstanding autosave must not commit changes while the user considers Discard.
           if (file.autosaveThread != null) paused = file
           file.clearAutosave()
-          if (EditorUi.draftSaveDelay > 0) await drafts.checkpoint(file)
-          const choice = confirmDiscard ? await confirmDiscard() : await invoke('close_choice')
+          if (drafts && EditorUi.draftSaveDelay > 0) await drafts.checkpoint(file)
+          const choice = confirmDiscard ? await confirmDiscard() : native ? await nativeCloseChoice(ui) : await invoke('close_choice')
           if (file !== ui.getCurrentFile()) return
           if (choice === 'save') {
             if (!await ui.saveFile(false)) return
-            return await finish()
-          }
-          if (choice !== 'discard') return
+            if (!open) return await finish()
+            original = file.fileHandle
+            modified = false
+          } else if (choice !== 'discard') return
         }
         if (open) {
           if (file !== ui.getCurrentFile() || file?.lastChanged !== revision) return
-          selected = open.path == null ? (await window.showOpenFilePicker())[0]
+          if (open.entry) selected = handle(open.entry)
+          else selected = open.path == null ? (await window.showOpenFilePicker())[0]
             : handle(await invoke('open_recent',{path:open.path}))
           if (!selected) return
-          if (selected.id != null && !foreign(selected.name)) {
+          if (drafts && selected.id != null && !foreign(selected.name)) {
             // Release candidate locks even if reading a chosen draft fails.
             draftChoice = await chooseDraft(selected).catch(async e => {
               await invoke('choose_draft',{index:null,restore:false}).catch(report)
@@ -438,6 +436,7 @@
           const next = draftChoice?.file || await readSelection(selected)
           const data = ui.validateFileData(next.getData())
           if (/^\s*(?:<\?xml[^>]*>\s*)?<mxlibrary\b/.test(data)) {
+            if (native) throw Error(mxResources.get('notADiagramFile'))
             if (foreign(selected.name)) {
               ui.loadLibrary(new LocalLibrary(ui,data,next.getTitle()))
               ui.showSidebar()
@@ -461,7 +460,7 @@
           }
           return await finish(modified,next)
         }
-        await drafts.clear()
+        await drafts?.clear()
         return await finish(modified)
       } catch (e) {
         if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)})
@@ -475,12 +474,16 @@
         }
       }
     }
-    window.installExports(ui)
-    window.installMenu(ui)
-    window.installUrlImport(ui,asUrl,invoke)
-    const syncBusy = window.installSync(ui,handle,invoke)
-    window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
-    window.installLibraries(ui,handle)
+    if (native) {
+      window.installSync(ui,handle,invoke,() => closing || savePending())
+    } else {
+      window.installExports(ui)
+      window.installMenu(ui)
+      window.installUrlImport(ui,asUrl,invoke)
+      const syncBusy = window.installSync(ui,handle,invoke)
+      window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
+      window.installLibraries(ui,handle)
+    }
     invoke('ready').then(async ({entry, draft, copy}) => {
       if (copy) {
         const file = new LocalFile(ui,copy.xml,copy.title,true)
@@ -489,7 +492,8 @@
         file.setModified(true)
         file.addUnsavedStatus()
       }
-      if (entry) await window.desktopOpen(entry)
+      if (entry && native) await window.desktopClose(true,null,{entry})
+      else if (entry) await window.desktopOpen(entry)
       if (draft) await drafts.restore(draft)
       // Normal files finish in openFileHandle after the asynchronous FileReader.
       if (!entry || pdfName(entry.name) || foreign(entry.name)) liveReady = true

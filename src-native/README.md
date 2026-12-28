@@ -1,12 +1,14 @@
-# Native editor preview and command-line export on macOS and Windows x64
+# Native editor and command-line export on macOS and Windows x64
 
 This experimental Rust executable runs the draw.io 33.0.9 editor in a Wry WebView hosted by Tao. It shares the export options, output handling, platform font lookup and vector PDF capture with the Tauri app. It runs independently of Tauri.
 
-## Editor preview
+## Single-window editor
 
-Run without arguments or use `-c` to open one blank Fusion window. You can draw, move shapes, edit labels and zoom. **The preview cannot open or save documents.** Closing a modified drawing lets you cancel or discard changes. There are no recovery drafts. Use the Tauri application for work you need to keep.
+Start without arguments or use `-c` for a blank Fusion window. Pass one local path or use **File → Open**. The editor supports draw.io and XML diagrams, plus PNG and SVG files with embedded diagram data.
 
-The `-x` export path still runs in a hidden window.
+Use **Save** to update a diagram or **Save As** to work on a copy. The editor checks for external changes before writing. If both copies changed, save your edits under a different name to keep both versions. By default, replacing an existing file keeps the previous version in a sibling file named `.$filename.bkp`. This file also contains diagram data.
+
+Save, cancel or discard changes before closing or switching diagrams. Draft recovery, multiple windows and editing diagrams inside PDFs are outside this build. The `-x` export path still runs in a hidden window.
 
 ## Build and run
 
@@ -24,6 +26,7 @@ Use the location of the official draw.io app on your Mac. You can also use a mat
 cargo build --release --locked --manifest-path src-native/Cargo.toml
 exe=src-native/target/release/drawio-native
 "$exe"
+"$exe" "my diagram.drawio"
 "$exe" --help
 "$exe" -x --timeout 8 -o output.svg input.drawio
 "$exe" -x -p 1 -t --width 1600 -o first.png input.drawio
@@ -49,6 +52,7 @@ npm run prepare:web
 npm run check:windows
 cargo build --locked --release --target x86_64-pc-windows-gnu --manifest-path src-native/Cargo.toml
 $exe = 'src-native\target\x86_64-pc-windows-gnu\release\drawio-native.exe'
+& $exe "my diagram.drawio"
 & $exe -x --timeout 20 -o first.svg input.drawio
 node tests/native-window.mjs $exe
 node tests/native-ipc.mjs $exe
@@ -61,7 +65,7 @@ Keep `WebView2Loader.dll` alongside the GNU executable. When moving the binary, 
 
 Page scripts use `window.desktop.invoke(command, args, options)`. The Tauri adapter in `bridge/host.js` forwards the original arguments, including binary buffers and headers. Wry injects its transport before the page loads. For older P1 assets with `desktop.js` and no `host.js`, Wry also supplies the previous `__TAURI__.core.invoke` entry.
 
-The editor handles `ready`, `set_title`, `report`, `local_fonts` and `close_editor`. The page receives `close-requested` before a normal window close. It checks for changes and asks for confirmation when needed.
+The editor receives a document handle from `ready` or the system picker. Use its ID for reads, writes, change detection and refresh. Closing a handle retires its ID. The editor receives `close-requested` before a normal window close.
 
 For exports Wry creates a fresh page per job. It handles `cli_job`, `cli_done`, `report`, `local_fonts` and `capture_pdf`. It sends JSON calls with a per-page request ID. Each promise receives one result or error. Set `options.timeoutMs` for a per-call deadline. The CLI deadline applies to one file. Wry listeners can subscribe with `window.desktop.on('host-ready', handler)` before the load event and call the returned function to unsubscribe. Page closure or a final reply retires outstanding calls and subscriptions.
 
@@ -69,14 +73,18 @@ For exports Wry creates a fresh page per job. It handles `cli_job`, `cli_done`, 
 
 ```sh
 cargo test --locked --manifest-path src-native/Cargo.toml
+cargo build --locked --manifest-path src-native/Cargo.toml
 node --test tests/ipc.mjs tests/policy-sync.mjs
+node tests/native-files.mjs src-native/target/debug/drawio-native src-tauri/target/release/drawio-tauri
 node tests/native-window.mjs
 node tests/native-ipc.mjs
 node tests/cli.mjs src-native/target/release/drawio-native
 node tests/native-svg.mjs "/Applications/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 ```
 
-The window test uses a temporary copy of `dist` to exercise Fusion editing, blocked saving and both close choices in a visible window. The IPC tests cover out-of-order replies in isolated JS contexts and concurrent calls in real WebViews.
+The file test requires a **debug** native executable. It supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
+
+The window test uses a temporary copy of `dist` to exercise editing and the unsaved changes dialog. The IPC tests cover out-of-order replies in isolated JS contexts and concurrent calls in real WebViews.
 
 For the SVG comparison, pass the path of the matching Tauri executable. The optional second argument selects the candidate executable. The third sets an even round count, with zero for correctness checks only.
 

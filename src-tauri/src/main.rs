@@ -8,7 +8,7 @@ mod platform;
 
 use clap::Parser;
 use cli::diagram_path;
-use document::{dialogs, draft, library, Document};
+use document::{dialogs, draft, library, Document, Entry};
 use draft::{Draft, Snapshot};
 #[cfg(target_os = "macos")]
 use platform::macos::{image_menu, menu};
@@ -23,12 +23,6 @@ use std::{
 };
 use tauri::{Manager, State, WebviewWindow};
 
-#[derive(Serialize)]
-struct Entry {
-    id: usize,
-    path: PathBuf,
-    name: String,
-}
 #[derive(Default)]
 struct Files {
     docs: HashMap<usize, Document>,

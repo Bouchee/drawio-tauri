@@ -34,19 +34,27 @@ function exercise() {
       check(visible(panel), 'not visible: '+name)
     }
     check(ui.getCurrentFile() && graph.isEnabled() && !ui.dialog, 'blank editor not ready')
-    for (const command of ['cli_job','pick','write_document']) {
+    for (const command of ['cli_job','snapshot','open_recent']) {
       const error = await window.desktop.invoke(command,{}).then(() => null, e => e.message)
       check(error === 'Unknown command', 'unexpected access to '+command)
     }
     await report('PASS Fusion panels and blank editor')
     const parent = graph.getDefaultParent()
     check(!graph.getChildVertices(parent).length, 'nonempty document')
-    const cell = graph.insertVertex(parent,null,'Box',100,100,120,60)
+    const cell = graph.insertVertex(parent,null,'',100,100,120,60)
     graph.scrollCellToVisible(cell,true)
-    await wait(150)
-    const state = graph.view.getState(cell)
-    const bounds = state.shape.node.getBoundingClientRect()
-    const startX = bounds.x + bounds.width/2, startY = bounds.y + bounds.height/2
+    // Wait for Fusion to finish arranging the canvas before hit-testing the shape.
+    let startX, startY, stable = 0
+    for (let i=0; i<80 && stable<5; i++) {
+      await wait(60)
+      const shape = graph.view.getState(cell).shape.node
+      const bounds = shape.getBoundingClientRect()
+      const x = bounds.x + bounds.width/2, y = bounds.y + bounds.height/2
+      stable = x === startX && y === startY && shape.contains(document.elementFromPoint(x,y)) ? stable+1 : 0
+      startX = x
+      startY = y
+    }
+    check(stable === 5, 'no stable hit target for drag')
     const start = cell.geometry.clone()
     const mouse = (type,x,y) => {
       const pressed = type !== 'up'
@@ -81,25 +89,24 @@ function exercise() {
     check(graph.view.getState(cell).shape.node.isConnected && graph.container.textContent.includes('窗口验证') &&
       mxUtils.getXml(ui.editor.getGraphXml()).includes('窗口验证'), 'edited label not rendered or serialized')
     check(ui.getCurrentFile().isModified(), 'edit was lost')
-    check(!document.querySelector('.geSmShareBtn, .geSmUnsavedSave'), 'unavailable controls')
+    check(!document.querySelector('.geSmShareBtn'), 'unavailable controls')
     await report('PASS shape drag, label and zoom')
-    let warning
-    const alert = ui.alert
-    ui.alert = msg => {warning = msg}
-    ui.actions.get('save').funct()
-    ui.alert = alert
-    check(warning && ui.getCurrentFile().isModified(), 'saving was not blocked')
+    for (const name of ['open','save','saveAs']) {
+      check(ui.actions.get(name)?.isEnabled(), 'disabled file command '+name)
+    }
     const answer = async label => {
       window.desktop.receive({event:'close-requested'})
       await wait(150)
-      const button = [...document.querySelectorAll('button')].find(b => visible(b) && b.textContent.trim()===mxResources.get(label))
+      const buttons = [...document.querySelectorAll('button')].filter(visible)
+      check(buttons.some(b => b.textContent.trim()===mxResources.get('save')), 'missing Save on close')
+      const button = buttons.find(b => b.textContent.trim()===mxResources.get(label))
       check(button && ui.dialog, 'missing close dialog action '+label)
       button.click()
     }
     await answer('cancel')
     await wait(150)
     check(!ui.dialog && ui.getCurrentFile().isModified() && graph.getModel().contains(cell),'cancel discarded edit')
-    await report('PASS blocked save and cancelled close')
+    await report('PASS file actions and cancelled close')
     await answer('discardChanges')
   }
 }
@@ -117,7 +124,7 @@ try {
   if (result.error) throw result.error
   assert.equal(result.status,0)
   assert.doesNotMatch(result.stderr,/FAIL preview/)
-  assert.match(result.stderr,/PASS blocked save and cancelled close/)
+  assert.match(result.stderr,/PASS file actions and cancelled close/)
 } finally {
   rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200})
 }

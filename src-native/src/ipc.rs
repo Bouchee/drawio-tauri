@@ -10,6 +10,7 @@ use wry::{http::Request, PageLoadEvent, WebView, WebViewBuilder};
 pub type Proxy = EventLoopProxy<(usize, Message)>;
 
 pub enum Message {
+    Picked(u64, bool, Option<std::path::PathBuf>),
     Pdf(u64, std::result::Result<String, String>),
     Ready,
     Request(String),

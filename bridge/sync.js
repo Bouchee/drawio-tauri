@@ -1,7 +1,7 @@
-window.installSync = (ui, handle,invoke) => {
+window.installSync = (ui, handle,invoke,blocked) => {
   const graph = ui.editor.graph
   const fail = error => ui.handleError({message: String(error?.message || error)})
-  const active = file => ui.getCurrentFile() === file && !file.savingFile && !ui.dialog && !graph.isEditing() && !graph.isMouseDown
+  const active = file => !blocked?.() && ui.getCurrentFile() === file && !file.savingFile && !ui.dialog && !graph.isEditing() && !graph.isMouseDown
   let busy = false
   let warned
 
@@ -12,21 +12,23 @@ window.installSync = (ui, handle,invoke) => {
     ui.scheduleAppMenuUpdate?.()
   }).catch(fail)
   ui.editor.addListener('fileLoaded',() => {
-    refresh()
+    if (!window.nativePreview) refresh()
     const file = ui.getCurrentFile()
     if (file?.recordOwnState && !file.ownStateHashes) {
       file.recordOwnState()
       file.addListener('contentChanged', () => file.recordOwnState())
     }
   })
-  window.addEventListener('focus',refresh)
-  refresh()
-  window.installRecentMenu.call(ui.menus,{
-    getRecent: () => paths.map(window.recentEntry),
-    resetRecent: () => invoke('clear_recent').then(refresh).catch(fail),
-    // The host checks for unsaved edits again after opening the handle.
-    openRecent: path => ui.openRecent(path).catch(fail)
-  })
+  if (!window.nativePreview) {
+    window.addEventListener('focus',refresh)
+    refresh()
+    window.installRecentMenu.call(ui.menus,{
+      getRecent: () => paths.map(window.recentEntry),
+      resetRecent: () => invoke('clear_recent').then(refresh).catch(fail),
+      // The host checks for unsaved edits again after opening the handle.
+      openRecent: path => ui.openRecent(path).catch(fail)
+    })
+  }
   async function read(source) {
     const result = /\.pdf$/i.test(source.name)
       ? await window.readDesktopFile(source)
