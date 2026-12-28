@@ -112,7 +112,6 @@
       const action = ui.actions.get(name)
       if (action) action.setVisible(false)
     }
-    invoke('local_fonts').then(fonts => { Editor.localFonts = fonts }).catch(report)
     ui.pickFile = () => window.desktopClose(true,null,{})
     ui.actions.get('open').funct = ui.pickFile
     ui.actions.get('new').funct = () => invoke('new_window',{copy:null}).catch(report)
@@ -149,7 +148,7 @@
       440, null, true, () => setTimeout(() => resolve('cancel'),0)))
   }
   window.desktopReady = ui => {
-    if (!native && (!window.desktopCli || !window.cliSvg)) window.installMac(ui,invoke)
+    if (!window.desktopCli || (!native && !window.cliSvg)) window.installMac(ui,invoke)
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {

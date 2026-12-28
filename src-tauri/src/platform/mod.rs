@@ -1,3 +1,5 @@
+mod links;
+use links::allowed;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 pub(crate) mod placement;
@@ -71,33 +73,12 @@ pub fn build(
     Ok(())
 }
 
-fn allowed(url: &Url) -> bool {
-    matches!(url.scheme(), "https" | "http" | "mailto")
-        && url.username().is_empty()
-        && url.password().is_none()
-}
-
-// The renderer selects a locale, never the wording of a native confirmation.
 fn prompt_title(window: &WebviewWindow, language: &str, key: &str) -> Result<String, String> {
     let resources = window.app_handle().asset_resolver();
-    let lookup = |path| {
+    links::prompt_title(language, key, |path| {
         let file = resources.get(path)?;
-        std::str::from_utf8(file.bytes())
-            .ok()?
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once('=')?;
-                (name == key && !value.is_empty()).then(|| value.to_owned())
-            })
-    };
-    let locale = language.to_ascii_lowercase();
-    let valid = !locale.is_empty() && locale.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
-    if valid && locale != "en" {
-        if let Some(text) = lookup(format!("resources/dia_{locale}.txt")) {
-            return Ok(text);
-        }
-    }
-    lookup("resources/dia.txt".into()).ok_or_else(|| "mx:cannotLoad".into())
+        std::str::from_utf8(file.bytes()).ok().map(str::to_owned)
+    })
 }
 
 #[tauri::command]
@@ -117,31 +98,9 @@ pub async fn open_external(
         .show()
         .await;
     if choice == rfd::MessageDialogResult::Ok {
-        #[cfg(windows)]
-        windows::shell_open(url.as_str())?;
-        #[cfg(target_os = "macos")]
-        Command::new("/usr/bin/open")
-            .arg(url.as_str())
-            .status()
-            .map_err(|e| e.to_string())?
-            .success()
-            .then_some(())
-            .ok_or("mx:cannotOpenFile")?;
+        links::open(&url)?;
     }
     Ok(())
-}
-
-#[test]
-fn link_policy() {
-    for (value, ok) in [
-        ("https://example.org", true),
-        ("mailto:test@example.org", true),
-        ("https://user@host", false),
-        ("file:///tmp/example", false),
-        ("javascript:alert(1)", false),
-    ] {
-        assert_eq!(allowed(&Url::parse(value).unwrap()), ok);
-    }
 }
 
 #[tauri::command]

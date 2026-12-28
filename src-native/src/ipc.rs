@@ -18,6 +18,8 @@ pub enum Message {
     Quit,
     #[cfg(target_os = "macos")]
     Menu(String),
+    ConfirmedLink(u64, url::Url),
+    LinkFinished(u64, std::result::Result<(), String>),
     Picked(u64, crate::files::Purpose, Option<std::path::PathBuf>),
     Pdf(u64, std::result::Result<String, String>),
     Ready,

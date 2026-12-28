@@ -313,7 +313,9 @@ impl Page {
             Message::Open(_) | Message::SaveImage => return Err("Unexpected editor request".into()),
             #[cfg(target_os = "macos")]
             Message::Quit | Message::Menu(_) => return Err("Unexpected quit request".into()),
-            Message::Picked(..) => return Err("Unexpected editor dialog".into()),
+            Message::Picked(..) | Message::ConfirmedLink(..) | Message::LinkFinished(..) => {
+                return Err("Unexpected editor dialog".into())
+            }
             Message::Closed => return Err("Web content process terminated".into()),
             Message::Delivered(accepted) => {
                 let data = self
@@ -598,6 +600,13 @@ mod tests {
             )
         };
         assert!(matches!(call("unused", json!({}))?, Reply::Reject(_)));
+        assert!(matches!(
+            call(
+                "open_external",
+                json!({"url":"https://example.invalid/", "language":"en"})
+            )?,
+            Reply::Reject(_)
+        ));
         assert!(matches!(call("report", json!({}))?, Reply::Reject(_)));
         assert!(matches!(
             call("report", json!({"message":"ok"}))?,

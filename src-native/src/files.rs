@@ -344,7 +344,7 @@ impl Files {
             let isolated = self.picks.is_some();
             #[cfg(not(debug_assertions))]
             let isolated = false;
-            if !isolated && !crate::editor::image_window_focused(window) {
+            if !isolated && !crate::editor::window_focused(window) {
                 return Err("mx:busy".into());
             }
         }

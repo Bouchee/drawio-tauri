@@ -18,6 +18,12 @@ macOS uses the system menu bar for the focused editor. Windows uses the Fusion m
 
 When editing a label, Undo stops at the beginning of its text history. Finish editing the label to undo changes to the diagram. Interface Size adjusts the WebView separately from the canvas zoom.
 
+## Links and fonts
+
+Links to pages and shapes stay inside the diagram. For HTTP, HTTPS and mailto links, check the address in the system dialog before choosing OK. Cancel keeps the link closed. URLs with credentials are rejected.
+
+Returning to an editor window refreshes its local font choices. An open font picker keeps your typed text. If the refresh fails, the last available list stays in use.
+
 ## Scrolling and image menus
 
 By default, the mouse wheel zooms the canvas. Hold Alt to scroll vertically or Shift to scroll horizontally. Precision scrolling pans the canvas. macOS supplies the device precision flag. Windows uses Fusion's gesture detection, so the result depends on the device driver.
@@ -108,6 +114,7 @@ node tests/native-window.mjs
 node tests/native-recovery.mjs src-native/target/debug/drawio-native
 node tests/native-menu.mjs src-native/target/debug/drawio-native
 node tests/native-clipboard.mjs src-native/target/debug/drawio-native
+node tests/native-links.mjs src-native/target/debug/drawio-native
 node tests/native-pointer.mjs src-native/target/debug/drawio-native
 node tests/native-ipc.mjs
 node tests/cli.mjs src-native/target/release/drawio-native
@@ -115,6 +122,8 @@ node tests/native-svg.mjs "/Applications/draw.io Tauri.app/Contents/MacOS/drawio
 ```
 
 The menu, file and recovery tests require a **debug** native executable. The recovery test terminates its own isolated editor process after verifying draft writes, then restarts it. Each test supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
+
+The links test intercepts external requests in a temporary editor and checks navigation and the font picker. Verify the system confirmation and browser separately with a loopback URL.
 
 The pointer test uses synthetic events, a temporary profile and a picker queue. Check physical wheel and trackpad behavior separately, including the first gesture after switching windows.
 

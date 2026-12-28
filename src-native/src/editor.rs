@@ -19,7 +19,11 @@ use tao::{
     window::{Window, WindowBuilder},
 };
 use tokio::runtime::Runtime;
+use url::Url;
 use wry::WebView;
+
+#[path = "../../src-tauri/src/platform/links.rs"]
+mod links;
 
 #[cfg(target_os = "macos")]
 #[path = "../../src-tauri/src/platform/macos/clipboard.rs"]
@@ -37,11 +41,11 @@ struct Editor {
     #[cfg(windows)]
     image_token: Option<std::num::NonZeroU32>,
     deadline: Option<Instant>,
-    picking: bool,
+    dialog: Option<u64>,
     last_id: u64,
 }
 
-pub(crate) fn image_window_focused(window: &Window) -> bool {
+pub(crate) fn window_focused(window: &Window) -> bool {
     #[cfg(target_os = "macos")]
     {
         window.is_focused()
@@ -56,6 +60,38 @@ pub(crate) fn image_window_focused(window: &Window) -> bool {
                 == window.hwnd()
         }
     }
+}
+
+fn external_url(args: &Value) -> std::result::Result<Url, String> {
+    args["url"]
+        .as_str()
+        .filter(|raw| !raw.contains(char::is_control))
+        .and_then(|raw| Url::parse(raw).ok())
+        .filter(|url| links::allowed(url) && url.host_str() != Some("tauri.localhost"))
+        .ok_or_else(|| "mx:invalidPublicUrl".into())
+}
+
+#[test]
+fn external_link_requires_a_public_target() {
+    for raw in [
+        "relative/page",
+        "#page",
+        "http://tauri.localhost/index.html",
+        "https://user@host",
+        "file:///tmp/test",
+        "http://example.org\n",
+    ] {
+        assert_eq!(
+            external_url(&json!({"url":raw})).unwrap_err(),
+            "mx:invalidPublicUrl"
+        );
+    }
+    assert_eq!(
+        external_url(&json!({"url":"HTTP://LOCALHOST:80/a b"}))
+            .unwrap()
+            .as_str(),
+        "http://localhost/a%20b"
+    );
 }
 
 impl Editor {
@@ -116,7 +152,7 @@ impl Desktop<'_> {
                 #[cfg(windows)]
                 image_token: None,
                 deadline: Some(Instant::now() + Duration::from_secs(30)),
-                picking: false,
+                dialog: None,
                 last_id: 0,
             },
         );
@@ -128,7 +164,7 @@ impl Desktop<'_> {
     fn quit(&mut self, first: usize) -> Result<()> {
         if self.quitting.is_none() {
             let editor = &self.windows[&first];
-            if editor.deadline.is_none() && !editor.picking {
+            if editor.deadline.is_none() && editor.dialog.is_none() {
                 editor.request_close()?;
                 self.quitting = Some(first);
             }
@@ -154,14 +190,30 @@ impl Desktop<'_> {
         };
         let body = match message {
             Message::Closed => return Err("Web content process terminated".into()),
-            Message::Picked(id, purpose, path) => {
-                editor.picking = false;
+            // Recheck the owner and pending request before handing anything to the OS.
+            Message::ConfirmedLink(id, url) if editor.dialog == Some(id) => {
+                let proxy = self.proxy.clone();
+                self.runtime.spawn_blocking(move || {
+                    let result = links::open(&url).map_err(|_| "mx:cannotOpenFile".to_owned());
+                    let _ = proxy.send_event((key, Message::LinkFinished(id, result)));
+                });
+                return Ok(());
+            }
+            Message::LinkFinished(id, result) if editor.dialog == Some(id) => {
+                editor.dialog = None;
+                return editor.reply(id, result.map(|_| Value::Null));
+            }
+            Message::Picked(id, purpose, path) if editor.dialog == Some(id) => {
+                editor.dialog = None;
                 let result = editor.files.finish_pick(path, purpose);
                 return editor.reply(id, result);
             }
             #[cfg(target_os = "macos")]
             Message::Menu(command) => {
-                if editor.picking || !editor.window.is_focused() || !editor.menu.accepts(&command) {
+                if editor.dialog.is_some()
+                    || !editor.window.is_focused()
+                    || !editor.menu.accepts(&command)
+                {
                     return Ok(());
                 }
                 let result = match command.as_str() {
@@ -184,9 +236,9 @@ impl Desktop<'_> {
                 let Some(token) = editor.image_token.take() else {
                     return Ok(());
                 };
-                if !editor.picking
+                if editor.dialog.is_none()
                     && editor.deadline.is_none()
-                    && image_window_focused(&editor.window)
+                    && window_focused(&editor.window)
                 {
                     if let Err(error) = editor
                         .view
@@ -256,7 +308,8 @@ impl Desktop<'_> {
             #[cfg(target_os = "macos")]
             Some("copy_png") => {
                 use base64::{engine::general_purpose::STANDARD, Engine};
-                if editor.picking || (!editor.window.is_focused() && !clipboard::private()) {
+                if editor.dialog.is_some() || (!editor.window.is_focused() && !clipboard::private())
+                {
                     Err("mx:busy".into())
                 } else {
                     args["data"]
@@ -266,8 +319,43 @@ impl Desktop<'_> {
                         .map(|bytes| Value::String(STANDARD.encode(bytes)))
                 }
             }
-            Some("pick" | "close_editor" | "quit_editors" | "new_window") if editor.picking => {
+            Some("pick" | "open_external" | "close_editor" | "quit_editors" | "new_window")
+                if editor.dialog.is_some() =>
+            {
                 Err("mx:busy".into())
+            }
+            Some("open_external") => {
+                let url = match external_url(&args) {
+                    Ok(url) => url,
+                    Err(error) => return editor.reply(id, Err(error)),
+                };
+                if self.quitting.is_some() || !window_focused(&editor.window) {
+                    return editor.reply(id, Err("mx:busy".into()));
+                }
+                let language = args["language"].as_str().unwrap_or_default();
+                let title = match links::prompt_title(language, "openLink", |path| {
+                    std::fs::read_to_string(self.root.join(path)).ok()
+                }) {
+                    Ok(title) => title,
+                    Err(error) => return editor.reply(id, Err(error)),
+                };
+                editor.dialog = Some(id);
+                let answer = rfd::AsyncMessageDialog::new()
+                    .set_parent(&editor.window)
+                    .set_title(title)
+                    .set_description(url.as_str())
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                let proxy = self.proxy.clone();
+                self.runtime.spawn(async move {
+                    let message = if answer.await == rfd::MessageDialogResult::Ok {
+                        Message::ConfirmedLink(id, url)
+                    } else {
+                        Message::LinkFinished(id, Ok(()))
+                    };
+                    let _ = proxy.send_event((key, message));
+                });
+                return Ok(());
             }
             Some("pick") => match editor.files.pick(
                 args,
@@ -277,7 +365,7 @@ impl Desktop<'_> {
                 self.runtime,
             ) {
                 Ok(()) => {
-                    editor.picking = true;
+                    editor.dialog = Some(id);
                     return Ok(());
                 }
                 Err(e) => Err(e),
@@ -405,7 +493,7 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
                             }
                         }
                         WindowEvent::CloseRequested
-                            if !editor.picking && desktop.quitting.is_none() =>
+                            if editor.dialog.is_none() && desktop.quitting.is_none() =>
                         {
                             if editor.deadline.is_some() {
                                 desktop.windows.remove(&key);
@@ -422,7 +510,9 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
                 }
             }
             Event::MainEventsCleared => {
-                if !desktop.windows.values().any(|w| w.picking) && desktop.quitting.is_none() {
+                if !desktop.windows.values().any(|w| w.dialog.is_some())
+                    && desktop.quitting.is_none()
+                {
                     let mut recovered = recovery.take().unwrap_or_default();
                     if !startup.is_empty() {
                         startup.clear();
