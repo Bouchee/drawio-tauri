@@ -1,12 +1,4 @@
-window.installMenu = ui => {
-  const windows = location.hostname === 'tauri.localhost'
-  const graph = ui.editor.graph
-  const invoke = window.desktop.invoke
-  const editingText = () => {
-    const el = document.activeElement
-    return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
-  }
-  const openWindow = (command,args) => invoke(command,args).catch(error => ui.handleError({message: String(error)}))
+function installTauriActions(ui,windows,openWindow) {
   // The Windows desktop File menu closes the document, not the window.
   const confirmDiscard = () => new Promise(resolve => ui.confirm(
     mxResources.get('allChangesLost'), () => resolve('cancel'), () => resolve('discard'),
@@ -18,26 +10,7 @@ window.installMenu = ui => {
   ui.actions.get('close').funct = () => window.desktopClose(true, windows ? confirmDiscard : null)
   ui.actions.addAction('exit', () => openWindow('quit_editors'))
   ui.openDevTools = () => openWindow('developer_tools')
-  const fullscreen = ui.actions.get('fullscreen')
-  let active = false
-  const syncFullscreen = toggle => invoke('editor_fullscreen',{toggle})
-    .then(value => { active = value })
-    .catch(error => ui.handleError({message:String(error)}))
-  fullscreen.visible = true
-  fullscreen.funct = () => syncFullscreen(true)
-  fullscreen.setSelectedCallback(() => active)
-  window.addEventListener('resize', () => syncFullscreen(false))
-  syncFullscreen(false)
-  let zoom = window.initialInterfaceZoom ?? 1
-  const scaleTo = direction => {
-    const scale = window.desktopMenus.getZoomFactor(zoom,direction)
-    zoom = scale
-    return invoke('interface_zoom',{scale}).catch(error => ui.handleError({message:String(error)}))
-  }
-  ui.desktopZoomIn = () => scaleTo(1)
-  ui.desktopZoomOut = () => scaleTo(-1)
-  ui.desktopResetZoom = () => scaleTo(0)
-  window.installDesktopActions.call(ui,ui,windows,() => openWindow('new_window'))
+  window.installDesktopActions.call(ui,ui,() => openWindow('new_window'))
   ui.actions.get('import').funct = async () => {
     const current = ui.getCurrentFile()
     if (!current) return
@@ -61,6 +34,46 @@ window.installMenu = ui => {
       if (error?.name !== 'AbortError') ui.handleError({message:String(error)})
     } finally { await handle?.release() }
   }
+}
+
+window.installMenu = (ui,busy) => {
+  const native = window.nativePreview === true
+  const windows = location.hostname === 'tauri.localhost'
+  const graph = ui.editor.graph
+  const invoke = window.desktop.invoke
+  const editingText = () => {
+    const el = document.activeElement
+    return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
+  }
+  const openWindow = (command,args) => invoke(command,args).catch(error => ui.handleError({message: String(error)}))
+  if (!native) installTauriActions(ui,windows,openWindow)
+  if (windows) window.installDesktopFileKeys(ui)
+  // Fusion falls back to undoing the diagram when the label has no text undo left.
+  const undo = ui.actions.get('undo')
+  const undoDiagram = undo.funct
+  undo.funct = function() {
+    if (graph.isEditing()) return document.execCommand('undo')
+    return undoDiagram.apply(this,arguments)
+  }
+  const fullscreen = ui.actions.get('fullscreen')
+  let active = false
+  const syncFullscreen = toggle => invoke('editor_fullscreen',{toggle})
+    .then(value => { active = value })
+    .catch(error => ui.handleError({message:String(error)}))
+  fullscreen.visible = true
+  fullscreen.funct = () => syncFullscreen(true)
+  fullscreen.setSelectedCallback(() => active)
+  window.addEventListener('resize', () => syncFullscreen(false))
+  syncFullscreen(false)
+  let zoom = window.initialInterfaceZoom ?? 1
+  const scaleTo = direction => {
+    const scale = window.desktopMenus.getZoomFactor(zoom,direction)
+    zoom = scale
+    return invoke('interface_zoom',{scale}).catch(error => ui.handleError({message:String(error)}))
+  }
+  ui.desktopZoomIn = () => scaleTo(1)
+  ui.desktopZoomOut = () => scaleTo(-1)
+  ui.desktopResetZoom = () => scaleTo(0)
   // WebKit omits the desktop rotation shortcut for Safari.
   if (!windows) ui.actions.get('turn').shortcut = Editor.ctrlKey + '+R'
   const menus = ui.menus
@@ -82,21 +95,28 @@ window.installMenu = ui => {
         })
       }
     })
+    if (busy) {
+      const blocked = ui.isAppMenuBlocked.bind(ui)
+      ui.isAppMenuBlocked = () => busy() || blocked()
+    }
   }
   window.installDesktopFileMenu.call(menus,ui)
   const settings = () => ['simpleSettings','configuration'].map(id => ui.actions.get(id))
     .find(action => action?.isVisible() && action.isEnabled())
   window.desktopMenu = command => {
+    if (typeof command !== 'string') return
     if (command.includes('/')) {
+      if (windows) return
       const [group,key] = command.split('/')
       return window.activateMenuItem({id:command,command:window.desktopMenus.getEditCommand(group,key)})
     }
     if (editingText() && ['undo','redo','selectAll'].includes(command)) return document.execCommand(command)
-    if (ui.dialog) return
+    if (ui.dialog || busy?.()) return
     if (command === 'settings') return settings()?.funct()
-    if (command === 'new') return openWindow('new_window')
+    if (!native && command === 'new') return openWindow('new_window')
     const action = ui.actions.get(command)
-    if (action?.isEnabled()) return action.funct()
+    if (native && (!action?.isVisible?.() || menus.hiddenMenuItems?.[command])) return
+    if (action?.isEnabled?.()) return action.funct()
   }
 
   if (windows) {
@@ -109,12 +129,14 @@ window.installMenu = ui => {
       })
     }
   } else {
-    // The Tauri menu bar is shared by windows. Return ownership even if this tree did not change.
+    // The Mac menu bar is shared by windows. Return ownership even if this tree did not change.
     window.addEventListener('focus',() => { ui.lastAppMenu = null })
     ui.installAppMenu()
     ui.addListener('languageChanged',() => ui.scheduleAppMenuUpdate())
     for (const event of ['showDialog','hideDialog']) ui.editor.addListener(event,() => ui.scheduleAppMenuUpdate())
   }
+
+  if (native) return
 
   // Use the editor's copyAsImage action and renderer. Only the final PNG write
   // needs AppKit when WKWebView has lost the keyboard gesture.

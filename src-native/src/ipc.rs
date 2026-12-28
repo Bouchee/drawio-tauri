@@ -14,6 +14,8 @@ pub enum Message {
     Open(Vec<std::path::PathBuf>),
     #[cfg(target_os = "macos")]
     Quit,
+    #[cfg(target_os = "macos")]
+    Menu(String),
     Picked(u64, bool, Option<std::path::PathBuf>),
     Pdf(u64, std::result::Result<String, String>),
     Ready,

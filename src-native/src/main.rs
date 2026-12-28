@@ -7,6 +7,8 @@ mod ipc;
 #[cfg(target_os = "macos")]
 #[path = "../../src-tauri/src/export/macos.rs"]
 mod macos;
+#[cfg(target_os = "macos")]
+mod menu;
 #[path = "../../src-tauri/src/cli/plan.rs"]
 mod plan;
 #[cfg(windows)]
@@ -300,7 +302,7 @@ impl Page {
             #[cfg(windows)]
             Message::Open(_) => return Err("Unexpected editor request".into()),
             #[cfg(target_os = "macos")]
-            Message::Quit => return Err("Unexpected quit request".into()),
+            Message::Quit | Message::Menu(_) => return Err("Unexpected quit request".into()),
             Message::Picked(..) => return Err("Unexpected editor dialog".into()),
             Message::Closed => return Err("Web content process terminated".into()),
             Message::Delivered(accepted) => {

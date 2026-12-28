@@ -26,6 +26,8 @@ struct Editor {
     view: WebView,
     window: Window,
     files: Files,
+    #[cfg(target_os = "macos")]
+    menu: crate::menu::State,
     deadline: Option<Instant>,
     picking: bool,
     last_id: u64,
@@ -80,6 +82,8 @@ impl Desktop<'_> {
                 view,
                 window,
                 files,
+                #[cfg(target_os = "macos")]
+                menu: Default::default(),
                 deadline: Some(Instant::now() + Duration::from_secs(30)),
                 picking: false,
                 last_id: 0,
@@ -124,6 +128,25 @@ impl Desktop<'_> {
                 let entry = path.map(|path| editor.files.select(path, save)).transpose();
                 return editor.reply(id, entry.map(|v| json!(v)));
             }
+            #[cfg(target_os = "macos")]
+            Message::Menu(command) => {
+                if editor.picking || !editor.window.is_focused() || !editor.menu.accepts(&command) {
+                    return Ok(());
+                }
+                let result = match command.as_str() {
+                    "quit" => self.quit(key),
+                    "close" if self.quitting.is_some() => return Ok(()),
+                    "close" => editor.request_close(),
+                    _ => editor
+                        .view
+                        .evaluate_script(&format!("window.desktopMenu?.({})", json!(command)))
+                        .map_err(Into::into),
+                };
+                if let Err(e) = result {
+                    eprintln!("Menu dispatch failed: {e}");
+                }
+                return Ok(());
+            }
             Message::Request(body) => body,
             _ => return Ok(()),
         };
@@ -144,6 +167,28 @@ impl Desktop<'_> {
                     Ok(Value::Null)
                 }
                 _ => Err("Invalid title".into()),
+            },
+            #[cfg(target_os = "macos")]
+            Some("update_menu") => editor.menu.update(key, args, editor.window.is_focused()),
+            Some("editor_fullscreen") => match args["toggle"].as_bool() {
+                Some(toggle) => {
+                    let active = editor.window.fullscreen().is_some();
+                    if toggle {
+                        editor.window.set_fullscreen(
+                            (!active).then_some(tao::window::Fullscreen::Borderless(None)),
+                        );
+                    }
+                    Ok(Value::Bool(active ^ toggle))
+                }
+                None => Err("Invalid fullscreen request".into()),
+            },
+            Some("interface_zoom") => match args["scale"].as_f64() {
+                Some(scale) if (0.25..=5.0).contains(&scale) => editor
+                    .view
+                    .zoom(scale)
+                    .map(|_| Value::Null)
+                    .map_err(|e| e.to_string()),
+                _ => Err("Invalid interface zoom".into()),
             },
             cmd if editor.deadline.is_some() => shared_command(cmd.unwrap_or_default(), &args),
             Some("pick" | "close_editor" | "quit_editors" | "new_window") if editor.picking => {
@@ -211,7 +256,10 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     };
     #[cfg(target_os = "macos")]
-    intercept_quit(proxy.clone())?;
+    {
+        intercept_quit(proxy.clone())?;
+        crate::menu::listen(proxy.clone());
+    }
     let mut desktop = Desktop {
         root,
         runtime: &runtime,
@@ -270,10 +318,16 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
             } => {
                 if let Some((&key, editor)) = desktop
                     .windows
-                    .iter()
+                    .iter_mut()
                     .find(|(_, w)| w.window.id() == window_id)
                 {
                     match event {
+                        #[cfg(target_os = "macos")]
+                        WindowEvent::Focused(true) if editor.window.is_focused() => {
+                            if let Err(e) = editor.menu.focus() {
+                                eprintln!("Menu activation failed: {e}");
+                            }
+                        }
                         WindowEvent::CloseRequested
                             if !editor.picking && desktop.quitting.is_none() =>
                         {

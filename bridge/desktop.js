@@ -2,6 +2,8 @@
   const native = window.nativePreview === true
   const rawInvoke = window.desktop.invoke
   async function invoke(command,args) {
+    // Publish the blocked menu before the picker takes focus.
+    if (native && command === 'pick') editorUi?.updateAppMenu?.()
     try { return await rawInvoke(command,args) }
     catch (error) {
       const message = error?.message ?? error
@@ -107,6 +109,25 @@
     ui.actions.get('new').funct = () => invoke('new_window',{copy:null}).catch(report)
     ui.actions.get('close').funct = () => window.desktopClose()
     ui.actions.addAction('exit', () => invoke('quit_editors').catch(report))
+    ui.actions.get('new').shortcut = Editor.ctrlKey + '+N'
+    ui.actions.get('open').shortcut = Editor.ctrlKey + '+O'
+    // Keep services without a native handler out of both Fusion and the system menu.
+    ui.menus.hiddenMenuItems = {...ui.menus.hiddenMenuItems, openRecent:true, newLibrary:true,
+      openLibrary:true, openLibraryFrom:true, plugins:true, openDevTools:true, exportAs:true,
+      simpleExport:true, quickStart:true, website:true, support:true}
+    if (mxClient.IS_WIN) {
+      for (const [name,code,shortcut] of [['close',87,'Ctrl+W'],['exit',81,'Ctrl+Q'],['fullscreen',122,'F11']]) {
+        ui.actions.get(name).shortcut = shortcut
+        ui.keyHandler.bindAction(code,name !== 'fullscreen',name)
+      }
+      // Fusion's File button builds the diagram menu instead of the desktop File menu.
+      const diagram = ui.menus.get('diagram')
+      const build = diagram.funct
+      diagram.funct = function(menu,parent) {
+        build.apply(this,arguments)
+        ui.menus.addMenuItem(menu,'exit',parent)
+      }
+    }
     window.desktop.on('close-requested', async () => {
       if (!await window.desktopClose()) await invoke('cancel_close').catch(report)
     })
@@ -485,7 +506,9 @@
       }
     }
     if (native) {
-      window.installSync(ui,handle,invoke,() => closing || savePending())
+      const busy = () => closing || savePending()
+      window.installMenu(ui,busy)
+      window.installSync(ui,handle,invoke,busy)
     } else {
       window.installExports(ui)
       window.installMenu(ui)

@@ -12,6 +12,12 @@ Save, cancel or discard changes before closing or switching diagrams. During qui
 
 The macOS app bundle receives document URLs through Launch Services. On Windows, later launches forward local paths to the same executable, asset directory and profile in the current logon session. Opening a file again creates another window. The `-x` export path runs independently in a hidden window. This build does not register file associations or edit PDF documents.
 
+## Menus and shortcuts
+
+macOS uses the system menu bar for the focused editor. Windows uses the Fusion menu inside each window. Use Command on macOS and Ctrl on Windows with N, O, S, Shift+S, W or Q to create, open, save, save as, close or quit. The View menu switches full screen on macOS. Use F11 on Windows.
+
+When editing a label, Undo stops at the beginning of its text history. Finish editing the label to undo changes to the diagram. Interface Size adjusts the WebView separately from the canvas zoom.
+
 ## Draft recovery
 
 The editor checks for changes every five seconds by default and when a window loses focus. A crash can still lose edits made since the last successful snapshot. After an interruption, reopen a saved diagram to review its draft. Untitled drafts open in separate windows at startup. Review the recovered contents before saving. A live window keeps its own draft locked. Unreadable drafts remain on disk.
@@ -86,12 +92,15 @@ node --test tests/ipc.mjs tests/policy-sync.mjs
 node tests/native-files.mjs src-native/target/debug/drawio-native src-tauri/target/release/drawio-tauri
 node tests/native-window.mjs
 node tests/native-recovery.mjs src-native/target/debug/drawio-native
+node tests/native-menu.mjs src-native/target/debug/drawio-native
 node tests/native-ipc.mjs
 node tests/cli.mjs src-native/target/release/drawio-native
 node tests/native-svg.mjs "/Applications/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 ```
 
-The file and recovery tests require a **debug** native executable. The recovery test terminates its own isolated editor process after verifying draft writes, then restarts it. Each test supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
+The menu, file and recovery tests require a **debug** native executable. The recovery test terminates its own isolated editor process after verifying draft writes, then restarts it. Each test supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
+
+The menu test checks Fusion actions, keyboard handling, modal dialogs and the saved files. Check system shortcuts separately in a signed-in session with two modified diagrams. Save the front diagram, verify that the other file is unchanged and repeat after switching windows.
 
 The window test uses a temporary copy of `dist` to exercise editing and the unsaved changes dialog. The IPC tests cover out-of-order replies in isolated JS contexts and concurrent calls in real WebViews.
 

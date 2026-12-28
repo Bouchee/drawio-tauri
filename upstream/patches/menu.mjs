@@ -70,13 +70,13 @@ window.importDesktopSvg = function(editorUi,current,path,data) {
   let asImage = false
   ${svgImport}
 }
-window.installDesktopActions = function(editorUi,windows,newWindow) {
+window.installDesktopActions = function(editorUi,newWindow) {
   ${newFile}
   ${libraries}
   ${plugins}
-  if (windows) {
-    ${fileKeys}
-  }
+}
+window.installDesktopFileKeys = function(editorUi) {
+  ${fileKeys}
 }
 window.installAppMenuHelpers = (ui,bridge) => {
   const urlParams = {appMenuLayout:'mac'}

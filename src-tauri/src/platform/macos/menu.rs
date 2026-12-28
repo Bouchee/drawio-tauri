@@ -1,7 +1,6 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Mutex,
-};
+#[cfg(debug_assertions)]
+use std::collections::HashMap;
+use std::{collections::HashSet, sync::Mutex};
 use tauri::{
     menu::{
         CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, SubmenuBuilder,
@@ -10,71 +9,11 @@ use tauri::{
     AppHandle, Manager, Wry,
 };
 
-type Labels = HashMap<String, String>;
-
-#[derive(Default, PartialEq, serde::Deserialize)]
-#[serde(default)]
-pub struct Entry {
-    id: String,
-    key: String,
-    label: String,
-    accelerator: String,
-    items: Option<Vec<Entry>>,
-    enabled: Option<bool>,
-    checked: bool,
-    checkable: bool,
-    separator: bool,
-}
-
-// Only editor paths can become commands. Bare IDs belong to the native host.
-fn valid_entries<'a>(items: &'a [Entry], parent: &str, seen: &mut HashSet<&'a str>) -> bool {
-    items.iter().all(|item| {
-        if item.separator {
-            return !parent.is_empty();
-        }
-        let path = if parent.is_empty() {
-            item.items.is_some() && item.id == item.key && !item.id.contains('/')
-        } else {
-            item.id
-                .strip_prefix(parent)
-                .is_some_and(|tail| tail.starts_with('/') && tail.len() > 1)
-        };
-        path && !item.id.is_empty()
-            && !item.label.is_empty()
-            && seen.insert(&item.id)
-            && item
-                .items
-                .as_ref()
-                .is_none_or(|children| valid_entries(children, &item.id, seen))
-    })
-}
-
-#[derive(Default, PartialEq)]
-struct Bar {
-    owner: String,
-    menus: Vec<Entry>,
-    labels: Labels,
-    blocked: bool,
-}
-
-// app-menu.js normalizes shortcuts before IPC. Accept only its Command combinations.
-fn accelerator(value: &str) -> Option<String> {
-    let rest = value.strip_prefix("Command+")?;
-    let key = rest.strip_prefix("Control+").unwrap_or(rest);
-    let key = key.strip_prefix("Alt+").unwrap_or(key);
-    let key = key.strip_prefix("Shift+").unwrap_or(key);
-    matches!(key.as_bytes(), [b'A'..=b'Z' | b'0'..=b'9' | b',' | b'.']).then(|| {
-        value
-            .replace("Command+", "Cmd+")
-            .replace("Control+", "Ctrl+")
-    })
-}
+#[path = "menu_model.rs"]
+mod model;
+use model::{valid_entries, Bar, Entry, Labels};
 
 impl Bar {
-    fn label<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
-        self.labels.get(key).map(String::as_str).unwrap_or(fallback)
-    }
-
     fn zoom(&self, app: &AppHandle) -> tauri::Result<Submenu<Wry>> {
         SubmenuBuilder::with_id(
             app,
@@ -139,7 +78,7 @@ impl Bar {
                 continue;
             }
             let edit = if top && group.key == "edit" { key } else { "" };
-            let shortcut = match edit {
+            match edit {
                 "cut" => {
                     menu = menu.cut_with_text(label);
                     continue;
@@ -157,17 +96,9 @@ impl Bar {
                     );
                     continue;
                 }
-                "undo" => Some("Cmd+Z".to_owned()),
-                "redo" => Some("Cmd+Shift+Z".to_owned()),
-                "selectAll" => Some("Cmd+A".to_owned()),
-                _ => match key {
-                    "zoomIn" => Some("Cmd+Equal".to_owned()),
-                    "zoomOut" => Some("Cmd+Minus".to_owned()),
-                    _ => accelerator(&item.accelerator)
-                        .filter(|s| !matches!(s.as_str(), "Cmd+Z" | "Cmd+Shift+Z" | "Cmd+A")),
-                },
+                _ => {}
             }
-            .filter(|s| used.insert(s.clone()));
+            let shortcut = item.shortcut(edit, used);
             let enabled = matches!(edit, "undo" | "redo" | "selectAll")
                 || (!self.blocked && item.enabled != Some(false));
             menu = if item.checkable {
@@ -252,22 +183,7 @@ impl Bar {
                 .build()?,
         );
         let bar = Menu::with_items(app, &[&application])?;
-        let mut used = HashSet::from(
-            [
-                "Cmd+Q",
-                "Cmd+W",
-                "Cmd+H",
-                "Cmd+Alt+H",
-                "Cmd+Ctrl+F",
-                "Cmd+,",
-                "Cmd+M",
-                "Cmd+Alt+Shift+V",
-                "Cmd+X",
-                "Cmd+C",
-                "Cmd+V",
-            ]
-            .map(str::to_owned),
-        );
+        let mut used = model::reserved();
         for group in &self.menus {
             if group.key == "help" {
                 if let Some(window) = window.take() {
@@ -329,34 +245,6 @@ fn show(app: &AppHandle, bar: Bar) -> Result<(), String> {
 #[cfg(debug_assertions)]
 thread_local! {
     static TEST_BARS: std::cell::RefCell<HashMap<String,Bar>> = std::cell::RefCell::default();
-}
-
-#[test]
-fn editor_paths() {
-    let mut tree:Vec<Entry>=serde_json::from_str(r#"[{"id":"file","key":"file","label":"File","items":[{"id":"file/open","label":"Open"},{"separator":true},{"id":"file/save","label":"Save"}]}]"#).unwrap();
-    assert!(valid_entries(&tree, "", &mut HashSet::new()));
-    for id in ["settings", "quit", "edit/open", "file/open"] {
-        tree[0].items.as_mut().unwrap()[2].id = id.into();
-        assert!(!valid_entries(&tree, "", &mut HashSet::new()));
-    }
-}
-
-#[test]
-fn editor_shortcuts() {
-    assert_eq!(
-        accelerator("Command+Shift+S").as_deref(),
-        Some("Cmd+Shift+S")
-    );
-    assert_eq!(accelerator("Command+Alt+X").as_deref(), Some("Cmd+Alt+X"));
-    for key in [
-        "D",
-        "Ctrl+A",
-        "Command+Command+S",
-        "Command+Delete",
-        "Command+foo+A",
-    ] {
-        assert_eq!(accelerator(key), None)
-    }
 }
 
 #[cfg(target_os = "macos")]
