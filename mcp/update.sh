@@ -16,23 +16,38 @@ git merge-base --is-ancestor "$old" "$tip" || { echo "Review rewritten upstream 
 for path in LICENSE shared mcp-tool-server/src/index.js mcp-tool-server/vendor; do
   git cat-file -e "$tip:$path"
 done
+# A source or fixture added outside the retained paths needs review first.
+# Pass its upstream path explicitly to include it in this merge.
+for path do
+  case "$path" in
+    mcp-tool-server/src/*|mcp-tool-server/test/*) test "$(git cat-file -t "$tip:$path")" = blob ;;
+    *) echo "Unexpected MCP path: $path" >&2; exit 1 ;;
+  esac
+done
 tree=$(
   tmp=$(mktemp -d)
   trap 'rm -f "$tmp/index" "$tmp/files"; rmdir "$tmp"' EXIT
   export GIT_INDEX_FILE="$tmp/index"
   # Follow selected source paths, never the old npm entry points or browser tests.
-  set -- LICENSE shared mcp-tool-server/vendor mcp-tool-server/AGENTS.md mcp-tool-server/CLAUDE.md
-  for file in mcp/mcp-tool-server/src/*.js mcp/mcp-tool-server/test/*.test.js; do
-    set -- "$@" "${file#mcp/}"
-  done
-  git ls-tree -r "$tip" -- "$@" >"$tmp/files"
+  set -- "$@" LICENSE shared mcp-tool-server/vendor mcp-tool-server/AGENTS.md mcp-tool-server/CLAUDE.md
+  git ls-tree -r --name-only "$base" -- mcp-tool-server/src mcp-tool-server/test >"$tmp/files"
+  while IFS= read -r path; do
+    set -- "$@" "$path"
+  done <"$tmp/files"
+  git --literal-pathspecs ls-tree -r "$tip" -- "$@" >"$tmp/files"
   git update-index --index-info <"$tmp/files"
+  git diff --no-renames --diff-filter=A --name-only "$old" "$tip" -- mcp-tool-server/src mcp-tool-server/test >"$tmp/files"
+  while IFS= read -r path; do
+    git --literal-pathspecs ls-files --error-unmatch -- "$path" >/dev/null 2>&1 ||
+      { echo "Review new MCP file before syncing: $path" >&2; exit 1; }
+  done <"$tmp/files"
   git write-tree
 )
-if test "$old" = "$tip" || test "$tree" = "$(git rev-parse "$base^{tree}")"; then
+if test "$tree" = "$(git rev-parse "$base^{tree}")"; then
   echo "MCP files are current at $tip"
   exit 0
 fi
+test "$old" != "$tip" || { echo "Filtered paths changed at the same upstream revision." >&2; exit 1; }
 next=$(git commit-tree "$tree" -p "$base" -m "Filtered jgraph/drawio-mcp at $tip" -m "Include the drawing modules, algorithm tests, shared sources and license.")
 git subtree merge --prefix=mcp -m "Update draw.io MCP from $tip
 

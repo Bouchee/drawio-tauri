@@ -1,6 +1,7 @@
 // Tauri drawing operations, derived from jgraph/drawio-mcp.
 // Rust owns the MCP transport, document paths and application launch.
-import { routeXml } from "./libavoid-pass.js";
+import { routeXmlInTime } from "./libavoid-time-limit.js";
+import { createEdgeVersions } from "../../shared/edge-version.js";
 import { layoutXml } from "./elk-pass.js";
 import { loadShapeIndex } from "./shape-index.js";
 import { buildTagMap, searchShapes } from "../../shared/shape-search.js";
@@ -14,6 +15,7 @@ import * as mermaidElk from "../../shared/mermaid-elk.js";
 // Only these drawing options may be recovered from stray model output.
 const XML_OPTION_VALUES = { postLayout: ["elk"], direction: ["vertical", "horizontal"], routing: ["libavoid"] };
 
+const edgeVersions = createEdgeVersions();
 let shapes;
 let icons;
 
@@ -150,10 +152,17 @@ export async function prepareXml(content, args, notes)
 
   if (xmlOptions.routing === "libavoid")
   {
-    content = await routeXml(content);
+    const routed = await routeXmlInTime(content);
+    content = routed.xml;
+    if (routed.failed != null)
+    {
+      notes.push("NOTE: the libavoid routing did not finish (" + routed.failed + "); the diagram " +
+        "was prepared with the edges as you wrote them.");
+    }
   }
 
-  return content;
+  // A saved diagram must keep its routes when sent through the worker again.
+  return edgeVersions.take(content).xml;
 }
 
 export async function prepareDiagram(type, args, notes)

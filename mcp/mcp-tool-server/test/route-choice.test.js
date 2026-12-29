@@ -15,7 +15,9 @@ import { wellFormedError } from "../../shared/xml-check.js";
 process.env.DRAWIO_ROUTING_PATH = fileURLToPath(new URL("../vendor/libavoid/libavoid-routing.js", import.meta.url));
 
 const BOX = "rounded=1;whiteSpace=wrap;html=1;";
-const EDGE = "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;";
+// Edges drawn for the rules there are today (shared/edge-version.js): others
+// keep the first routing.
+const EDGE = "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;edgeVersion=1;";
 
 function vertex(id, x, y, w, h, style, label)
 {
@@ -330,6 +332,12 @@ test("a loop is on the side its style says, as far out as its segment", function
   assert.deepEqual(bends("segment=30;", [160, 60]), [[130, 60], [190, 60]], "above it, at its waypoint");
   assert.deepEqual(bends("segment=30;", [300, 130]), [[300, 100], [300, 160]], "beside it, at its waypoint");
 
+  // a waypoint on the border counts as inside
+  for (const waypoint of [[160, 160], [160, 100], [100, 130], [220, 130], [100, 100]])
+  {
+    assert.deepEqual(bends("direction=north;", waypoint), [[150, 80], [170, 80]], waypoint.join());
+  }
+
   // values that say nothing
   for (const style of ["direction=up;segment=x;", "direction=;segment=1e999;", "direction=__proto__;segment=NaN;"])
   {
@@ -360,6 +368,47 @@ test("a scene too large to measure places no labels", function()
 
   assert.equal(scene([], {}), null);
   assert.equal(texts, 0, "no label was measured or placed");
+});
+
+test("edges of one point are not looked at for every label", function()
+{
+  let graph = null, visits = 0;
+  const cells = [vertex("a", 0, 0, 120, 60), vertex("b", 500, 0, 120, 60)];
+  const some = Array.prototype.some;
+
+  for (let i = 0; i < 1000; i++)
+  {
+    cells.push('<mxCell id="p' + i + '" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="' + i +
+      '" y="900" as="sourcePoint"/></mxGeometry></mxCell>');
+  }
+
+  for (let i = 0; i < 50; i++)
+  {
+    cells.push(edge("e" + i, "a", "b", "labelPlacement=auto;", "text"));
+  }
+
+  transformPages(model(cells), function(g) { graph = g; });
+
+  const scene = createScene(graph, [{ id: "a", x: 0, y: 0, w: 120, h: 60 }, { id: "b", x: 500, y: 0, w: 120, h: 60 }],
+    cellsOf(graph), blockWidth, createRouteChoice().fits);
+
+  Array.prototype.some = function(...args)
+  {
+    visits += (this.length === 1 && this[0] != null && this[0].y === 900) ? 1 : 0;
+
+    return some.apply(this, args);
+  };
+
+  try
+  {
+    assert.equal(scene([], {}).lines.length, 1050);
+  }
+  finally
+  {
+    Array.prototype.some = some;
+  }
+
+  assert.equal(visits, 0);
 });
 
 test("connection points on a turned shape are measured where they are drawn", async function()
