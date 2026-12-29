@@ -466,6 +466,15 @@ impl Desktop<'_> {
                 let data = editor.files.ready();
                 #[cfg(windows)]
                 let data = crate::with_pdf_batch(data);
+                #[cfg(target_os = "macos")]
+                let data = {
+                    let mut data = data;
+                    data["pdfSeries"] = serde_json::json!({
+                        "sheets": crate::macos::MAX_SHEETS, "bytes": crate::macos::MAX_SVG_BYTES,
+                        "series": true, "tiles": true
+                    });
+                    data
+                };
                 Ok(data)
             }
             Some("set_title") => match args["title"].as_str() {
@@ -498,7 +507,6 @@ impl Desktop<'_> {
                 _ => Err("Invalid interface zoom".into()),
             },
             cmd if editor.deadline.is_some() => shared_command(cmd.unwrap_or_default(), &args),
-            #[cfg(windows)]
             Some("capture_pdf") if args.get("jobId").is_some() => Err("Expired job".into()),
             Some("capture_pdf") if editor.capture.is_some() => {
                 Err("PDF capture in progress".into())

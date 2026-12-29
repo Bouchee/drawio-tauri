@@ -44,12 +44,20 @@ function exercise() {
       check(error === 'Unknown command', 'unexpected access to '+command)
     }
     const page = {svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',width:72,height:72,transparent:false}
-    if (mxClient.IS_WIN) {
-      const limits = ui.desktopPdfBatch
+    if (mxClient.IS_WIN || mxClient.IS_MAC) {
+      const limits = mxClient.IS_MAC ? ui.desktopPdfSeries : ui.desktopPdfBatch
+      check(!(ui.desktopPdfSeries && ui.desktopPdfBatch),'ambiguous PDF host')
+      check(!!limits?.series===!!mxClient.IS_MAC,'editor PDF response format')
       check(limits?.sheets===8 && limits.bytes===8*1024*1024,'editor PDF limits')
       const rejected = extra => window.desktop.invoke('capture_pdf',{...page,...extra}).then(()=>null,e=>e.message)
       check(await rejected({jobId:0,following:[page.svg]})==='Expired job','CLI job accepted by editor')
       check(await rejected({following:Array(limits.sheets).fill(page.svg)})==='PDF sheet group too large','oversized PDF group')
+      if (mxClient.IS_MAC) {
+        check(limits.tiles===true,'editor PDF tiles')
+        check(await rejected({tiles:[0,2]})==='Invalid PDF layout','empty PDF layout')
+        check(await rejected({tiles:[3,3]})==='PDF sheet group too large','oversized PDF layout')
+        check(await rejected({tiles:[3,2],following:[page.svg]})==='Invalid PDF layout','mixed PDF sources')
+      }
     }
     const error = await window.desktop.invoke('capture_pdf',{...page,width:0}).then(()=>null,e=>e.message)
     check(error === 'Invalid PDF page dimensions', 'invalid PDF dimensions: '+error)

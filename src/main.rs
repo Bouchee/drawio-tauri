@@ -157,9 +157,10 @@ fn validate_svg(svg: &str) -> Result<()> {
 #[derive(serde::Deserialize)]
 struct Capture {
     svg: String,
-    #[cfg(windows)]
     #[serde(default)]
     following: Vec<String>,
+    #[cfg(target_os = "macos")]
+    tiles: Option<[u32; 2]>,
     width: u32,
     height: u32,
     transparent: bool,
@@ -217,6 +218,10 @@ fn dispatch(
         Some("capture_pdf") if *sent && cli.options.format == "pdf" => {
             if args.get("jobId").map_or(page_id != index, |id| id != index) {
                 return Ok(Reply::Reject("Expired job".into()));
+            }
+            #[cfg(target_os = "macos")]
+            if args.get("following").is_some() || args.get("tiles").is_some() {
+                return Ok(Reply::Reject("Desktop PDF request".into()));
             }
             Ok(match serde_json::from_value(args) {
                 Ok(capture) => Reply::Capture(capture),
@@ -342,18 +347,20 @@ impl Capture {
         #[cfg(target_os = "macos")]
         let task = tokio::spawn(async move {
             let result = match self.session {
-                Some(session) => {
+                None if self.following.is_empty() && self.tiles.is_none() => {
+                    macos::capture_pdf(self.svg, self.width, self.height, self.transparent).await
+                }
+                session => {
                     macos::capture_sheet(
-                        &session,
+                        &session.unwrap_or_default(),
                         self.svg,
                         self.width,
                         self.height,
                         self.transparent,
+                        self.following,
+                        self.tiles,
                     )
                     .await
-                }
-                None => {
-                    macos::capture_pdf(self.svg, self.width, self.height, self.transparent).await
                 }
             }
             .map(|bytes| STANDARD.encode(bytes));

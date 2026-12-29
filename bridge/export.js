@@ -53,12 +53,17 @@ window.installExports = ui => {
     // One WebView2 print request has one paper size and one background.
     const encoder = batch && new TextEncoder()
     for (let i = 0; i < sheets.length;) {
-      const {svg, width, height, transparent} = sheets[i]
+      const {width, height, transparent} = sheets[i]
+      const tiles = batch?.tiles && sheets[i].tiles
+      const svg = tiles ? tiles.svg : sheets[i].svg ?? sheets[i].fallback()
       const args = {svg, width, height, transparent}
       if (jobId != null) args.jobId = jobId
       let count = 1
-      // A one-pixel edge can round down to zero when WebView2 scales oversized paper.
-      if (batch && i + 1 < sheets.length && width > 1 && height > 1 && svg.length < batch.bytes) {
+      if (tiles) {
+        args.tiles = [tiles.cols, tiles.rows]
+        count = tiles.cols * tiles.rows
+      } else if (batch && i + 1 < sheets.length && width > 1 && height > 1 && svg.length < batch.bytes) {
+        // WebView2 can round a one-pixel edge down to zero when scaling oversized paper.
         let remaining = batch.bytes - encoder.encode(svg).length
         while (count < batch.sheets && i + count < sheets.length) {
           const next = sheets[i + count]
@@ -71,7 +76,34 @@ window.installExports = ui => {
           count++
         }
       }
-      const source = await PDFLib.PDFDocument.load(await invoke('capture_pdf', args))
+      const raw = await invoke('capture_pdf', args)
+      if (count > 1 && batch.series) {
+        // WebKit returns independent PDFs so a font map never belongs to two sheets.
+        const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw
+        if (!(bytes instanceof Uint8Array) || bytes.length > batch.bytes) throw Error('Invalid PDF sheet data')
+        // The combined result exceeded the reply budget. Keep the original per-sheet allowance.
+        if (!bytes.length) {
+          batch = null
+          continue
+        }
+        const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
+        let offset = 0
+        for (let index = 0; index < count; index++) {
+          if (offset+4 > bytes.length) throw Error('Missing PDF sheet')
+          const size = view.getUint32(offset,true)
+          offset += 4
+          if (!size || offset+size > bytes.length) throw Error('Invalid PDF sheet length')
+          const document = await PDFLib.PDFDocument.load(bytes.subarray(offset,offset+size))
+          const [page] = document.getPages()
+          if (document.getPageCount() !== 1 || !Number.isFinite(width + height) ||
+              page.getWidth() !== width || page.getHeight() !== height) throw Error('Invalid PDF sheet')
+          await append(document,0,sheets[i++])
+          offset += size
+        }
+        if (offset !== bytes.length) throw Error('Unexpected PDF sheet count')
+        continue
+      }
+      const source = await PDFLib.PDFDocument.load(raw)
       const pages = source.getPages()
       const paper = pages[0]?.getSize()
       const uniform = paper?.width > 0 && paper.height > 0 && Number.isFinite(paper.width + paper.height) &&
@@ -99,7 +131,7 @@ window.installExports = ui => {
     return pdf.save({useObjectStreams: true})
   }
 
-  async function render(graph, tab, options, keepOnePage) {
+  async function render(graph, tab, options, keepOnePage, series) {
     const {crop, scale = 1, border = 0, transparent = false, theme = 'light'} = options
     if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
     await document.fonts.ready
@@ -152,8 +184,21 @@ window.installExports = ui => {
       : scale
     if (!Number.isFinite(factor) || factor <= 0 || !(width > 0 && height > 0) ||
         cols < 1 || rows < 1 || cols * rows > 500) throw new Error(mxResources.get('drawingTooLarge'))
+    // A shared SVG changes the clipping boundary. Keep complex paints and page-edge content local.
+    let shared = series?.tiles && !tight && !options.skipEmptyPages && !options.grid && !grid &&
+      !graph.mathEnabled && !graph.backgroundImage && !(options.shadows ?? graph.shadowVisible) &&
+      (background === '#ffffff' || background == null) && cols * rows > 1 && cols * rows <= series.sheets &&
+      [width, height].every(n => Number.isInteger(n) && n > 1) && !root.querySelector('foreignObject,filter,image,pattern')
+    const inside = (start, length, size, count) => start > 0 && start < size * count && length >= 0 &&
+      start % size > 0 && start % size + length < size
     const notes = [], links = []
     graph.view.states.visit((id, state) => {
+      if (shared && (state.shape || state.text)) {
+        const {scale, translate} = graph.view
+        const box = graph.view.getBoundingBox(state, false, true)
+        shared = box && inside(box.x / scale - translate.x + root.diagramOrigin.x, box.width / scale, width, cols) &&
+          inside(box.y / scale - translate.y + root.diagramOrigin.y, box.height / scale, height, rows)
+      }
       const href = graph.getLinkForCell(state.cell)
       const text = options.notes && graph.convertValueToNote(state.cell)
       if (!text && !Graph.isPageLink(href)) return
@@ -186,6 +231,14 @@ window.installExports = ui => {
         if (label.getAttribute('height') === '100%') label.setAttribute('height', drawingHeight)
       }
     }
+    let tiles
+    if (shared) {
+      root.setAttribute('width', width * cols)
+      root.setAttribute('height', height * rows)
+      root.setAttribute('viewBox', [0, 0, width * cols, height * rows].join(' '))
+      const svg = mxUtils.getXml(root)
+      if (svg.length <= series.bytes && new TextEncoder().encode(svg).length <= series.bytes) tiles = {cols, rows, svg}
+    }
     root.setAttribute('width', width)
     root.setAttribute('height', height)
     for (let y = 0; y < rows; y++) {
@@ -205,20 +258,26 @@ window.installExports = ui => {
             root.insertBefore(lines, root.querySelector(':scope > g'))
           }
         }
-        root.setAttribute('viewBox', [x * tileWidth, y * tileHeight, tileWidth, tileHeight].join(' '))
+        const viewBox = [x * tileWidth, y * tileHeight, tileWidth, tileHeight].join(' ')
         const pageNotes = notes.map(n => ({text:n.text, x:n.x / tileWidth - x, y:n.y / tileHeight - y}))
           .filter(n => n.x >= 0 && n.x < 1 && n.y > 0 && n.y <= 1)
         const pageLinks = links.map(link => ({
           target:link.target, left:Math.max(0, link.left / tileWidth - x), top:Math.max(0, link.top / tileHeight - y),
           right:Math.min(1, link.right / tileWidth - x), bottom:Math.min(1, link.bottom / tileHeight - y)
         })).filter(link => link.left < link.right && link.top < link.bottom)
-        sheets.push({title:tab.getName(), pageId:tab.getId(), labels, svg:mxUtils.getXml(root),
-          width, height, factor, transparent, notes:pageNotes, links:pageLinks})
+        // Serialize individual tiles only when WebKit declines the full drawing.
+        const serialize = () => {
+          root.setAttribute('viewBox', viewBox)
+          return mxUtils.getXml(root)
+        }
+        sheets.push({title:tab.getName(), pageId:tab.getId(), labels, width, height, factor, transparent,
+          notes:pageNotes, links:pageLinks, svg:tiles ? null : serialize(), fallback:tiles ? serialize : null})
         lines?.remove()
       }
     }
     // mxPrintPreview keeps one sheet only if the entire print job would be empty.
     if (firstBlank && sheets.length > 1) sheets.shift()
+    if (tiles) sheets[0].tiles = tiles
     return sheets
   }
 
@@ -242,7 +301,7 @@ window.installExports = ui => {
   }
 
   // Freeze XML before asynchronous rendering so editing during autosave can't mix revisions.
-  async function prepare(options) {
+  async function prepare(options, series) {
     let xml = options.xml || ui.getFileData(true)
     const node = mxUtils.parseXml(xml).documentElement
     if (options.restore) options = {...options, ...settings(node)}
@@ -283,7 +342,8 @@ window.installExports = ui => {
       try {
         if (options.extras) window.applyDesktopExportViewState(graph,options.extras,pageIds[i])
         if (options.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
-        sheets.push(...await render(graph, tab, options, i === to - 1 && !sheets.length))
+        sheets.push(...await render(graph, tab, options, i === to - 1 && !sheets.length,
+          from === to ? series : null))
       } finally {
         graph.container.remove()
       }
@@ -292,9 +352,11 @@ window.installExports = ui => {
   }
 
   ui.desktopPdf = async (options = {}) => {
-    const {sheets, xml} = await prepare(options)
+    const series = !window.desktopCli && options.embed && ui.desktopPdfSeries
+    const {sheets, xml} = await prepare(options, series)
     const batch = window.desktopCli ? options.pdfBatch : ui.desktopPdfBatch
-    return encodePdf(sheets, options.embed ? xml : null, options.title, batch, options.jobId)
+    return encodePdf(sheets, options.embed ? xml : null, options.title,
+      series || (batch?.series ? null : batch), options.jobId)
   }
 
   // PrintDialog owns the controls, preview, presets and page selection in every theme.

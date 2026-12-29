@@ -145,27 +145,33 @@ async function exportSheets(items, invoke, pdfBatch, editor) {
   const desktopCli = !editor
   const window = {desktopCli,PDFLib,desktop:{invoke}}
   const xml = '<mxfile/>'
-  const mxUtils = {getXml:root=>root.xml,
+  const mxUtils = {getXml:root=>{
+    if(root.diagramOrigin) editor?.serialized?.push(root.xml)
+    return root.xml
+  },
     parseXml:()=>({documentElement:{xml,setAttribute(){},removeAttribute(){}}})}
   install(window,PDFLib,{webpSupported:true},mxUtils,{isPageLink:Boolean},{fonts:{}},{get:key=>key})
   const ui = {
-    desktopPdfBatch:editor?.pdfBatch,
+    desktopPdfBatch:editor?.pdfBatch, desktopPdfSeries:editor?.pdfSeries,
     showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>xml, updatePageRoot(){},
     editor:{addFontCss(){},convertImages:(_,done)=>done()},
     getPagesForNode:()=>items.map(({svg})=>({getId:()=>svg,getName:()=>svg})),
     createPageGraph(_,i) {
-      const {svg,label='⽂',width=100,link,note} = items[i]
+      const {svg,label='⽂',width=100,link,note,layout,blocked} = items[i]
       const size = {width,height:200}
-      const root = {xml:svg,setAttribute(){},getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
-        querySelectorAll:()=>[{textContent:label}]}
-      const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20})}
+      const root = {xml:svg,getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
+        setAttribute(key,value){if(layout && key==='viewBox')this.xml=svg+value},
+        querySelectorAll:selector=>selector==='foreignObject' ? [] : [{textContent:label}],
+        querySelector:selector=>blocked && selector.includes(blocked)}
+      const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20,shape:{},...items[i].box})}
       return {container:{remove(){}},pageFormat:size,pageScale:1,hasPendingOutlines:()=>false,
-        getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
+        background:items[i].background,shadowVisible:items[i].shadow,
+        getSvg:()=>root,getPageLayout:()=>layout,view:{scale:1,translate:{x:0,y:0},states,getBoundingBox:s=>s},
         getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
     }
   }
   window.installExports(ui)
-  return ui.desktopPdf({crop:true,notes:true,embed:true,pdfBatch})
+  return ui.desktopPdf({crop:!items[0]?.layout,notes:true,embed:editor?.embed ?? true,pdfBatch})
 }
 
 async function sharedFontPages(count, lastWidth = 100) {
@@ -257,4 +263,99 @@ test('retries unexpected page counts without duplicating sheets or swallowing a 
   let calls = 0
   await assert.rejects(exportSheets(items,()=>{ calls++; throw Error('timeout') },limit),/timeout/)
   assert.equal(calls,1)
+})
+
+function seriesPacket(...sheets) {
+  const bytes = new Uint8Array(sheets.reduce((n,p)=>n+4+p.length,0))
+  let at = 0
+  for (const pdf of sheets) {
+    new DataView(bytes.buffer).setUint32(at,pdf.length,true)
+    bytes.set(pdf,at+4)
+    at += pdf.length+4
+  }
+  return bytes
+}
+
+test('only a complete diagram uses one shared SVG and over-budget results preserve row order', async () => {
+  const item = {svg:'x',layout:{x:0,y:0,width:3,height:2},label:'文'}
+  const pdfSeries = {series:true,sheets:8,bytes:8192,tiles:true}
+  const single = await sharedFontPages(1)
+  const requests = []
+  const capture = (_,args)=>{
+    requests.push(args)
+    return args.tiles ? seriesPacket(...Array(6).fill(single)) :
+      args.following ? seriesPacket(single,...args.following.map(()=>single)) : single
+  }
+  const serialized = []
+  const bytes = await exportSheets([item],capture,null,{pdfSeries,serialized})
+  assert.deepEqual(serialized,['x0 0 300 400'])
+  assert.deepEqual(requests,[{svg:'x0 0 300 400',tiles:[3,2],width:100,height:200,transparent:false}])
+  const pdf = await PDFLib.PDFDocument.load(bytes)
+  assert.deepEqual(pdf.getPages().map(p=>p.getSize()),Array(6).fill({width:72,height:144}))
+  assert.equal(decodeURIComponent(pdf.getSubject()),'<mxfile/>')
+  const expected = ['x0 0 100 200','x100 0 100 200','x200 0 100 200','x0 200 100 200','x100 200 100 200','x200 200 100 200']
+  requests.length = 0
+  serialized.length = 0
+  await exportSheets([item],(cmd,args)=>args.tiles ? new Uint8Array(0) : capture(cmd,args),null,{pdfSeries,serialized})
+  assert.deepEqual(requests.map(r=>r.svg),expected)
+  assert.deepEqual(serialized,['x0 0 300 400',...expected])
+  for (const change of [{blocked:'foreignObject'},{blocked:'filter'},{blocked:'image'},{shadow:true},
+    {box:{x:60}},{box:{y:190}},{background:'rgba(1,2,3,.5)'},null]) {
+    requests.length = 0
+    await exportSheets([{...item,...change}],capture,null,{pdfSeries:{...pdfSeries,tiles:!!change}})
+    assert.equal(requests.length,1)
+    assert.deepEqual([requests[0].svg,...requests[0].following],expected)
+  }
+})
+
+test('one desktop WebKit request preserves independent sheet labels, links, notes and editable data', async () => {
+  const items = [{svg:'a',label:'文',link:'b'},{svg:'b',label:'⽂',note:'批注'},{svg:'c',width:140}]
+  const single = await sharedFontPages(1)
+  const requests = []
+  const bytes = await exportSheets(items, (command,args) => {
+    assert.equal(command,'capture_pdf')
+    assert.equal(args.jobId,undefined)
+    requests.push(args.svg+(args.following || []).join(''))
+    return args.following ? seriesPacket(single,single) : single
+  }, undefined, {pdfSeries:{series:true,sheets:8,bytes:8192}})
+  assert.deepEqual(requests,['ab','c'])
+  const pdf = await PDFLib.PDFDocument.load(bytes)
+  assert.equal(decodeURIComponent(pdf.getSubject()),'<mxfile/>')
+  const pages = pdf.getPages()
+  assert.deepEqual(pages.map(p=>PDFLib.extractPageContents(p.node).find(c=>c.kind==='text').getText()), ['文','⽂','⽂'])
+  assert.deepEqual(pages.map(p=>p.getWidth()),[72,72,100.8])
+  const annotation = i=>pages[i].node.Annots().lookup(0)
+  assert.equal(annotation(0).lookup(PDFLib.PDFName.of('Dest')).get(0),pages[1].ref)
+  assert.equal(annotation(1).lookup(PDFLib.PDFName.of('Contents')).decodeText(),'批注')
+})
+
+test('WebKit reply limit falls back without retrying malformed pages, closed windows or timeouts', async () => {
+  const items = ['a','b'].map(svg=>({svg}))
+  const limit = {series:true,sheets:8,bytes:8192}
+  const single = await sharedFontPages(1)
+  const requests = []
+  const capture = (_,args)=>{
+    requests.push(args.svg+(args.following || []).join(''))
+    return args.following ? new Uint8Array(0) : single
+  }
+  await exportSheets(items,capture,undefined,{pdfSeries:limit})
+  await exportSheets(items,capture,undefined,{pdfSeries:limit,embed:false})
+  await exportSheets(items,capture,limit)
+  await exportSheets(items,capture,null,{pdfBatch:limit})
+  assert.deepEqual(requests,['ab','a','b','a','b','a','b','a','b'])
+  const multi = await sharedFontPages(2)
+  const invalid = await sharedFontPages(1,0)
+  const wrongPaper = await sharedFontPages(1,110)
+  for (const bad of [seriesPacket(single),seriesPacket(single,single,single),new Uint8Array(5),
+    new Uint8Array(limit.bytes+1),seriesPacket(single,wrongPaper),
+    seriesPacket(multi,single),seriesPacket(invalid,single),seriesPacket(single,single).slice(0,-1)]) {
+    let calls = 0
+    await assert.rejects(exportSheets(items,()=>{calls++;return bad},null,{pdfSeries:limit}),/PDF sheet/)
+    assert.equal(calls,1)
+  }
+  for (const message of ['timeout','Editor closed']) {
+    let calls = 0
+    await assert.rejects(exportSheets(items,()=>{calls++;throw Error(message)},null,{pdfSeries:limit}),new RegExp(message))
+    assert.equal(calls,1)
+  }
 })
