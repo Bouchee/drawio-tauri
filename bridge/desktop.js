@@ -105,13 +105,11 @@
     ui.smShareBtn?.remove()
     ui.actions.get('share')?.setVisible(false)
     ui.editor.diagramFileTypes = ui.editor.diagramFileTypes.filter(type =>
-      ['drawio','png','svg'].includes(type.extension))
+      ['drawio','png','svg','pdf'].includes(type.extension))
     ui.editor.diagramFileTypes.push({description:'diagramXmlDesc', extension:'xml', mimeType:'text/xml'})
     window.desktopOpenFilters = [{name:'draw.io', extensions:ui.editor.diagramFileTypes.map(type => type.extension)}]
-    for (const name of ['import','print']) {
-      const action = ui.actions.get(name)
-      if (action) action.setVisible(false)
-    }
+    ui.actions.get('import')?.setVisible(false)
+    ui.menus.get('exportAs').funct = (menu,parent) => ui.menus.addMenuItem(menu,'exportPdf',parent)
     ui.pickFile = () => window.desktopClose(true,null,{})
     ui.actions.get('open').funct = ui.pickFile
     ui.actions.get('new').funct = () => invoke('new_window',{copy:null}).catch(report)
@@ -121,7 +119,7 @@
     ui.actions.get('open').shortcut = Editor.ctrlKey + '+O'
     // Keep services without a native handler out of both Fusion and the system menu.
     ui.menus.hiddenMenuItems = {...ui.menus.hiddenMenuItems, openRecent:true, newLibrary:true,
-      openLibrary:true, openLibraryFrom:true, plugins:true, openDevTools:true, exportAs:true,
+      openLibrary:true, openLibraryFrom:true, plugins:true, openDevTools:true, lastExport:true,
       simpleExport:true, quickStart:true, website:true, support:true}
     if (mxClient.IS_WIN) {
       for (const [name,code,shortcut] of [['close',87,'Ctrl+W'],['exit',81,'Ctrl+Q'],['fullscreen',122,'F11']]) {
@@ -225,6 +223,7 @@
       }
     })
     const savePending = window.installDocumentSave(ui,drafts)
+    const outputPending = window.installExports(ui)
     ui.saveLocalFile = async (data, filename, mime, encoded) => {
       let file
       try {
@@ -393,7 +392,7 @@
       })
     }
     window.desktopClose = async (keepWindow = false, confirmDiscard = null, open = null) => {
-      if (closing || savePending() || (native && ui.dialog)) return
+      if (closing || savePending() || (native && (ui.dialog || outputPending()))) return
       closing = true
       let paused, selected, draftChoice, recovery
       try {
@@ -514,11 +513,10 @@
       }
     }
     if (native) {
-      const busy = () => closing || savePending()
+      const busy = () => closing || savePending() || outputPending()
       window.installMenu(ui,busy)
       window.installSync(ui,handle,invoke,busy)
     } else {
-      window.installExports(ui)
       window.installMenu(ui)
       window.installUrlImport(ui,asUrl,invoke)
       const syncBusy = window.installSync(ui,handle,invoke)

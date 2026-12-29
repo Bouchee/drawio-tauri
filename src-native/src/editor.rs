@@ -26,12 +26,17 @@ use wry::WebView;
 mod links;
 
 #[cfg(target_os = "macos")]
+#[path = "../../src-tauri/src/export/mac_print.rs"]
+mod mac_print;
+
+#[cfg(target_os = "macos")]
 #[path = "../../src-tauri/src/platform/macos/clipboard.rs"]
 mod clipboard;
 
 struct Editor {
     #[cfg(target_os = "macos")]
     _wheel: crate::pointer::Wheel,
+    capture: Option<crate::PendingCapture>,
     // Drop the WebView before its parent.
     view: WebView,
     window: Window,
@@ -94,7 +99,84 @@ fn external_link_requires_a_public_target() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrintRequest {
+    data: String,
+    paper: (mac_print::PaperSize, bool),
+}
+
+#[cfg(target_os = "macos")]
+fn print_request(
+    args: Value,
+) -> std::result::Result<(Vec<u8>, (mac_print::PaperSize, bool)), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let request: PrintRequest = serde_json::from_value(args).map_err(|e| e.to_string())?;
+    let bytes = STANDARD.decode(request.data).map_err(|_| "Invalid PDF")?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("Invalid PDF".into());
+    }
+    Ok((bytes, request.paper))
+}
+
+#[cfg(windows)]
+fn print_request(args: Value) -> std::result::Result<(), String> {
+    args.is_null()
+        .then_some(())
+        .ok_or_else(|| "Unexpected print arguments".into())
+}
+
+#[test]
+fn reject_invalid_print_payloads() {
+    assert!(print_request(json!({"path":"sample.pdf"})).is_err());
+    assert!(
+        print_request(json!({"data":"AA==","paper":[{"width":200000,"height":300000},false]}))
+            .is_err()
+    );
+    assert!(print_request(json!({"data":"JVBERi0="})).is_err());
+}
+
 impl Editor {
+    #[cfg(target_os = "macos")]
+    fn owner(&self) -> &objc2_app_kit::NSWindow {
+        use tao::platform::macos::WindowExtMacOS;
+        // SAFETY: Tao owns this live NSWindow. Editor only accesses it on the event loop.
+        unsafe { &*self.window.ns_window().cast() }
+    }
+
+    // Print APIs return as soon as they show the panel. Its owner stays modal until dismissal.
+    fn has_dialog(&self) -> bool {
+        if self.dialog.is_some() {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.owner().attachedSheet().is_some()
+        }
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+            // SAFETY: the HWND belongs to this live window on the current UI thread.
+            unsafe { IsWindowEnabled(self.window.hwnd() as _) == 0 }
+        }
+    }
+
+    fn print_preview(&self, args: Value) -> std::result::Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let (bytes, paper) = print_request(args)?;
+            mac_print::show(self.owner(), &bytes, paper)
+        }
+        #[cfg(windows)]
+        {
+            use wry::WebViewExtWindows;
+            print_request(args)?;
+            crate::windows::show_print_ui(self.view.controller())
+        }
+    }
+
     fn reply(&self, id: u64, result: std::result::Result<Value, String>) -> Result<()> {
         let message = match result {
             Ok(value) => json!({"id":id,"result":value}),
@@ -153,6 +235,7 @@ impl Desktop<'_> {
                 image_token: None,
                 deadline: Some(Instant::now() + Duration::from_secs(30)),
                 dialog: None,
+                capture: None,
                 last_id: 0,
             },
         );
@@ -164,7 +247,7 @@ impl Desktop<'_> {
     fn quit(&mut self, first: usize) -> Result<()> {
         if self.quitting.is_none() {
             let editor = &self.windows[&first];
-            if editor.deadline.is_none() && editor.dialog.is_none() {
+            if editor.deadline.is_none() && !editor.has_dialog() {
                 editor.request_close()?;
                 self.quitting = Some(first);
             }
@@ -189,6 +272,10 @@ impl Desktop<'_> {
             return Ok(());
         };
         let body = match message {
+            Message::Pdf(id, result) if editor.capture.as_ref().map(|job| job.id) == Some(id) => {
+                editor.capture = None;
+                return editor.reply(id, result.map(Value::String));
+            }
             Message::Closed => return Err("Web content process terminated".into()),
             // Recheck the owner and pending request before handing anything to the OS.
             Message::ConfirmedLink(id, url) if editor.dialog == Some(id) => {
@@ -210,7 +297,7 @@ impl Desktop<'_> {
             }
             #[cfg(target_os = "macos")]
             Message::Menu(command) => {
-                if editor.dialog.is_some()
+                if editor.has_dialog()
                     || !editor.window.is_focused()
                     || !editor.menu.accepts(&command)
                 {
@@ -236,7 +323,7 @@ impl Desktop<'_> {
                 let Some(token) = editor.image_token.take() else {
                     return Ok(());
                 };
-                if editor.dialog.is_none()
+                if !editor.has_dialog()
                     && editor.deadline.is_none()
                     && window_focused(&editor.window)
                 {
@@ -293,6 +380,23 @@ impl Desktop<'_> {
                 _ => Err("Invalid interface zoom".into()),
             },
             cmd if editor.deadline.is_some() => shared_command(cmd.unwrap_or_default(), &args),
+            Some("capture_pdf") if editor.capture.is_some() => {
+                Err("PDF capture in progress".into())
+            }
+            Some("capture_pdf") => {
+                let page: crate::Capture = match serde_json::from_value(args) {
+                    Ok(page) => page,
+                    Err(error) => return editor.reply(id, Err(error.to_string())),
+                };
+                let _guard = self.runtime.enter();
+                match page.start(&editor.view, key, id, self.proxy.clone()) {
+                    Ok(capture) => {
+                        editor.capture = Some(capture);
+                        return Ok(());
+                    }
+                    Err(error) => Err(error),
+                }
+            }
             #[cfg(target_os = "macos")]
             Some("image_menu") => crate::pointer::image_menu(&editor.view, args),
             #[cfg(windows)]
@@ -308,8 +412,7 @@ impl Desktop<'_> {
             #[cfg(target_os = "macos")]
             Some("copy_png") => {
                 use base64::{engine::general_purpose::STANDARD, Engine};
-                if editor.dialog.is_some() || (!editor.window.is_focused() && !clipboard::private())
-                {
+                if editor.has_dialog() || (!editor.window.is_focused() && !clipboard::private()) {
                     Err("mx:busy".into())
                 } else {
                     args["data"]
@@ -319,10 +422,19 @@ impl Desktop<'_> {
                         .map(|bytes| Value::String(STANDARD.encode(bytes)))
                 }
             }
-            Some("pick" | "open_external" | "close_editor" | "quit_editors" | "new_window")
-                if editor.dialog.is_some() =>
-            {
-                Err("mx:busy".into())
+            Some(
+                "pick" | "open_external" | "print_preview" | "close_editor" | "quit_editors"
+                | "new_window",
+            ) if editor.has_dialog() => Err("mx:busy".into()),
+            Some("print_preview") => {
+                if self.quitting.is_some()
+                    || !window_focused(&editor.window)
+                    || editor.capture.is_some()
+                {
+                    Err("mx:busy".into())
+                } else {
+                    editor.print_preview(args).map(|_| Value::Null)
+                }
             }
             Some("open_external") => {
                 let url = match external_url(&args) {
@@ -493,7 +605,7 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
                             }
                         }
                         WindowEvent::CloseRequested
-                            if editor.dialog.is_none() && desktop.quitting.is_none() =>
+                            if !editor.has_dialog() && desktop.quitting.is_none() =>
                         {
                             if editor.deadline.is_some() {
                                 desktop.windows.remove(&key);
@@ -510,9 +622,7 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
                 }
             }
             Event::MainEventsCleared => {
-                if !desktop.windows.values().any(|w| w.dialog.is_some())
-                    && desktop.quitting.is_none()
-                {
+                if !desktop.windows.values().any(Editor::has_dialog) && desktop.quitting.is_none() {
                     let mut recovered = recovery.take().unwrap_or_default();
                     if !startup.is_empty() {
                         startup.clear();

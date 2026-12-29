@@ -22,8 +22,8 @@ use std::{
 #[derive(Default)]
 pub struct Files {
     docs: HashMap<usize, Document>,
-    // An image destination permits one write and never becomes a readable diagram.
-    image: Option<ImageTarget>,
+    // A picker export grants one write and never becomes a readable diagram.
+    output: Option<OutputTarget>,
     next_id: usize,
     pending: Option<Entry>,
     copy: Option<Snapshot>,
@@ -39,6 +39,7 @@ pub struct Files {
 pub(crate) enum Purpose {
     Open,
     Save,
+    Export,
     Image,
 }
 
@@ -112,14 +113,14 @@ fn extension(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-struct ImageTarget {
+struct OutputTarget {
     id: usize,
     directory: (u64, u64),
-    doc: Document,
+    doc: Option<Document>,
 }
 
-fn image_directory(path: &Path) -> Result<(u64, u64), String> {
-    let parent = path.parent().ok_or("Missing image directory")?;
+fn output_directory(path: &Path) -> Result<(u64, u64), String> {
+    let parent = path.parent().ok_or("Missing output directory")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -137,6 +138,10 @@ fn image_directory(path: &Path) -> Result<(u64, u64), String> {
             .and_then(|dir| storage::windows_file::file_id(&dir))
             .map_err(|e| e.to_string())
     }
+}
+
+fn valid_pdf(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF-") && bytes.trim_ascii_end().ends_with(b"%%EOF")
 }
 
 fn image_extensions(ext: &str) -> Result<&[&str], String> {
@@ -257,10 +262,12 @@ impl Files {
     }
 
     pub fn select(&mut self, path: PathBuf, save: bool) -> Result<Entry, String> {
+        let ext = extension(&path);
         if path.to_str().is_none()
-            || !matches!(extension(&path).as_str(), "drawio" | "xml" | "png" | "svg")
+            || !(matches!(ext.as_str(), "drawio" | "xml" | "png" | "svg")
+                || (!save && ext == "pdf"))
         {
-            return Err("Expected a draw.io, XML, PNG or SVG document".into());
+            return Err("Unsupported diagram format".into());
         }
         let entry = self.register(path)?;
         if !save && self.document(entry.id)?.baseline.is_none() {
@@ -270,7 +277,7 @@ impl Files {
         Ok(entry)
     }
 
-    fn check_image_target(&self, path: &Path) -> Result<(), String> {
+    fn check_output_target(&self, path: &Path) -> Result<(), String> {
         let stamp = storage::stamp(path).map_err(|e| e.to_string())?;
         for doc in self.docs.values() {
             // Hard links and case aliases share the same inode and metadata.
@@ -278,7 +285,7 @@ impl Files {
                 || (stamp.is_some()
                     && stamp == storage::stamp(&doc.path).map_err(|e| e.to_string())?)
             {
-                return Err("Cannot replace an open diagram with an image".into());
+                return Err("Cannot overwrite an open diagram".into());
             }
         }
         Ok(())
@@ -292,14 +299,20 @@ impl Files {
         let Some(path) = path else {
             return Ok(Value::Null);
         };
-        if matches!(purpose, Purpose::Image) {
-            image_extensions(&extension(&path))?;
-            self.check_image_target(&path)?;
-            let directory = image_directory(&path)?;
-            let id = self.register(path)?.id;
-            let doc = self.docs.remove(&id).ok_or("Missing image target")?;
-            self.image = Some(ImageTarget { id, directory, doc });
-            return Ok(json!({"id": id}));
+        if matches!(purpose, Purpose::Image | Purpose::Export) {
+            let ext = extension(&path);
+            if matches!(purpose, Purpose::Image) {
+                image_extensions(&ext)?;
+            } else if ext != "pdf" {
+                return Err("mx:unsupportedFormat".into());
+            }
+            self.check_output_target(&path)?;
+            let directory = output_directory(&path)?;
+            let entry = self.register(path)?;
+            let id = entry.id;
+            let doc = self.docs.remove(&id);
+            self.output = Some(OutputTarget { id, directory, doc });
+            return Ok(json!(entry));
         }
         Ok(json!(self.select(path, matches!(purpose, Purpose::Save))?))
     }
@@ -332,7 +345,12 @@ impl Files {
                 dialog = dialog.set_directory(dir);
             }
         }
-        self.image = None;
+        self.output = None;
+        if matches!(purpose, Purpose::Export)
+            && extension(Path::new(name.as_deref().unwrap_or_default())) != "pdf"
+        {
+            return Err("mx:unsupportedFormat".into());
+        }
         if matches!(purpose, Purpose::Image) {
             let ext = extension(Path::new(name.as_deref().ok_or("Missing image name")?));
             if !filters.is_empty() {
@@ -371,37 +389,53 @@ impl Files {
     }
 
     pub fn command(&mut self, command: &str, args: Value) -> Result<Value, String> {
-        if command == "write_image" {
-            let ImageTarget {
-                id,
-                directory,
-                mut doc,
-            } = self.image.take().ok_or("Missing image target")?;
-            let write: Write = serde_json::from_value(args).map_err(|e| e.to_string())?;
-            if id != write.id || write.text.is_some() || write.backup.is_some() {
-                return Err("Invalid image request".into());
-            }
-            let bytes = handles::payload(write.data, None)?;
-            if !valid_image(&doc.path, &bytes) {
-                return Err("Invalid image".into());
-            }
-            if image_directory(&doc.path)? != directory {
-                return Err("Image directory changed".into());
-            }
-            self.check_image_target(&doc.path)?;
-            doc.save(&bytes, false).map_err(|e| e.to_string())?;
-            return Ok(Value::Null);
-        }
-        if command == "write_document" {
+        if matches!(command, "write_image" | "write_document") {
             let Write {
                 id,
                 text,
                 data,
                 backup,
             } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let image = command == "write_image";
+            if let Some(target) = self.output.as_mut().filter(|t| t.id == id) {
+                let doc = target.doc.as_ref().ok_or("Expired output target")?;
+                let pdf = extension(&doc.path) == "pdf";
+                if image == pdf {
+                    return Err("Wrong output command".into());
+                }
+                let mut doc = target.doc.take().ok_or("Expired output target")?;
+                if text.is_some() || (image && backup.is_some()) {
+                    return Err("Invalid output request".into());
+                }
+                let bytes = handles::payload(data, None)?;
+                let valid = if pdf {
+                    valid_pdf(&bytes)
+                } else {
+                    valid_image(&doc.path, &bytes)
+                };
+                if !valid {
+                    return Err("Document format does not match the filename".into());
+                }
+                if output_directory(&doc.path)? != target.directory {
+                    return Err("Output directory changed".into());
+                }
+                self.check_output_target(&doc.path)?;
+                doc.save(&bytes, pdf && backup.unwrap_or(true))
+                    .map_err(|e| e.to_string())?;
+                return Ok(if pdf {
+                    json!(doc.modified)
+                } else {
+                    Value::Null
+                });
+            }
+            if image {
+                return Err("Missing image target".into());
+            }
             let doc = self.document(id)?;
+            let binary = data.is_some();
             let bytes = handles::payload(data, text)?;
             let valid = match extension(&doc.path).as_str() {
+                "pdf" => binary && valid_pdf(&bytes),
                 "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
                 "svg" => std::str::from_utf8(&bytes).is_ok_and(|text| validate_svg(text).is_ok()),
                 "drawio" | "xml" => std::str::from_utf8(&bytes).is_ok_and(is_diagram),
@@ -450,8 +484,8 @@ impl Files {
             "writable" => Ok(json!(self.document(id()?)?.writable())),
             "release_document" => {
                 let id = id()?;
-                if self.image.as_ref().is_some_and(|target| target.id == id) {
-                    self.image = None;
+                if self.output.as_ref().is_some_and(|target| target.id == id) {
+                    self.output = None;
                     return Ok(Value::Null);
                 }
                 self.release(id)?;
@@ -609,6 +643,51 @@ mod tests {
         unsafe {
             windows::Win32::System::Com::CoUninitialize();
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_exports_are_separate_one_time_targets() -> crate::Result<()> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("图.drawio.pdf");
+        let alias = dir.path().join("alias.pdf");
+        let output = dir.path().join("copy.PDF");
+        fs::write(&source, b"source")?;
+        fs::hard_link(&source, &alias)?;
+        let mut files = Files::new(Some(source.clone()))?;
+        let pick = |f: &mut Files, path: &Path| f.finish_pick(Some(path.into()), Purpose::Export);
+        assert!(pick(&mut files, &source).is_err());
+        assert!(pick(&mut files, &alias).is_err());
+        assert!(pick(&mut files, &dir.path().join("wrong.png")).is_err());
+        let pdf = b"%PDF-1.7\n%%EOF\n";
+        let write = |id: Value| json!({"id":id,"data":STANDARD.encode(pdf)});
+        let entry = pick(&mut files, &output)?;
+        let id = entry["id"].clone();
+        assert!(files.command("read_document", json!({"id":id})).is_err());
+        assert!(files
+            .command("write_document", json!({"id":id,"data":"JVBERi0="}))
+            .is_err());
+        assert!(files.command("write_document", write(id)).is_err());
+        assert!(!output.exists());
+        let id = pick(&mut files, &output)?["id"].clone();
+        files.command("write_document", write(id.clone()))?;
+        assert_eq!(fs::read(&output)?, pdf);
+        assert!(files.command("write_document", write(id.clone())).is_err());
+        files.command("release_document", json!({"id":id}))?;
+        let id = pick(&mut files, &output)?["id"].clone();
+        fs::write(&output, b"external")?;
+        assert!(files.command("write_document", write(id)).is_err());
+        assert_eq!(fs::read(&output)?, b"external");
+        let source_id = files.ready()["entry"]["id"].clone();
+        assert!(files
+            .command(
+                "write_document",
+                json!({"id":source_id,"text":"<mxGraphModel/>"})
+            )
+            .is_err());
+        assert_eq!(fs::read(&source)?, b"source");
         Ok(())
     }
 

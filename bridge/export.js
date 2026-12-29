@@ -3,7 +3,7 @@ window.installExports = ui => {
   const fail = error => ui.handleError({message: error?.message || String(error)})
 
   // WKWebView falls back to PNG when asked for WebP.
-  if (!Editor.webpSupported) {
+  if (!Editor.webpSupported && (!window.nativePreview || window.desktopCli)) {
     const saveCanvas = ui.saveCanvas.bind(ui)
     ui.saveCanvas = (canvas, xml, format, ignorePageName, dpi) => {
       if (format !== 'webp') return saveCanvas(canvas, xml, format, ignorePageName, dpi)
@@ -251,8 +251,10 @@ window.installExports = ui => {
   }
 
   // PrintDialog owns the controls, preview, presets and page selection in every theme.
+  let pending = false
   const showPrintDialog = ui.showPrintDialog.bind(ui)
   ui.showPrintDialog = (title, callback, button) => {
+    if (pending) return
     if (title === mxResources.get('formatPdf')) {
       callback = (_, args) => output(args, true).catch(fail)
     }
@@ -261,7 +263,16 @@ window.installExports = ui => {
   ui.print = (_, args) => output(args, false).catch(fail)
   ui.actions.get('preview').funct = () => ui.showPrintDialog()
 
+  return () => pending
+
   async function output(args, pdf) {
+    if (pending) return
+    pending = window.nativePreview === true
+    try { return await renderOutput(args, pdf) }
+    finally { pending = false }
+  }
+
+  async function renderOutput(args, pdf) {
     ui.editor.graph.stopEditing(false)
     if (!(args.scale > 0 && args.scale <= 16 && args.border >= 0 && args.border <= 1000) ||
         (args.fit && ![args.sheetsAcross,args.sheetsDown].every(n => n >= 1 && n <= 20))) {

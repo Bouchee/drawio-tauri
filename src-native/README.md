@@ -4,13 +4,21 @@ This experimental Rust executable runs the draw.io 33.0.9 editor in a Wry WebVie
 
 ## Editor windows
 
-Start without arguments or use `-c` for a blank Fusion window. Pass one or more local paths to open separate windows. **File → Open** switches the document in the current window. **New** opens a separate window. A copy includes your unsaved edits and needs its own filename. The editor supports draw.io and XML diagrams, plus PNG and SVG files with embedded diagram data.
+Start without arguments or use `-c` for a blank Fusion window. Pass one or more local paths to open separate windows. **File → Open** switches the document in the current window. **New** opens a separate window. A copy includes your unsaved edits and needs its own filename. The editor supports draw.io and XML diagrams, plus PNG, SVG and PDF files with embedded diagram data.
 
 Use **Save** to update a diagram or **Save As** to work on a copy. The editor checks for external changes before writing. If both copies changed, save your edits under a different name to keep both versions. By default, replacing an existing file keeps the previous version in a sibling file named `.$filename.bkp`. This file also contains diagram data.
 
 Save, cancel or discard changes before closing or switching diagrams. During quit, the editor asks about one modified window at a time. Cancelling or failing to save stops the remaining close requests. Windows you already closed stay closed.
 
-The macOS app bundle receives document URLs through Launch Services. On Windows, later launches forward local paths to the same executable, asset directory and profile in the current logon session. Opening a file again creates another window. The `-x` export path runs independently in a hidden window. This build does not register file associations or edit PDF documents.
+The macOS app bundle receives document URLs through Launch Services. On Windows, later launches forward local paths to the same executable, asset directory and profile in the current logon session. Opening a file again creates another window. The `-x` export path runs independently in a hidden window. This build does not register file associations.
+
+## PDF and printing
+
+Choose **Export as → PDF** to create a vector PDF. Select **Include a copy of my diagram** to reopen the exported diagram for editing. The export keeps your original diagram open. Choose a different destination from the source file.
+
+Open an editable PDF and choose **Save** to update it in place. The editor restores export settings such as cropping, scale and border. PDF autosave starts off and has a separate preference. A PDF without embedded diagram data cannot be opened as a diagram.
+
+Choose **Print** or press Command+P on macOS or Ctrl+P on Windows. Check the pages in Fusion before opening the system print panel. Cancel the panel to return to the diagram.
 
 ## Menus and shortcuts
 
@@ -111,6 +119,7 @@ cargo build --locked --manifest-path src-native/Cargo.toml
 node --test tests/ipc.mjs tests/policy-sync.mjs
 node tests/native-files.mjs src-native/target/debug/drawio-native src-tauri/target/release/drawio-tauri
 node tests/native-window.mjs
+node tests/native-pdf.mjs src-native/target/debug/drawio-native src-tauri/target/release/drawio-tauri
 node tests/native-recovery.mjs src-native/target/debug/drawio-native
 node tests/native-menu.mjs src-native/target/debug/drawio-native
 node tests/native-clipboard.mjs src-native/target/debug/drawio-native
@@ -124,6 +133,8 @@ node tests/native-svg.mjs "/Applications/draw.io Tauri.app/Contents/MacOS/drawio
 The menu, file and recovery tests require a **debug** native executable. The recovery test terminates its own isolated editor process after verifying draft writes, then restarts it. Each test supplies temporary picker responses via `DRAWIO_TEST_DIR/picks.json` and exercises real file I/O. The optional Tauri executable checks the saved files independently. On Windows, pass the corresponding `.exe` paths. Release builds always use the system file picker.
 
 The links test intercepts external requests in a temporary editor and checks navigation and the font picker. Verify the system confirmation and browser separately with a loopback URL.
+
+The PDF test checks the exported files and intercepts the last call to the system print panel. Set `DRAWIO_PDF_ARTIFACTS` to an existing temporary folder to keep output samples. Separately verify the system panel in two test windows. Cancel each time and check that the original diagram remains editable.
 
 The pointer test uses synthetic events, a temporary profile and a picker queue. Check physical wheel and trackpad behavior separately, including the first gesture after switching windows.
 

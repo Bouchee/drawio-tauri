@@ -11,6 +11,7 @@ mod win_fonts;
 #[path = "../../src-tauri/src/export/win_pdf.rs"]
 mod win_pdf;
 pub use win_fonts::local_fonts;
+pub use win_pdf::show_print_ui;
 
 pub fn install_image_menu(view: &WebView, root: &std::path::Path, proxy: Proxy, owner: usize) {
     use webview2_com::{

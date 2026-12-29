@@ -8,14 +8,15 @@ const host = source('bridge/host.js')
 const ipc = source('src-native/src/ipc.js')
 const desktop = source('bridge/desktop.js')
 
-function page() {
+function page(fallback = false) {
   const messages = []
   const events = {}
   const window = {
     addEventListener: (name, fn) => { events[name] = fn },
     ipc: {postMessage: text => messages.push(JSON.parse(text))}
   }
-  runInNewContext(ipc, {window, setTimeout, clearTimeout, atob})
+  runInNewContext((fallback ? 'delete Uint8Array.prototype.toBase64; ' : '') + ipc,
+    {window, setTimeout, clearTimeout, atob, btoa})
   runInNewContext(host, {window})
   return {window, messages, close:events.pagehide, ...window.desktop}
 }
@@ -35,6 +36,24 @@ test('Tauri preserves binary values, options and native errors', async () => {
   const {invoke} = window.desktop
   assert.equal(await invoke('encode_webp', input, headers), result)
   await assert.rejects(invoke('pick'), error => error === 'mx:busy')
+})
+
+test('Wry print preserves the PDF byte range and paper, or sends no arguments on Windows', async () => {
+  const paper = [{width:210000,height:297000},true]
+  const bytes = Uint8Array.from({length:50005},(_,i)=>i%256).subarray(2,-1)
+  for (const fallback of [false,true]) {
+    const p = page(fallback)
+    await assert.rejects(p.invoke('print_preview',bytes,{headers:{paper:'invalid'}}))
+    assert.equal(p.messages.length,0)
+    const mac = p.invoke('print_preview',bytes,{headers:{paper:JSON.stringify(paper)}})
+    const win = p.invoke('print_preview')
+    assert.deepEqual(p.messages,[
+      {command:'print_preview',args:{data:Buffer.from(bytes).toString('base64'),paper},id:1},
+      {command:'print_preview',id:2}
+    ])
+    for (const {id} of p.messages) p.receive({id,result:null})
+    await Promise.all([mac,win])
+  }
 })
 
 test('Wry decodes private PNG readback and empty clipboard acknowledgments', async () => {

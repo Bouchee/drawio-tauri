@@ -34,10 +34,15 @@ function exercise() {
       check(visible(panel), 'not visible: '+name)
     }
     check(ui.getCurrentFile() && graph.isEnabled() && !ui.dialog, 'blank editor not ready')
-    for (const command of ['cli_job','capture_pdf','open_recent']) {
+    for (const command of ['cli_job','open_recent']) {
       const error = await window.desktop.invoke(command,{}).then(() => null, e => e.message)
       check(error === 'Unknown command', 'unexpected access to '+command)
     }
+    const page = {svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',width:72,height:72,transparent:false}
+    const error = await window.desktop.invoke('capture_pdf',{...page,width:0}).then(()=>null,e=>e.message)
+    check(error === 'Invalid PDF page dimensions', 'invalid PDF dimensions: '+error)
+    const bytes = await window.desktop.invoke('capture_pdf',page)
+    check(bytes instanceof Uint8Array && new TextDecoder().decode(bytes.slice(0,5)) === '%PDF-', 'PDF after rejection')
     await report('PASS Fusion panels and blank editor')
     const parent = graph.getDefaultParent()
     check(!graph.getChildVertices(parent).length, 'nonempty document')

@@ -18,6 +18,20 @@
   async function invoke(command, args, options) {
     if (closed) throw Error('Page closed')
     if (typeof command !== 'string' || !command) throw Error('Invalid command')
+    // Wry carries JSON only. Keep the binary Tauri call unchanged at the editor boundary.
+    if (command === 'print_preview' && ArrayBuffer.isView(args)) {
+      const bytes = new Uint8Array(args.buffer, args.byteOffset, args.byteLength)
+      const paper = JSON.parse(options?.headers?.paper)
+      let data = ''
+      if (bytes.toBase64) data = bytes.toBase64()
+      else {
+        // Each chunk must end at a base64 triplet boundary except the last.
+        for (let i = 0; i < bytes.length; i += 24576) {
+          data += btoa(String.fromCharCode(...bytes.subarray(i, i + 24576)))
+        }
+      }
+      args = {data, paper}
+    }
     const timeout = options?.timeoutMs ?? 0
     if (!Number.isInteger(timeout) || timeout < 0 || timeout > 2147483647) {
       throw Error('Invalid IPC timeout')

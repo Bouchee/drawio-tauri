@@ -251,26 +251,57 @@ fn open_view(
     Ok(view)
 }
 
-struct Page {
+// Dropping a page or editor must cancel its outstanding capture before the WebView.
+struct PendingCapture {
+    id: u64,
     #[cfg(windows)]
-    capture: Option<windows::Capture>,
+    _job: windows::Capture,
+    #[cfg(target_os = "macos")]
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PendingCapture {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Capture {
+    fn start(
+        self,
+        _view: &WebView,
+        index: usize,
+        id: u64,
+        proxy: ipc::Proxy,
+    ) -> std::result::Result<PendingCapture, String> {
+        #[cfg(windows)]
+        let _job = windows::capture_pdf(_view, self, index, id, proxy)?;
+        #[cfg(target_os = "macos")]
+        let task = tokio::spawn(async move {
+            let result = macos::capture_pdf(self.svg, self.width, self.height, self.transparent)
+                .await
+                .map(|bytes| STANDARD.encode(bytes));
+            let _ = proxy.send_event((index, Message::Pdf(id, result)));
+        });
+        Ok(PendingCapture {
+            id,
+            #[cfg(windows)]
+            _job,
+            #[cfg(target_os = "macos")]
+            task,
+        })
+    }
+}
+
+struct Page {
+    capture: Option<PendingCapture>,
     view: WebView,
     index: usize,
     deadline: Option<Instant>,
     sent: bool,
     last_id: u64,
     terminal: Option<Result<String>>,
-    #[cfg(target_os = "macos")]
-    capture: Option<tokio::task::JoinHandle<()>>,
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for Page {
-    fn drop(&mut self) {
-        if let Some(task) = self.capture.take() {
-            task.abort();
-        }
-    }
 }
 
 impl Page {
@@ -333,6 +364,9 @@ impl Page {
                 json!({"event":"host-ready","payload":{"jobId":index}}),
                 None,
             )?,
+            Message::Pdf(id, _) if self.capture.as_ref().map(|job| job.id) != Some(id) => {
+                return Ok(None);
+            }
             Message::Pdf(id, result) => {
                 self.capture = None;
                 let reply = match result {
@@ -351,31 +385,14 @@ impl Page {
                     Ok(Reply::Capture(_)) if self.capture.is_some() => {
                         json!({"id":id,"error":"PDF capture in progress"})
                     }
-                    #[cfg(windows)]
                     Ok(Reply::Capture(page)) => {
-                        match windows::capture_pdf(&self.view, page, index, id, proxy.clone()) {
+                        match page.start(&self.view, index, id, proxy.clone()) {
                             Ok(capture) => {
                                 self.capture = Some(capture);
                                 return Ok(None);
                             }
                             Err(error) => json!({"id":id,"error":error}),
                         }
-                    }
-                    #[cfg(target_os = "macos")]
-                    Ok(Reply::Capture(page)) => {
-                        let proxy = proxy.clone();
-                        self.capture = Some(tokio::spawn(async move {
-                            let result = macos::capture_pdf(
-                                page.svg,
-                                page.width,
-                                page.height,
-                                page.transparent,
-                            )
-                            .await
-                            .map(|bytes| STANDARD.encode(bytes));
-                            let _ = proxy.send_event((index, Message::Pdf(id, result)));
-                        }));
-                        return Ok(None);
                     }
                     Ok(Reply::Complete(data)) => {
                         self.terminal = Some(Ok(data));

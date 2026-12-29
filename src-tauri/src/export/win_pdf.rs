@@ -13,6 +13,17 @@ use webview2_com::{
 };
 use windows_core::{Interface, HSTRING};
 
+pub fn show_print_ui(controller: ICoreWebView2Controller) -> Result<(), String> {
+    // SAFETY: both hosts call this on the controller's UI thread.
+    unsafe {
+        controller
+            .CoreWebView2()
+            .and_then(|view| view.cast::<ICoreWebView2_16>())
+            .and_then(|view| view.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM))
+    }
+    .map_err(|error| error.to_string())
+}
+
 struct Pending {
     controller: Option<ICoreWebView2Controller>,
     _dir: tempfile::TempDir,
