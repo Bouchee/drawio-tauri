@@ -373,13 +373,12 @@ pub(super) fn with_pdf_session<T>(
 }
 
 #[cfg(windows)]
-pub(super) fn allows_pdf_capture(
-    window: &WebviewWindow,
-    job_id: Option<usize>,
-    group: bool,
-) -> bool {
+pub(super) fn allows_pdf_capture(window: &WebviewWindow, job_id: Option<usize>) -> bool {
     let Some(state) = window.try_state::<Work>() else {
-        return job_id.is_none() && !group; // Desktop editor
+        return job_id.is_none()
+            && window
+                .try_state::<super::Store>()
+                .is_some_and(|store| super::editor_ready(&store, window.label()));
     };
     let batch = state.lock().unwrap();
     batch.current_pdf(window.label(), job_id)
@@ -400,10 +399,7 @@ fn cli_job(
     let mut value = serde_json::to_value(&batch.args.options).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if batch.args.options.format == "pdf" {
-        value["pdfBatch"] = serde_json::json!({
-            "sheets":super::export::MAX_PDF_SHEETS,
-            "bytes":super::export::MAX_PDF_SVG_BYTES
-        });
+        value["pdfBatch"] = super::export::pdf_batch();
     }
     value["name"] = job
         .input

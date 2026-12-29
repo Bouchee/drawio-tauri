@@ -141,7 +141,8 @@ test('a clipped longer label can veto a complete run with a different reading', 
 // Run the actual export entry point. PDFLib checks that arrays belong to its realm.
 const exportsJs = readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8')
 const install = compileFunction(source+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources'])
-async function exportSheets(items, invoke, pdfBatch, desktopCli = true) {
+async function exportSheets(items, invoke, pdfBatch, editor) {
+  const desktopCli = !editor
   const invokeBytes = async (...args) => (await invoke(...args)).buffer
   const window = {desktopCli,PDFLib,__TAURI__:{core:{invoke:invokeBytes}}}
   const xml = '<mxfile/>'
@@ -149,6 +150,7 @@ async function exportSheets(items, invoke, pdfBatch, desktopCli = true) {
     parseXml:()=>({documentElement:{xml,setAttribute(){},removeAttribute(){}}})}
   install(window,PDFLib,{webpSupported:true},mxUtils,{isPageLink:Boolean},{fonts:{}},{get:key=>key})
   const ui = {
+    desktopPdfBatch:editor?.pdfBatch,
     showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>xml, updatePageRoot(){},
     editor:{addFontCss(){},convertImages:(_,done)=>done()},
     getPagesForNode:()=>items.map(({svg})=>({getId:()=>svg,getName:()=>svg})),
@@ -218,10 +220,25 @@ test('groups stay ordered and respect paper, UTF-8 bytes, sheet limits and singl
   assert.deepEqual(pdf.getPages().map(p=>p.getWidth()),[72,72,72,144,144,144,144,144])
   groups.length = 0
   await exportSheets(items.slice(0,2),capture,undefined)
-  await exportSheets(items.slice(0,2),capture,limit,false)
+  await exportSheets(items.slice(0,2),capture,limit,{})
   await exportSheets(items.slice(0,2).map(item=>({...item,width:1})),capture,limit)
   await assert.rejects(exportSheets([{svg:'a',width:0},{svg:'b',width:0}],capture,limit),/drawingTooLarge/)
   assert.deepEqual(groups,['a','b','a','b','a','b'])
+})
+
+test('the editor uses only the host limits and retries incomplete groups from the first missing sheet', async () => {
+  const groups = []
+  const items = ['a','b','c','d'].map((svg,i)=>({svg,label:i%2 ? '⽂' : '文'}))
+  const bytes = await exportSheets(items, (_, {svg,following=[],jobId}) => {
+    assert.equal(jobId,undefined)
+    groups.push(svg+following.join(''))
+    return sharedFontPages(groups.length===2 ? 1 : 1+following.length)
+  }, {sheets:4,bytes:100}, {pdfBatch:{sheets:2,bytes:2}})
+  assert.deepEqual(groups,['ab','cd','c','d'])
+  const pdf = await PDFLib.PDFDocument.load(bytes)
+  assert.equal(decodeURIComponent(pdf.getSubject()),'<mxfile/>')
+  assert.deepEqual(pdf.getPages().map(page=>PDFLib.extractPageContents(page.node).find(c=>c.kind==='text').getText()),
+    ['文','⽂','文','⽂'])
 })
 
 test('retries unexpected page counts without duplicating sheets or swallowing a timeout', async () => {

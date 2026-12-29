@@ -293,7 +293,8 @@ window.installExports = ui => {
 
   ui.desktopPdf = async (options = {}) => {
     const {sheets, xml} = await prepare(options)
-    return encodePdf(sheets, options.embed ? xml : null, options.title, window.desktopCli && options.pdfBatch, options.jobId)
+    const batch = window.desktopCli ? options.pdfBatch : ui.desktopPdfBatch
+    return encodePdf(sheets, options.embed ? xml : null, options.title, batch, options.jobId)
   }
 
   // PrintDialog owns the controls, preview, presets and page selection in every theme.

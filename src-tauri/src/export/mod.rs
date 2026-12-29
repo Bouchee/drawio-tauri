@@ -408,9 +408,14 @@ pub async fn capture_pdf(
 }
 
 #[cfg(windows)]
-pub(super) const MAX_PDF_SHEETS: usize = 8;
+const MAX_PDF_SHEETS: usize = 8;
 #[cfg(windows)]
-pub(super) const MAX_PDF_SVG_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PDF_SVG_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(windows)]
+pub(super) fn pdf_batch() -> serde_json::Value {
+    serde_json::json!({"sheets":MAX_PDF_SHEETS,"bytes":MAX_PDF_SVG_BYTES})
+}
 
 #[cfg(windows)]
 fn pdf_html(svg: String, following: Vec<String>, transparent: bool) -> Result<String, String> {
@@ -460,7 +465,7 @@ pub async fn capture_pdf(
         return Err("Invalid PDF page dimensions".into());
     }
     let following = following.unwrap_or_default();
-    if !super::cli::allows_pdf_capture(&window, job_id, !following.is_empty()) {
+    if !super::cli::allows_pdf_capture(&window, job_id) {
         return Err("Expired job".into());
     }
     // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.

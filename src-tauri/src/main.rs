@@ -116,6 +116,9 @@ struct Startup {
     entry: Option<Entry>,
     draft: Option<Snapshot>,
     copy: Option<Snapshot>,
+    #[cfg(windows)]
+    #[serde(rename = "pdfBatch")]
+    pdf_batch: serde_json::Value,
 }
 
 #[tauri::command]
@@ -140,6 +143,8 @@ fn ready(window: WebviewWindow, store: State<Store>) -> Result<Startup, String> 
         entry: files.pending.take(),
         draft: Draft::load(&mut files.draft).map_err(|e| e.to_string())?,
         copy: files.copy.take(),
+        #[cfg(windows)]
+        pdf_batch: export::pdf_batch(),
     })
 }
 #[tauri::command]
