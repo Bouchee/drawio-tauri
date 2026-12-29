@@ -164,6 +164,18 @@ try {
   assert.match(readFileSync(join(dir,'first-1.json'),'utf8'), /Visible-One/)
   assert.equal(readFileSync(join(dir,'first.json'),'utf8'),'protected')
   write('other.drawio',xml.replaceAll('One','Other').replaceAll('Two','Last'))
+  write('sized.drawio','<mxfile>'+page('Sized').replace('<mxGraphModel>',
+    '<mxGraphModel page="1" grid="1" fold="1" dx="123" dy="234" pageWidth="300" pageHeight="180" pageScale="1" background="#d9ebfe">')+'</mxfile>')
+  const editable = convert('sized.drawio','settings.xml','-u').toString()
+  for (const attr of ['page="1"','fold="1"','grid="1"','dx="123"','dy="234"']) assert(editable.includes(attr),attr)
+  write('hidden.drawio',editable.replace('page="1"','page="0"').replace('pageScale="1"','pageScale="1.5"'))
+  const image = convert('hidden.drawio','hidden.png','--size','page')
+  assert.deepEqual([image.readUInt32BE(16),image.readUInt32BE(20)],[450,270])
+  const later = page('Later').replace('<mxGraphModel>',
+    '<mxGraphModel page="0" pageWidth="300" pageHeight="180" pageScale="1.5">').replace('x="5"', 'x="700"')
+  write('offset-pages.drawio','<mxfile>'+page('First')+later+'</mxfile>')
+  const views = convert('offset-pages.drawio','offset-pages.svg','-a','-e','--size','page').toString()
+  assert.match(views, /<view id="Later" viewBox="[^"]+ 450 270"/)
   write('batch.drawio.svg','protected')
   write('batch.drawio-1.svg','previous')
   run(['-k','-o','batch.drawio.svg',source,'other.drawio'])

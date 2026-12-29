@@ -146,7 +146,6 @@
       440, null, true, () => setTimeout(() => resolve('cancel'),0)))
   }
   window.desktopReady = ui => {
-    if (!window.desktopCli || (!native && !window.cliSvg)) window.installMac(ui,invoke)
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {
@@ -156,7 +155,7 @@
           try {
             if (!window.cliSvg) window.installExports(ui)
             if (profile) profile.ready = Date.now()
-            const result = await window.renderCli(ui, await invoke('cli_job',{jobId}))
+            const result = await window.renderCli(ui, await invoke('cli_job',{jobId}),jobId)
             const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
             if (profile) profile.encoded = Date.now()
             completion = {jobId,data,profile}
@@ -171,6 +170,7 @@
       run().catch(report)
       return
     }
+    window.installMac(ui,invoke)
     editorUi = ui
     window.installSaveFilters(ui)
     // WebView2 can anchor the initial Fusion layout below the search field.

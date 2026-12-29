@@ -7,6 +7,8 @@ const [, , dir = 'dist', app] = process.argv
 const index = readFileSync(join(dir, 'index.html'),'utf8')
 const bootstrap = readFileSync(join(dir, 'js/bootstrap.js'),'utf8')
 assert.match(bootstrap, /App\.main\(window\.desktopReady\)/)
+assert.match(bootstrap, /if \(window\.desktopCli\) \{\s+App\.main\(window\.desktopReady, \(\) => new HeadlessEditorUi\(\)\)/)
+assert.match(bootstrap, /if \(window\.desktopCli\) urlParams\['chrome'\] = '0'/)
 assert.doesNotMatch(bootstrap, /ElectronApp\.js|DesktopLibrary\.js/)
 const editor = readFileSync(join(dir,'js/app.min.js'),'utf8')
 assert.equal(editor.match(/!window\.desktopCli\)&&[^;]{0,80}\/faq\/math-typesetting"/g)?.length,2)

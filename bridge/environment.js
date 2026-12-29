@@ -7,7 +7,6 @@ window.installMac = (ui,invoke) => {
       const fonts = await invoke('local_fonts')
       if (request !== fontRequest) return
       Editor.localFonts = fonts
-      if (window.desktopCli) return
       const list = document.querySelector('.geDialog datalist#fontdialog-localfonts')
       list?.replaceChildren(...fonts.map(name => new Option('',name)))
     } catch (error) {
@@ -15,7 +14,6 @@ window.installMac = (ui,invoke) => {
     }
   }
   refreshFonts()
-  if (window.desktopCli) return
   // Fusion only builds the datalist if localFonts exists when the dialog opens.
   Editor.localFonts ??= []
   window.addEventListener('focus', refreshFonts)
