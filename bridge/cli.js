@@ -12,11 +12,15 @@ window.transformDiagram = async (ui, job) => {
   }
 }
 
-window.renderCli = async (ui, job) => {
+window.renderCli = async (ui, job, jobId) => {
   const trace = key => { if (window.cliProfile) window.cliProfile[key]=Date.now() }
   trace("received")
   const {name, data, format, width, height, size = 'diagram', border = 0} = job
   const graph = ui.editor.graph
+  // Read the saved editor settings, not the lightbox's hidden page, grid and folding controls.
+  graph.lightbox = false
+  ui.editor.chromeless = false
+  Editor.preserveViewState = true
   const encode = text => new TextEncoder().encode(text)
   const decode = base64 => Uint8Array.fromBase64?.(base64) ?? Uint8Array.from(atob(base64), c => c.charCodeAt(0))
 
@@ -71,6 +75,20 @@ window.renderCli = async (ui, job) => {
   }
   trace("parsed")
   graph.fixedGraphBounds = null
+  // A hidden page normally uses the scroll tile size. Exports use the paper size.
+  if (size === 'page' && jobId === window.cliJobId) {
+    graph.getPageSize = function() {
+      return new mxRectangle(0, 0, this.pageFormat.width * this.pageScale, this.pageFormat.height * this.pageScale)
+    }
+    // In a multi-page SVG, temporary graphs must crop to the same layout as the active graph.
+    const create = ui.createPageGraph.bind(ui)
+    ui.createPageGraph = (...args) => {
+      const page = create(...args)
+      page.getPageSize = graph.getPageSize
+      page.view.getBackgroundPageBounds = graph.view.getBackgroundPageBounds
+      return page
+    }
+  }
   ui.setFileData(mxUtils.getXml(node))
   await window.transformDiagram(ui,job)
   if (job.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
