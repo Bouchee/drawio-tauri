@@ -245,6 +245,7 @@ function test(testExports,testMenu,testSync,testLibrary) {
       }
       if (f?.fileHandle?.name === 'config-preferences.drawio') {
         ui.alert = () => {}
+        ui.setSimpleLibraryOn('aws4',true)
         for (const format of ['png','jpeg','webp','svg']) {
           if (!ui.isExportPresetsEnabled(format)) throw Error('missing presets '+format)
           ui.setExportPresets(format,[{name:'test preset',values:{zoom:125,border:7}}])
@@ -280,6 +281,8 @@ function test(testExports,testMenu,testSync,testLibrary) {
         return invoke('close_editor')
       }
       if (f?.fileHandle?.name === 'config-restart.drawio') {
+        if (!ui.isSimpleLibraryOn('aws4')) throw Error('Fusion library selection lost on restart')
+        ui.setSimpleLibraryOn('aws4',false)
         for (const format of ['png','jpeg','webp','svg']) {
           const [preset] = ui.getExportPresets(format)
           if (preset?.name !== 'test preset' || preset.values.zoom !== 125 || preset.values.border !== 7) throw Error('lost preset '+format)

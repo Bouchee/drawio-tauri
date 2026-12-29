@@ -107,6 +107,8 @@ export function patchEditor(out) {
   replace(editor,/(\.lastPrintIcons:!1;null!=\w+&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
   replace(editor,/(\.icons=\w+\.checked&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
   const fusion = out+'/js/fusion.min.js'
+  // Fusion uses this flag to remember library switches across restarts.
+  replace(fusion,/(\.setSimpleLibraryOn=function\([^)]*\)\{var [^;]*?=)isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP;)/,'$1'+allowDesktop)
   replace(fusion,/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItems\(\w+,\["plugins"\],)/,'!window.desktopCli')
   replace(fusion,/(\.isSimpleOmnibox\(\)&&\(mxClient\.IS_CHROMEAPP\|\|!)this\.isOffline\(\)/,'$1window.desktopCli')
   replace(fusion,/(\w+)\.insertTemplateEnabled&&!\1\.isOffline\(\)/g,'$1.insertTemplateEnabled')
