@@ -173,11 +173,17 @@ try {
   write('other.drawio',xml.replaceAll('One','Other').replaceAll('Two','Last'))
   write('sized.drawio','<mxfile>'+page('Sized').replace('<mxGraphModel>',
     '<mxGraphModel page="1" grid="1" fold="1" dx="123" dy="234" pageWidth="300" pageHeight="180" pageScale="1" background="#d9ebfe">')+'</mxfile>')
+  const geometry = bytes => bytes.toString().match(/<svg [^>]+>/)[0].match(/(?:width|height|viewBox)="[^"]+"/g)
+  const standalone = geometry(convert('other.drawio','standalone.svg','--size','page'))
+  run(['--size','page','-f','svg','-o','paper','sized.drawio','other.drawio'])
+  assert.deepEqual(geometry(readFileSync(join(dir,'paper/sized.svg'))),
+    ['width="300px"','height="180px"','viewBox="0 0 300 180"'])
   const editable = convert('sized.drawio','settings.xml','-u').toString()
   for (const attr of ['page="1"','fold="1"','grid="1"','dx="123"','dy="234"']) assert(editable.includes(attr),attr)
   write('hidden.drawio',editable.replace('page="1"','page="0"').replace('pageScale="1"','pageScale="1.5"'))
   const image = convert('hidden.drawio','hidden.png','--size','page')
   assert.deepEqual([image.readUInt32BE(16),image.readUInt32BE(20)],[450,270])
+  assert.deepEqual(geometry(readFileSync(join(dir,'paper/other.svg'))),standalone)
   const later = page('Later').replace('<mxGraphModel>',
     '<mxGraphModel page="0" pageWidth="300" pageHeight="180" pageScale="1.5">').replace('x="5"', 'x="700"')
   write('offset-pages.drawio','<mxfile>'+page('First')+later+'</mxfile>')
