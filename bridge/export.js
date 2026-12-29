@@ -86,8 +86,9 @@ window.installExports = ui => {
     const background = transparent ? null : graph.background && graph.background !== 'none'
       ? graph.background : theme === 'dark' ? '#121212' : '#ffffff'
     const grid = options.extras?.grid
+    // Omit SVG fallback text that the PDF renderer never paints.
     const root = graph.getSvg(background, 1, tight ? border : 0, false, null, true,
-      null, null, null, options.shadows ?? graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid && !grid)
+      null, null, null, options.shadows ?? graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid && !grid, true)
     if (options.shadows && Editor.enableShadowOption) graph.addSvgShadow(root, null, null, tight && !border)
     ui.editor.addFontCss(root)
     if (graph.mathEnabled) {
@@ -140,6 +141,13 @@ window.installExports = ui => {
       preview.gridColor = grid.color
     }
     let firstBlank
+    // Preserve the full label area before the viewBox shrinks to a single sheet.
+    if (cols > 1 || rows > 1) {
+      for (const label of root.querySelectorAll('foreignObject')) {
+        if (label.getAttribute('width') === '100%') label.setAttribute('width', drawingWidth)
+        if (label.getAttribute('height') === '100%') label.setAttribute('height', drawingHeight)
+      }
+    }
     root.setAttribute('width', width)
     root.setAttribute('height', height)
     for (let y = 0; y < rows; y++) {
