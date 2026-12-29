@@ -100,3 +100,21 @@ test('Read-only Save offers Save As without changing the original on cancellatio
     assert(file.isModified())
   }
 })
+
+test('save keeps the unsaved indicator but clears old errors on retry',async () => {
+  for (const status of ['notSaved','write failed']) {
+    let modified=true, cleared=false
+    const file=Object.assign(new LocalFile(),{
+      fileHandle:{},isModified:()=>modified,handleFileSuccess(){},
+      save(revision,ok){
+        assert.equal(cleared,status!=='notSaved')
+        modified=false
+        ok()
+      }
+    })
+    const ui={getCurrentFile:()=>file,saveFile(){},getSimpleFileStateText:()=>status,
+      clearStatus(){cleared=true},editor:{graph:{stopEditing(){},isEditing:()=>false}},spinner:{spin:()=>true}}
+    window.installDocumentSave(ui,{clear(){}})
+    assert.equal(await ui.saveFile(false),true)
+  }
+})
