@@ -27,6 +27,8 @@ window.renderCli = async (ui, job, jobId) => {
   graph.lightbox = false
   ui.editor.chromeless = false
   Editor.preserveViewState = true
+  // Never fit a diagram to the empty viewport of a headless editor.
+  Editor.fitDiagramOnPage = false
   const encode = text => new TextEncoder().encode(text)
   const decode = base64 => Uint8Array.fromBase64?.(base64) ?? Uint8Array.from(atob(base64), c => c.charCodeAt(0))
 
@@ -148,24 +150,32 @@ window.renderCli = async (ui, job, jobId) => {
   }
   if (!['png','jpg','jpeg'].includes(format)) throw Error('Unsupported format: ' + format)
   const png = format === 'png'
+  // exportToCanvas can fit a width itself. Page strokes need the scale before the SVG exists.
+  const canvasWidth = width && !height && size !== 'page' ? width * (1 - Number.EPSILON) : null
   let rasterScale = scale
-  if (width || height) {
+  if (canvasWidth == null && (width || height)) {
+    // Match exportToCanvas: tracing a transparent image can move connected edges and labels.
+    if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
     const svg = graph.getSvg(null, null, border, false, null, true, null, null,
       null, graph.shadowVisible, null, theme, size)
+    if (graph.shadowVisible) graph.addSvgShadow(svg)
     // exportToCanvas rounds up. Avoid a spurious pixel when 255/122 * 122 exceeds 255.
     rasterScale = fit(parseInt(svg.getAttribute('width')), parseInt(svg.getAttribute('height'))) * (1 - Number.EPSILON)
   }
-  const canvas = await new Promise((resolve, reject) => ui.editor.exportToCanvas(resolve, null,
+  const canvas = await new Promise((resolve, reject) => ui.editor.exportToCanvas(resolve, canvasWidth,
     {}, null, reject, false, true, rasterScale, png && !!job.transparent, graph.shadowVisible,
     null, graph, border, false, false, theme, size))
   try {
-    if ((width || height) && canvas.width !== width && canvas.height !== height) {
+    if ((width && canvas.width > width) || (height && canvas.height > height) ||
+        ((width || height) && canvas.width !== width && canvas.height !== height)) {
       throw Error('Requested image dimensions exceed the canvas limit')
     }
     const url = png ? ui.createImageDataUri(canvas, job.embed ? diagram() : null, 'png')
       : canvas.toDataURL('image/jpeg', (job.quality ?? 90) / 100)
-    if (!url.startsWith(png ? 'data:image/png;' : 'data:image/jpeg;')) throw Error('Invalid image output')
-    return decode(url.split(',')[1])
+    const prefix = png ? 'data:image/png;base64,' : 'data:image/jpeg;base64,'
+    if (!url.startsWith(prefix) || url.length === prefix.length) throw Error('Invalid image output')
+    // Both CLI hosts decode and validate this Base64 payload before writing.
+    return url.slice(prefix.length)
   } finally {
     canvas.width = 0
   }

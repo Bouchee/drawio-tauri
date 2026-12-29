@@ -66,7 +66,29 @@ try {
   assert.doesNotMatch(roundTrip,/Visible-One/)
   const fitted = convert(source,'fitted.png','--width','255')
   assert.equal(fitted.readUInt32BE(16),255)
-  const jpeg = convert(source,'image.jpg','--height','120','-q','75')
+  write('paper.drawio','<mxfile>'+page('Paper').replace('<mxGraphModel>',
+    '<mxGraphModel page="1" pageWidth="680" pageHeight="460" pageScale="1">')+'</mxfile>')
+  assert.match(convert('paper.drawio','paper.svg','--size','page').toString(),/viewBox="0 0 680 460"/)
+  write('shadow.drawio','<mxfile>'+page('Shadow').replace('<mxGraphModel>',
+    '<mxGraphModel shadow="1" page="1" pageWidth="680" pageHeight="460" pageScale="1">')
+    .replace('value="Visible-', 'style="shadow=1" value="Visible-')+'</mxfile>')
+  assert.equal(convert('shadow.drawio','shadow.png','--width','733').readUInt32BE(16),733)
+  const paper = convert('shadow.drawio','shadow-page.png','--size','page','--width','720')
+  assert.deepEqual([paper.readUInt32BE(16),paper.readUInt32BE(20)],[720,491])
+  const boxed = convert('shadow.drawio','shadow-box.png','--width','448','--height','120')
+  assert(boxed.readUInt32BE(16) <= 448 && boxed.readUInt32BE(20) === 120)
+  const icon = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">'+
+    '<rect fill="#20765D" x="48" y="56" width="64" height="48"/></svg>').toString('base64')
+  // The edge label moves above the image once its transparent margins have been traced.
+  write('outline.drawio','<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+
+    '<mxCell id="v" parent="1" vertex="1" style="shape=image;aspect=fixed;perimeter=outlinePerimeter;image=data:image/svg+xml,'+
+    icon+';"><mxGeometry x="40" y="40" width="160" height="160" as="geometry"/></mxCell>'+
+    '<mxCell id="w" parent="1" vertex="1" value="End"><mxGeometry x="80" y="340" width="80" height="40" as="geometry"/></mxCell>'+
+    '<mxCell id="e" parent="1" edge="1" source="v" target="w" value="Outline" style="endArrow=block;html=1;">'+
+    '<mxGeometry x="-1" relative="1" as="geometry"><mxPoint x="0" y="-230" as="offset"/></mxGeometry></mxCell></root></mxGraphModel>')
+  const outlined = convert('outline.drawio','outline.png','--width','162','--height','450')
+  assert(outlined.readUInt32BE(16) <= 162 && outlined.readUInt32BE(20) === 450)
+  const jpeg = convert('shadow.drawio','image.jpg','--height','120','-q','75')
   assert.equal(jpeg.readUInt16BE(0),0xffd8)
   // Read the JPEG start-of-frame height on both WebKit and WebView2.
   let frame = 2
