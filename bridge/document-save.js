@@ -31,7 +31,7 @@ window.installDocumentSave = (ui, drafts) => {
       }
     }
     try {
-      ui.editor.graph.stopEditing(false)
+      if (ui.editor.graph.isEditing()) ui.editor.graph.stopEditing(false)
       if (file.savingFile) {
         const finished = await new Promise(resolve => {
           const timeout = setTimeout(() => resolve(false),3 * ui.timeout)

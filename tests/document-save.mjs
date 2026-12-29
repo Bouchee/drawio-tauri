@@ -49,6 +49,30 @@ test('Save As commits ownership only after writing, even with late callbacks',as
   }
 })
 
+test('save commits an active label once without firing editingStopped when idle',async () => {
+  for (const active of [false,true]) {
+    let editing=active, label='old', saved
+    const stops=[]
+    const graph={
+      isEditing:()=>editing,
+      stopEditing(cancel){
+        stops.push(cancel)
+        if (editing && !cancel) label='new'
+        editing=false
+      }
+    }
+    const file=Object.assign(new LocalFile(),{
+      fileHandle:{},isModified:()=>false,handleFileSuccess(){},
+      save(revision,ok){saved=label;ok()}
+    })
+    const ui={getCurrentFile:()=>file,saveFile(){},clearStatus(){},editor:{graph},spinner:{spin:()=>true}}
+    window.installDocumentSave(ui,{clear(){}})
+    assert.equal(await ui.saveFile(false),true)
+    assert.deepEqual(stops,active?[false]:[])
+    assert.equal(saved,active?'new':'old')
+  }
+})
+
 test('manual save waits for autosave and checks the active document',async () => {
   for (const scenario of ['switch','clean','changed']) {
     const switched=scenario==='switch'
@@ -83,7 +107,7 @@ test('Read-only Save offers Save As without changing the original on cancellatio
     let picked = false
     window.showSaveFilePicker = async () => { picked = true; throw new DOMException('Cancelled','AbortError') }
     const ui = {
-      saveFile(){},getCurrentFile:()=>file,editor:{graph:{stopEditing(){}}},
+      saveFile(){},getCurrentFile:()=>file,editor:{graph:{stopEditing(){},isEditing:()=>false}},
       confirm(message,yes,no,okLabel,cancelLabel,closable,close){
         assert.equal(message,'errorSavingFileReadOnlyMode')
         assert.equal(okLabel,'saveAs')
