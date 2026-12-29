@@ -64,7 +64,7 @@ function exercise(stage, a, b, copy) {
       }
     }
     const answer = async label => {
-      const button = () => [...document.querySelectorAll('.geDialog button')].find(b =>
+      const button = () => [...ui.dialog.container.querySelectorAll('button')].find(b =>
         b.offsetWidth && b.textContent.trim() === mxResources.get(label))
       await until(()=>ui.dialog && button(),label)
       button().click()
