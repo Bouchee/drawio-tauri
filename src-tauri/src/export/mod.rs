@@ -315,6 +315,44 @@ pub async fn capture_pdf(
 }
 
 #[cfg(windows)]
+pub(super) const MAX_PDF_SHEETS: usize = 8;
+#[cfg(windows)]
+pub(super) const MAX_PDF_SVG_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(windows)]
+fn pdf_html(svg: String, following: Vec<String>, transparent: bool) -> Result<String, String> {
+    // Bound one navigation without restricting the existing single-image path.
+    if !following.is_empty()
+        && (following.len() >= MAX_PDF_SHEETS
+            || svg.len() + following.iter().map(String::len).sum::<usize>() > MAX_PDF_SVG_BYTES)
+    {
+        return Err("PDF sheet group too large".into());
+    }
+    let background = if transparent { "transparent" } else { "white" };
+    let (layout, open, close) = if following.is_empty() {
+        ("", "", "")
+    } else {
+        // Percentage-sized containers can round up fractional print areas and change the SVG scale.
+        (
+            "html,body{overflow:visible}section{position:relative;width:100vw;height:100vh}section+section{break-before:page}",
+            "<section>",
+            "</section>",
+        )
+    };
+    let mut html = format!(
+        r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"><style>@page{{margin:0}}html,body{{margin:0;overflow:hidden;background:{background}}}img{{position:absolute;inset:0;width:100%;height:100%}}{layout}</style>"#,
+    );
+    for sheet in std::iter::once(svg).chain(following) {
+        html.push_str(open);
+        html.push_str(r#"<img src="data:image/svg+xml;base64,"#);
+        STANDARD.encode_string(sheet, &mut html);
+        html.push_str("\">");
+        html.push_str(close);
+    }
+    Ok(html)
+}
+
+#[cfg(windows)]
 #[tauri::command]
 pub async fn capture_pdf(
     window: WebviewWindow,
@@ -322,19 +360,20 @@ pub async fn capture_pdf(
     width: u32,
     height: u32,
     transparent: bool,
+    following: Option<Vec<String>>,
 ) -> Result<tauri::ipc::Response, String> {
     if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
         return Err("Invalid PDF page dimensions".into());
     }
+    let following = following.unwrap_or_default();
+    if !following.is_empty() && !super::cli::allows_pdf_batch(&window) {
+        return Err("Unexpected PDF sheet group".into());
+    }
     // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.
+    let html = pdf_html(svg, following, transparent)?;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let source = dir.path().join("page.html");
     let output = dir.path().join("page.pdf");
-    let background = if transparent { "transparent" } else { "white" };
-    let html = format!(
-        r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"><style>@page{{margin:0}}html,body{{margin:0;overflow:hidden;background:{background}}}img{{position:absolute;inset:0;width:100%;height:100%}}</style><img src="data:image/svg+xml;base64,{}">"#,
-        STANDARD.encode(svg),
-    );
     std::fs::write(&source, html).map_err(|e| e.to_string())?;
     let url = tauri::Url::from_file_path(&source).map_err(|_| "Invalid PDF source path")?;
     win_pdf::print(window, url, output.clone(), width, height).await?;
@@ -347,6 +386,23 @@ pub async fn capture_pdf(
 
 #[cfg(windows)]
 mod win_pdf;
+
+#[cfg(all(test, windows))]
+#[test]
+fn grouped_print_preserves_single_pages_and_bounds_inert_images() {
+    let single = pdf_html("<svg/>".into(), vec![], false).unwrap();
+    assert!(!single.contains("section"));
+    assert!(single.ends_with(r#"<img src="data:image/svg+xml;base64,PHN2Zy8+">"#));
+    let extra = r#"><script>alert(1)</script>"#.to_owned();
+    let html = pdf_html("<svg/>".into(), vec![extra.clone()], true).unwrap();
+    assert_eq!(html.matches("<section><img").count(), 2);
+    assert!(html.contains("width:100vw;height:100vh") && html.contains("break-before:page"));
+    assert!(html.contains("background:transparent") && html.contains("default-src 'none'"));
+    assert!(html.find("PHN2Zy8+").unwrap() < html.find(&STANDARD.encode(&extra)).unwrap());
+    assert!(!html.contains("<script>"));
+    assert!(pdf_html("".into(), vec![String::new(); MAX_PDF_SHEETS], true).is_err());
+    assert!(pdf_html("x".repeat(MAX_PDF_SVG_BYTES), vec![extra], false).is_err());
+}
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]

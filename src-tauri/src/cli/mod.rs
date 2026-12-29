@@ -347,6 +347,16 @@ impl Batch {
     }
 }
 type Work = Mutex<Batch>;
+
+#[cfg(windows)]
+pub(super) fn allows_pdf_batch(window: &WebviewWindow) -> bool {
+    // Only the CLI owns Work. Unlike SVG jobs, each PDF has a fresh window.
+    window.try_state::<Work>().is_some_and(|state| {
+        let batch = state.lock().unwrap();
+        batch.args.options.format == "pdf" && batch.current(window.label(), batch.window_index)
+    })
+}
+
 #[tauri::command]
 fn cli_job(
     window: WebviewWindow,
@@ -360,6 +370,13 @@ fn cli_job(
     mark("job");
     let job = batch.queue.front().ok_or("No job")?;
     let mut value = serde_json::to_value(&batch.args.options).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if batch.args.options.format == "pdf" {
+        value["pdfBatch"] = serde_json::json!({
+            "sheets":super::export::MAX_PDF_SHEETS,
+            "bytes":super::export::MAX_PDF_SVG_BYTES
+        });
+    }
     value["name"] = job
         .input
         .file_name()
