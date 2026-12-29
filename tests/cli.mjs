@@ -165,6 +165,10 @@ try {
   assert.match(viewer.xml,/One.*Two/s)
   assert.deepEqual([viewer['dark-mode'],viewer.target,viewer.highlight,viewer.edit,viewer.lightbox,viewer.toolbar],
     ['dark','_self','#abcdef','https://example.org/edit',false,undefined])
+  write('truncated.drawio','<mxfile><diagram')
+  write('truncated.html','protected')
+  run(['-o','truncated.html','truncated.drawio'],1)
+  assert.equal(readFileSync(join(dir,'truncated.html'),'utf8'),'protected')
   write('invalid.mmd',Buffer.concat([Buffer.from('graph TD\nA['),Buffer.from([255]),Buffer.from('] --> B')]))
   run(['-o','invalid.xml','invalid.mmd'],1)
   assert(!existsSync(join(dir,'invalid.xml')))
