@@ -171,6 +171,7 @@ try {
   assert.match(readFileSync(join(dir,'first-1.json'),'utf8'), /Visible-One/)
   assert.equal(readFileSync(join(dir,'first.json'),'utf8'),'protected')
   write('other.drawio',xml.replaceAll('One','Other').replaceAll('Two','Last'))
+  // An omitted paper size must not inherit the first diagram's print geometry.
   write('sized.drawio','<mxfile>'+page('Sized').replace('<mxGraphModel>',
     '<mxGraphModel page="1" grid="1" fold="1" dx="123" dy="234" pageWidth="300" pageHeight="180" pageScale="1" background="#d9ebfe">')+'</mxfile>')
   const geometry = bytes => bytes.toString().match(/<svg [^>]+>/)[0].match(/(?:width|height|viewBox)="[^"]+"/g)
@@ -199,9 +200,12 @@ try {
   run(['-p','3','-o','bad.svg',source],1)
   assert(!existsSync(join(dir,'bad.svg')))
   write('empty.drawio','<notDiagram/>')
-  run(['-o','pdfs',source,'other.drawio'])
+  run(['-a','-o','pdfs',source,'sized.drawio','other.drawio'])
   assert.equal(await title('pdfs/中文.pdf'),'中文')
   assert.equal(await title('pdfs/other.pdf'),'other')
+  const sheets = async bytes => (await PDFDocument.load(bytes)).getPages().map(p=>[p.getSize(),pageText(p)])
+  assert.deepEqual(await sheets(readFileSync(join(dir,'pdfs/other.pdf'))),
+    await sheets(convert('other.drawio','standalone.pdf','-a')))
   run(['-a','-f','svg','-o','mixed',source,'other.drawio','empty.drawio','batch/sub/graph.mmd'],1)
   const second = readFileSync(join(dir,'mixed/other.svg'),'utf8')
   assert.match(second,/Visible-Other/)

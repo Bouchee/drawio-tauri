@@ -348,13 +348,18 @@ impl Batch {
 }
 type Work = Mutex<Batch>;
 
-#[cfg(windows)]
-pub(super) fn allows_pdf_batch(window: &WebviewWindow) -> bool {
-    // Only the CLI owns Work. Unlike SVG jobs, each PDF has a fresh window.
-    window.try_state::<Work>().is_some_and(|state| {
-        let batch = state.lock().unwrap();
-        batch.args.options.format == "pdf" && batch.current(window.label(), batch.window_index)
-    })
+pub(super) fn allows_pdf_capture(
+    window: &WebviewWindow,
+    job_id: Option<usize>,
+    group: bool,
+) -> bool {
+    let Some(state) = window.try_state::<Work>() else {
+        return job_id.is_none() && !group; // Desktop editor
+    };
+    // A legacy bridge without a job id can only capture the first file in this window.
+    let batch = state.lock().unwrap();
+    batch.args.options.format == "pdf"
+        && batch.current(window.label(), job_id.unwrap_or(batch.window_index))
 }
 
 #[tauri::command]
@@ -431,6 +436,7 @@ async fn cli_done(
     data: Option<String>,
     error: Option<String>,
     profile: Option<serde_json::Value>,
+    reuse: Option<bool>,
 ) -> Option<usize> {
     if let Some(p) = profile {
         if std::env::var_os("DRAWIO_PROFILE").is_some() {
@@ -442,6 +448,7 @@ async fn cli_done(
         window.label(),
         job_id,
         data.ok_or_else(|| error.unwrap_or_else(|| "No output".into())),
+        reuse,
     )
 }
 #[derive(Debug, PartialEq)]
@@ -456,7 +463,13 @@ impl Batch {
         id == self.index && label == format!("cli-{}", self.window_index) && !self.queue.is_empty()
     }
 
-    fn complete(&mut self, label: &str, id: usize, result: Result<String, String>) -> Advance {
+    fn complete(
+        &mut self,
+        label: &str,
+        id: usize,
+        result: Result<String, String>,
+        reuse: Option<bool>,
+    ) -> Advance {
         // Both delayed IPC and timers can outlive a job in a reused window.
         if !self.current(label, id) {
             return Advance::Ignore;
@@ -467,7 +480,7 @@ impl Batch {
         {
             Ok(output) => {
                 println!("{} -> {}", job.input.display(), output.display());
-                self.args.options.format == "svg"
+                reuse.unwrap_or(self.args.options.format == "svg")
                     && job.native_diagram()
                     && self.queue.front().is_some_and(Job::native_diagram)
             }
@@ -492,10 +505,11 @@ fn finish(
     label: &str,
     job_id: usize,
     result: Result<String, String>,
+    reuse: Option<bool>,
 ) -> Option<usize> {
     let state = app.state::<Work>();
     let mut batch = state.lock().unwrap();
-    match batch.complete(label, job_id, result) {
+    match batch.complete(label, job_id, result, reuse) {
         Advance::Ignore => return None,
         Advance::Reuse(next) => {
             arm_timeout(app, label, next, batch.args.timeout);
@@ -551,7 +565,7 @@ fn arm_timeout(app: &tauri::AppHandle, label: &str, index: usize, timeout: u64) 
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(timeout)).await;
-            finish(&app, &label, index, Err("Export timed out".into()));
+            finish(&app, &label, index, Err("Export timed out".into()), None);
         });
     }
 }

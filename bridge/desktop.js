@@ -93,10 +93,10 @@
         do {
           const profile = window.cliProfile
           if (profile) profile.ready = Date.now()
-          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}),jobId)
+          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}), jobId)
           const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
           if (profile) profile.encoded = Date.now()
-          jobId = await invoke('cli_done',{jobId,data,profile})
+          jobId = await invoke('cli_done',{jobId,data,profile,reuse:window.canReuseCli?.(ui)})
           if (jobId != null && profile) window.cliProfile = {reused:true}
         } while (jobId != null)
       }

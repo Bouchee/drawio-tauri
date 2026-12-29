@@ -276,11 +276,16 @@ define_class!(
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub async fn capture_pdf(
+    window: WebviewWindow,
     svg: String,
     width: u32,
     height: u32,
     transparent: bool,
+    job_id: Option<usize>,
 ) -> Result<tauri::ipc::Response, String> {
+    if !super::cli::allows_pdf_capture(&window, job_id, false) {
+        return Err("Expired job".into());
+    }
     if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
         return Err("Invalid PDF page dimensions".into());
     }
@@ -361,13 +366,14 @@ pub async fn capture_pdf(
     height: u32,
     transparent: bool,
     following: Option<Vec<String>>,
+    job_id: Option<usize>,
 ) -> Result<tauri::ipc::Response, String> {
     if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
         return Err("Invalid PDF page dimensions".into());
     }
     let following = following.unwrap_or_default();
-    if !following.is_empty() && !super::cli::allows_pdf_batch(&window) {
-        return Err("Unexpected PDF sheet group".into());
+    if !super::cli::allows_pdf_capture(&window, job_id, !following.is_empty()) {
+        return Err("Expired job".into());
     }
     // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.
     let html = pdf_html(svg, following, transparent)?;

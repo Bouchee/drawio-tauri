@@ -8,51 +8,67 @@ fn callbacks_cannot_complete_another_job_in_a_reused_window() {
         fs::write(input.join(name), name).unwrap();
     }
     let output = dir.path().join("out");
-    let args = Args::try_parse_from([
-        "app",
-        "-x",
-        "-f",
-        "svg",
-        "-o",
-        output.to_str().unwrap(),
-        input.to_str().unwrap(),
-    ])
-    .unwrap();
-    let mut batch = Batch::plan(args).unwrap();
+    let plan = |format| {
+        let args = Args::try_parse_from([
+            "app",
+            "-x",
+            "-f",
+            format,
+            "-o",
+            output.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ])
+        .unwrap();
+        Batch::plan(args).unwrap()
+    };
+    let mut batch = plan("svg");
     assert_eq!(
-        batch.complete("cli-0", 0, Ok("first".into())),
+        batch.complete("cli-0", 0, Ok("first".into()), None),
         Advance::Reuse(1)
     );
     assert_eq!(
-        batch.complete("cli-0", 0, Ok("duplicate".into())),
+        batch.complete("cli-0", 0, Ok("duplicate".into()), None),
         Advance::Ignore
     );
     assert_eq!(
-        batch.complete("cli-0", 0, Err("late timeout".into())),
+        batch.complete("cli-0", 0, Err("late timeout".into()), None),
         Advance::Ignore
     );
     assert!(!batch.failed);
     assert_eq!(batch.queue.len(), 2);
     assert_eq!(
-        batch.complete("cli-0", 1, Err("timeout".into())),
+        batch.complete("cli-0", 1, Err("timeout".into()), None),
         Advance::Restart
     );
     assert!(batch.failed);
     assert_eq!(
-        batch.complete("cli-0", 2, Ok("old window".into())),
+        batch.complete("cli-0", 2, Ok("old window".into()), None),
         Advance::Ignore
     );
     assert_eq!(
-        batch.complete("cli-2", 2, Ok("third".into())),
+        batch.complete("cli-2", 2, Ok("third".into()), None),
         Advance::Restart
     );
     assert_eq!(
-        batch.complete("cli-3", 3, Ok("after exit".into())),
+        batch.complete("cli-3", 3, Ok("after exit".into()), None),
         Advance::Ignore
     );
     assert_eq!(fs::read(output.join("a.svg")).unwrap(), b"first");
     assert!(!output.join("b.svg").exists());
     assert_eq!(fs::read(output.join("c.svg")).unwrap(), b"third");
+
+    // PDF requires an explicit handoff. A file with custom fonts must end the session.
+    let mut batch = plan("pdf");
+    let pdf = || Ok(STANDARD.encode(b"%PDF-1.7"));
+    assert_eq!(
+        batch.complete("cli-0", 0, pdf(), Some(true)),
+        Advance::Reuse(1)
+    );
+    assert_eq!(
+        batch.complete("cli-0", 1, pdf(), Some(false)),
+        Advance::Restart
+    );
+    assert!(!batch.failed);
 }
 
 #[test]

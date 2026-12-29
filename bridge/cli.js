@@ -12,6 +12,12 @@ window.transformDiagram = async (ui, job) => {
   }
 }
 
+// External fonts and MathJax can install document-wide rules and definitions.
+window.canReuseCli = ui => {
+  const isolated = state => state?.mathEnabled || state?.extFonts?.length
+  return !isolated(ui.editor.graph) && !ui.pages?.some(page => isolated(page.viewState))
+}
+
 window.renderCli = async (ui, job, jobId) => {
   const trace = key => { if (window.cliProfile) window.cliProfile[key]=Date.now() }
   trace("received")
@@ -95,6 +101,7 @@ window.renderCli = async (ui, job, jobId) => {
     graph.defaultExportLinkTarget = null
   }
   ui.setFileData(mxUtils.getXml(node))
+  ui.editor.undoManager?.clear()
   await window.transformDiagram(ui,job)
   if (job.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
   trace("model")
@@ -111,7 +118,7 @@ window.renderCli = async (ui, job, jobId) => {
     const title = window.desktopMenus.getExportTitle(job.outputName)
     return ui.desktopPdf({title, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
       width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null,
-      pdfBatch:job.pdfBatch})
+      pdfBatch:job.pdfBatch, jobId})
   }
 
   // Fit to the smaller requested dimension without changing the aspect ratio.
