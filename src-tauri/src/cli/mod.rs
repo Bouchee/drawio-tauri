@@ -1,3 +1,4 @@
+mod html;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
 use serde::Serialize;
@@ -430,6 +431,10 @@ fn write(job: &Job, data: String, args: &Args) -> io::Result<PathBuf> {
     } else {
         STANDARD.decode(data).map_err(io::Error::other)?
     };
+    write_bytes(job, &bytes, args)
+}
+
+fn write_bytes(job: &Job, bytes: &[u8], args: &Args) -> io::Result<PathBuf> {
     if bytes.is_empty() {
         return Err(invalid("Empty export"));
     }
@@ -440,7 +445,7 @@ fn write(job: &Job, data: String, args: &Args) -> io::Result<PathBuf> {
     }
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     mark("decoded");
-    tmp.write_all(&bytes)?;
+    tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     let output = job.output_path(args.check)?;
     if identity(&output)? != job.existing {
@@ -620,8 +625,12 @@ pub fn run(
     context: tauri::Context<tauri::Wry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     mark("context");
-    let batch = Batch::plan(args)?;
+    let mut batch = Batch::plan(args)?;
+    batch.failed = html::write_ready(&mut batch)?;
     if batch.queue.is_empty() {
+        if batch.failed {
+            return Err("HTML export failed".into());
+        }
         return Ok(());
     }
     tauri::Builder::default()

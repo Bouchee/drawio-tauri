@@ -1,4 +1,5 @@
 import {visio} from './visio.mjs'
+import {buildHtmlExport} from '../dist/html-export.js'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
@@ -155,10 +156,23 @@ try {
   const json = JSON.parse(convert(source,'first.json','-e').toString())
   assert.equal(json.pages.length,1)
   assert.match(json.data,/Visible-One/)
-  assert.match(convert(source,'index.html','-a').toString(),/pages zoom layers tags lightbox/)
+  const escapedTitle = "图 & '🌐'.v2"
+  const special = '<?xml version="1.0" encoding="UTF-8"?>\r\n' +
+    xml.replace('Visible-One','A &amp; B &quot;一&quot; 🌐')
+  write(escapedTitle+'.xml',special)
+  run(['-a','-f','html','-o','web',source,escapedTitle+'.xml'])
+  for (const [name,data] of [['中文',xml],[escapedTitle,special]]) {
+    const actual = readFileSync(join(dir,'web',name+'.html'))
+    assert.deepEqual(actual,Buffer.from([...buildHtmlExport(data,name,{allPages:true})].join('')))
+    assert.match(actual.toString(),/pages zoom layers tags lightbox/)
+  }
   const custom = convert(source,'custom.html','-p','2','--html-theme','dark','--html-link-target','self',
     '--html-link-color','#abcdef','--html-edit-link','https://example.org/edit','--html-zoom','false',
     '--html-layers','false','--html-tags','false','--html-lightbox','false','--html-fit','false').toString()
+  assert.equal(custom,[...buildHtmlExport(xml,'中文',{
+    pageIndex:1,htmlTheme:'dark',htmlLinkTarget:'self',htmlLinkColor:'#abcdef',htmlEditLink:'https://example.org/edit',
+    htmlZoom:false,htmlLayers:false,htmlTags:false,htmlLightbox:false,htmlFit:false
+  })].join(''))
   assert.match(custom,/style="" data-mxgraph=/)
   const viewer = JSON.parse(custom.match(/data-mxgraph="([^"]+)"/)[1].replaceAll('&quot;','"'))
   assert.equal(viewer.page,1)
