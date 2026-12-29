@@ -216,9 +216,55 @@ pub fn print_preview(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+type PdfOutput = mpsc::Sender<Result<Vec<u8>, String>>;
+#[cfg(target_os = "macos")]
+type PdfView = MainThreadBound<Retained<WKWebView>>;
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(super) struct PdfSession {
+    view: Option<PdfView>,
+    output: Option<PdfOutput>,
+}
+
+#[cfg(target_os = "macos")]
+impl PdfSession {
+    // The receiver is local to one capture. Dropping that command releases its reservation.
+    fn active(&self) -> Option<&PdfOutput> {
+        self.output.as_ref().filter(|tx| !tx.is_closed())
+    }
+
+    fn reserve(&mut self, output: &PdfOutput) -> Result<Option<PdfView>, String> {
+        if self.active().is_some() {
+            return Err("PDF capture in progress".into());
+        }
+        self.output = Some(output.clone());
+        Ok(self.view.take())
+    }
+
+    pub(super) fn cancel(&self) -> bool {
+        let Some(output) = self.active() else {
+            return false;
+        };
+        let _ = output.try_send(Err("Expired job".into()));
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
 struct Capture {
-    output: mpsc::Sender<Result<Vec<u8>, String>>,
+    output: PdfOutput,
     transparent: bool,
+    navigation: std::cell::OnceCell<Retained<WKNavigation>>,
+}
+
+#[cfg(target_os = "macos")]
+impl Capture {
+    fn accepts(&self, navigation: Option<&WKNavigation>) -> bool {
+        self.navigation.get().is_none_or(|expected| {
+            navigation.is_some_and(|current| std::ptr::eq(&**expected, current))
+        })
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -232,7 +278,10 @@ define_class!(
 
     unsafe impl WKNavigationDelegate for DrawioPdfDelegate {
         #[unsafe(method(webView:didFinishNavigation:))]
-        fn loaded(&self, view: &WKWebView, _: Option<&WKNavigation>) {
+        fn loaded(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            if !self.ivars().accepts(navigation) {
+                return;
+            }
             let output = self.ivars().output.clone();
             let done = RcBlock::new(move |data: *mut NSData, error: *mut NSError| {
                 // WebKit owns both pointers for the duration of this completion block.
@@ -262,13 +311,17 @@ define_class!(
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
-        fn failed(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
-            let _ = self.ivars().output.try_send(Err(error.to_string()));
+        fn failed(&self, _: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
+            if self.ivars().accepts(navigation) {
+                let _ = self.ivars().output.try_send(Err(error.to_string()));
+            }
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn failed_start(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
-            let _ = self.ivars().output.try_send(Err(error.to_string()));
+        fn failed_start(&self, _: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
+            if self.ivars().accepts(navigation) {
+                let _ = self.ivars().output.try_send(Err(error.to_string()));
+            }
         }
     }
 );
@@ -283,40 +336,75 @@ pub async fn capture_pdf(
     transparent: bool,
     job_id: Option<usize>,
 ) -> Result<tauri::ipc::Response, String> {
-    if !super::cli::allows_pdf_capture(&window, job_id, false) {
-        return Err("Expired job".into());
-    }
     if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
         return Err("Invalid PDF page dimensions".into());
     }
+    let (output, mut result) = mpsc::channel(1);
+    let session = super::cli::with_pdf_session(&window, job_id, |job| job.reserve(&output))?;
+    let cli = session.is_some();
+    let cached = session.flatten();
+    let reply = output.clone();
     // An SVG image cannot run diagram scripts or reach the editor's IPC context.
     let html = format!(
         r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"><body style="margin:0;overflow:hidden"><img style="display:block" width="{width}" height="{height}" src="data:image/svg+xml;base64,{}">"#,
         STANDARD.encode(svg),
     );
-    let (output, mut result) = mpsc::channel(1);
-    // WKWebView holds a weak delegate. Keep both alive until completion or cancellation.
-    let _capture = run_on_main(move |main| unsafe {
+    // WKWebView holds a weak delegate. Retain a fresh one for each sheet.
+    let capture = run_on_main(move |main| unsafe {
         let delegate = main.alloc::<DrawioPdfDelegate>().set_ivars(Capture {
             output,
             transparent,
+            navigation: Default::default(),
         });
         let delegate: Retained<DrawioPdfDelegate> = msg_send![super(delegate), init];
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(width.into(), height.into()));
-        let view = WKWebView::initWithFrame_configuration(
-            WKWebView::alloc(main),
-            rect,
-            &WKWebViewConfiguration::new(main),
-        );
+        let view = if let Some(view) = cached {
+            let view = view.into_inner(main);
+            view.setFrame(rect);
+            view
+        } else {
+            let config = WKWebViewConfiguration::new(main);
+            if cli {
+                config.setWebsiteDataStore(
+                    &objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(main),
+                );
+            }
+            WKWebView::initWithFrame_configuration(WKWebView::alloc(main), rect, &config)
+        };
         view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        view.loadHTMLString_baseURL(&NSString::from_str(&html), None);
-        MainThreadBound::new((view, delegate), main)
-    });
-    tokio::time::timeout(Duration::from_secs(30), result.recv())
+        let navigation = view.loadHTMLString_baseURL(&NSString::from_str(&html), None);
+        if cli {
+            let navigation = navigation.ok_or("Could not load PDF sheet")?;
+            delegate
+                .ivars()
+                .navigation
+                .set(navigation)
+                .map_err(|_| "Duplicate PDF navigation")?;
+        }
+        Ok::<_, String>(MainThreadBound::new((view, delegate), main))
+    })?;
+    let bytes = tokio::time::timeout(Duration::from_secs(30), result.recv())
         .await
         .map_err(|_| "PDF rendering timed out")?
-        .ok_or("PDF rendering cancelled")?
-        .map(tauri::ipc::Response::new)
+        .ok_or("PDF rendering cancelled")??;
+    if cli {
+        let mut view = Some(run_on_main(move |main| {
+            let (view, _delegate) = capture.into_inner(main);
+            // SAFETY: disconnect the completed navigation on the view's main thread.
+            unsafe { view.setNavigationDelegate(None) };
+            MainThreadBound::new(view, main)
+        }));
+        super::cli::with_pdf_session(&window, job_id, |job| {
+            if !job.active().is_some_and(|tx| reply.same_channel(tx)) {
+                return Err("Expired job".into());
+            }
+            job.output = None;
+            job.view = view.take();
+            Ok(())
+        })?
+        .ok_or("Expired job")?;
+    }
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[cfg(windows)]
@@ -408,6 +496,22 @@ fn grouped_print_preserves_single_pages_and_bounds_inert_images() {
     assert!(!html.contains("<script>"));
     assert!(pdf_html("".into(), vec![String::new(); MAX_PDF_SHEETS], true).is_err());
     assert!(pdf_html("x".repeat(MAX_PDF_SVG_BYTES), vec![extra], false).is_err());
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn pdf_cancellation_releases_the_slot_and_keeps_late_replies_separate() {
+    let mut job = PdfSession::default();
+    let (first, wait) = mpsc::channel(1);
+    let (next, mut receiver) = mpsc::channel(1);
+    assert!(job.reserve(&first).unwrap().is_none());
+    assert!(job.reserve(&next).is_err());
+    drop(wait);
+    assert!(!job.cancel());
+    assert!(job.reserve(&next).unwrap().is_none());
+    assert!(first.try_send(Ok(vec![1])).is_err());
+    assert!(job.cancel());
+    assert_eq!(receiver.try_recv().unwrap(), Err("Expired job".into()));
 }
 
 #[cfg(all(test, target_os = "macos"))]

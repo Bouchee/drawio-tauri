@@ -204,6 +204,8 @@ impl Job {
     }
 }
 struct Batch {
+    #[cfg(target_os = "macos")]
+    pdf: Option<super::export::PdfSession>,
     args: Args,
     queue: VecDeque<Job>,
     index: usize,
@@ -342,12 +344,35 @@ impl Batch {
             queue,
             index: 0,
             window_index: 0,
+            #[cfg(target_os = "macos")]
+            pdf: None,
             failed: false,
         })
     }
 }
 type Work = Mutex<Batch>;
 
+#[cfg(target_os = "macos")]
+pub(super) fn with_pdf_session<T>(
+    window: &WebviewWindow,
+    job_id: Option<usize>,
+    update: impl FnOnce(&mut super::export::PdfSession) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let Some(state) = window.try_state::<Work>() else {
+        // An editor always captures with a new view.
+        return job_id
+            .is_none()
+            .then_some(None)
+            .ok_or_else(|| "Expired job".into());
+    };
+    let mut batch = state.lock().unwrap();
+    if !batch.current_pdf(window.label(), job_id) {
+        return Err("Expired job".into());
+    }
+    update(batch.pdf.as_mut().ok_or("No active PDF job")?).map(Some)
+}
+
+#[cfg(windows)]
 pub(super) fn allows_pdf_capture(
     window: &WebviewWindow,
     job_id: Option<usize>,
@@ -356,10 +381,8 @@ pub(super) fn allows_pdf_capture(
     let Some(state) = window.try_state::<Work>() else {
         return job_id.is_none() && !group; // Desktop editor
     };
-    // A legacy bridge without a job id can only capture the first file in this window.
     let batch = state.lock().unwrap();
-    batch.args.options.format == "pdf"
-        && batch.current(window.label(), job_id.unwrap_or(batch.window_index))
+    batch.current_pdf(window.label(), job_id)
 }
 
 #[tauri::command]
@@ -396,6 +419,11 @@ fn cli_job(
     value["data"] = STANDARD
         .encode(fs::read(&job.input).map_err(|e| e.to_string())?)
         .into();
+    #[cfg(target_os = "macos")]
+    if batch.args.options.format == "pdf" {
+        let mut batch = batch;
+        batch.pdf.get_or_insert_default();
+    }
     mark("read");
     Ok(value)
 }
@@ -463,6 +491,12 @@ impl Batch {
         id == self.index && label == format!("cli-{}", self.window_index) && !self.queue.is_empty()
     }
 
+    fn current_pdf(&self, label: &str, job_id: Option<usize>) -> bool {
+        // A legacy bridge without a job id can only capture the first file in this window.
+        self.args.options.format == "pdf"
+            && self.current(label, job_id.unwrap_or(self.window_index))
+    }
+
     fn complete(
         &mut self,
         label: &str,
@@ -474,6 +508,16 @@ impl Batch {
         if !self.current(label, id) {
             return Advance::Ignore;
         }
+        #[cfg(target_os = "macos")]
+        let result = if self
+            .pdf
+            .as_ref()
+            .is_some_and(super::export::PdfSession::cancel)
+        {
+            result.and(Err("PDF capture in progress".into()))
+        } else {
+            result
+        };
         let job = self.queue.pop_front().unwrap();
         self.index += 1;
         let reuse = match result.and_then(|s| write(&job, s, &self.args).map_err(|e| e.to_string()))
@@ -509,15 +553,21 @@ fn finish(
 ) -> Option<usize> {
     let state = app.state::<Work>();
     let mut batch = state.lock().unwrap();
-    match batch.complete(label, job_id, result, reuse) {
-        Advance::Ignore => return None,
-        Advance::Reuse(next) => {
-            arm_timeout(app, label, next, batch.args.timeout);
-            return Some(next);
-        }
-        Advance::Restart => {}
+    let advance = batch.complete(label, job_id, result, reuse);
+    if advance == Advance::Ignore {
+        return None;
     }
+    #[cfg(target_os = "macos")]
+    let retired = batch.pdf.take();
+    let timeout = batch.args.timeout;
     drop(batch);
+    // Releasing a cached WKWebView can synchronously wait for the main thread.
+    #[cfg(target_os = "macos")]
+    drop(retired);
+    if let Advance::Reuse(next) = advance {
+        arm_timeout(app, label, next, timeout);
+        return Some(next);
+    }
     start(app);
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.destroy();

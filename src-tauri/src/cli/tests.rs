@@ -22,6 +22,7 @@ fn callbacks_cannot_complete_another_job_in_a_reused_window() {
         Batch::plan(args).unwrap()
     };
     let mut batch = plan("svg");
+    assert!(!batch.current_pdf("cli-0", Some(0)));
     assert_eq!(
         batch.complete("cli-0", 0, Ok("first".into()), None),
         Advance::Reuse(1)
@@ -60,10 +61,15 @@ fn callbacks_cannot_complete_another_job_in_a_reused_window() {
     // PDF requires an explicit handoff. A file with custom fonts must end the session.
     let mut batch = plan("pdf");
     let pdf = || Ok(STANDARD.encode(b"%PDF-1.7"));
+    assert!(batch.current_pdf("cli-0", None));
+    assert!(!batch.current_pdf("cli-1", Some(0)));
     assert_eq!(
         batch.complete("cli-0", 0, pdf(), Some(true)),
         Advance::Reuse(1)
     );
+    assert!(!batch.current_pdf("cli-0", None));
+    assert!(!batch.current_pdf("cli-0", Some(0)));
+    assert!(batch.current_pdf("cli-0", Some(1)));
     assert_eq!(
         batch.complete("cli-0", 1, pdf(), Some(false)),
         Advance::Restart
