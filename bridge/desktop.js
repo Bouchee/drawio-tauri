@@ -439,8 +439,9 @@
     const syncBusy = window.installSync(ui,handle,invoke)
     window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
     window.installLibraries(ui,handle)
-    invoke('ready').then(async ({entry, draft, copy, pdfBatch}) => {
+    invoke('ready').then(async ({entry, draft, copy, pdfBatch, pdfSeries}) => {
       ui.desktopPdfBatch = pdfBatch
+      ui.desktopPdfSeries = pdfSeries
       if (copy) {
         const file = new LocalFile(ui,copy.xml,copy.title,true)
         ui.fileLoaded(file)

@@ -71,7 +71,34 @@ window.installExports = ui => {
           count++
         }
       }
-      const source = await PDFLib.PDFDocument.load(await invoke('capture_pdf', args))
+      const raw = await invoke('capture_pdf', args)
+      if (count > 1 && batch.series) {
+        // WebKit returns independent PDFs so a font map never belongs to two sheets.
+        const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw
+        if (!(bytes instanceof Uint8Array) || bytes.length > batch.bytes) throw Error('Invalid PDF sheet data')
+        // The combined result exceeded the reply budget. Keep the original per-sheet allowance.
+        if (!bytes.length) {
+          batch = null
+          continue
+        }
+        const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
+        let offset = 0
+        for (let index = 0; index < count; index++) {
+          if (offset+4 > bytes.length) throw Error('Missing PDF sheet')
+          const size = view.getUint32(offset,true)
+          offset += 4
+          if (!size || offset+size > bytes.length) throw Error('Invalid PDF sheet length')
+          const document = await PDFLib.PDFDocument.load(bytes.subarray(offset,offset+size))
+          const [page] = document.getPages()
+          if (document.getPageCount() !== 1 || !Number.isFinite(width + height) ||
+              page.getWidth() !== width || page.getHeight() !== height) throw Error('Invalid PDF sheet')
+          await append(document,0,sheets[i++])
+          offset += size
+        }
+        if (offset !== bytes.length) throw Error('Unexpected PDF sheet count')
+        continue
+      }
+      const source = await PDFLib.PDFDocument.load(raw)
       const pages = source.getPages()
       const paper = pages[0]?.getSize()
       const uniform = paper?.width > 0 && paper.height > 0 && Number.isFinite(paper.width + paper.height) &&
@@ -292,9 +319,11 @@ window.installExports = ui => {
   }
 
   ui.desktopPdf = async (options = {}) => {
+    const series = !window.desktopCli && options.embed && ui.desktopPdfSeries
     const {sheets, xml} = await prepare(options)
     const batch = window.desktopCli ? options.pdfBatch : ui.desktopPdfBatch
-    return encodePdf(sheets, options.embed ? xml : null, options.title, batch, options.jobId)
+    return encodePdf(sheets, options.embed ? xml : null, options.title,
+      series || (batch?.series ? null : batch), options.jobId)
   }
 
   // PrintDialog owns the controls, preview, presets and page selection in every theme.

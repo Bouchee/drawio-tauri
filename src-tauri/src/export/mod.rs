@@ -335,13 +335,80 @@ pub async fn capture_pdf(
     height: u32,
     transparent: bool,
     job_id: Option<usize>,
+    following: Option<Vec<String>>,
 ) -> Result<tauri::ipc::Response, String> {
+    use tauri::Manager;
     if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
         return Err("Invalid PDF page dimensions".into());
     }
+    let following = following.unwrap_or_default();
+    if following.is_empty() {
+        return capture_sheet(&window, svg, width, height, transparent, job_id, None)
+            .await
+            .map(tauri::ipc::Response::new);
+    }
+    let active = || {
+        window
+            .try_state::<super::Store>()
+            .is_some_and(|store| super::editor_ready(&store, window.label()))
+    };
+    if job_id.is_some() || !active() {
+        return Err("Expired job".into());
+    }
+    check_pdf_group(&svg, &following)?;
+    if svg.is_empty() || following.iter().any(String::is_empty) {
+        return Err("Invalid PDF layout".into());
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut cached = None;
+        let mut bytes = Vec::new();
+        for svg in std::iter::once(svg).chain(following) {
+            let page = capture_sheet(
+                &window,
+                svg,
+                width,
+                height,
+                transparent,
+                None,
+                Some(&mut cached),
+            )
+            .await?;
+            if !active() {
+                return Err("Editor closed".to_string());
+            }
+            if page.is_empty() {
+                return Err("WebKit returned an empty PDF".into());
+            }
+            // A zero-length reply requests the original per-sheet path.
+            if bytes.len() + 4 + page.len() > MAX_PDF_SVG_BYTES {
+                return Ok(tauri::ipc::Response::new(Vec::<u8>::new()));
+            }
+            bytes.extend_from_slice(&(page.len() as u32).to_le_bytes());
+            bytes.extend(page);
+        }
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(|_| "PDF rendering timed out")?
+}
+
+#[cfg(target_os = "macos")]
+async fn capture_sheet(
+    window: &WebviewWindow,
+    svg: String,
+    width: u32,
+    height: u32,
+    transparent: bool,
+    job_id: Option<usize>,
+    mut desktop: Option<&mut Option<PdfView>>,
+) -> Result<Vec<u8>, String> {
     let (output, mut result) = mpsc::channel(1);
-    let session = super::cli::with_pdf_session(&window, job_id, |job| job.reserve(&output))?;
-    let cli = session.is_some();
+    let session = if let Some(slot) = &mut desktop {
+        Some(slot.take())
+    } else {
+        super::cli::with_pdf_session(window, job_id, |job| job.reserve(&output))?
+    };
+    let reuse = session.is_some();
     let cached = session.flatten();
     let reply = output.clone();
     // An SVG image cannot run diagram scripts or reach the editor's IPC context.
@@ -364,7 +431,7 @@ pub async fn capture_pdf(
             view
         } else {
             let config = WKWebViewConfiguration::new(main);
-            if cli {
+            if reuse {
                 config.setWebsiteDataStore(
                     &objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(main),
                 );
@@ -373,7 +440,7 @@ pub async fn capture_pdf(
         };
         view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let navigation = view.loadHTMLString_baseURL(&NSString::from_str(&html), None);
-        if cli {
+        if reuse {
             let navigation = navigation.ok_or("Could not load PDF sheet")?;
             delegate
                 .ivars()
@@ -387,14 +454,18 @@ pub async fn capture_pdf(
         .await
         .map_err(|_| "PDF rendering timed out")?
         .ok_or("PDF rendering cancelled")??;
-    if cli {
+    if reuse {
         let mut view = Some(run_on_main(move |main| {
             let (view, _delegate) = capture.into_inner(main);
             // SAFETY: disconnect the completed navigation on the view's main thread.
             unsafe { view.setNavigationDelegate(None) };
             MainThreadBound::new(view, main)
         }));
-        super::cli::with_pdf_session(&window, job_id, |job| {
+        if let Some(slot) = desktop {
+            *slot = view;
+            return Ok(bytes);
+        }
+        super::cli::with_pdf_session(window, job_id, |job| {
             if !job.active().is_some_and(|tx| reply.same_channel(tx)) {
                 return Err("Expired job".into());
             }
@@ -404,28 +475,39 @@ pub async fn capture_pdf(
         })?
         .ok_or("Expired job")?;
     }
-    Ok(tauri::ipc::Response::new(bytes))
+    Ok(bytes)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const MAX_PDF_SHEETS: usize = 8;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const MAX_PDF_SVG_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(target_os = "macos")]
+pub(super) fn pdf_series() -> serde_json::Value {
+    serde_json::json!({"sheets":MAX_PDF_SHEETS,"bytes":MAX_PDF_SVG_BYTES,"series":true})
+}
 
 #[cfg(windows)]
 pub(super) fn pdf_batch() -> serde_json::Value {
     serde_json::json!({"sheets":MAX_PDF_SHEETS,"bytes":MAX_PDF_SVG_BYTES})
 }
 
-#[cfg(windows)]
-fn pdf_html(svg: String, following: Vec<String>, transparent: bool) -> Result<String, String> {
-    // Bound one navigation without restricting the existing single-image path.
+#[cfg(any(windows, target_os = "macos"))]
+fn check_pdf_group(svg: &str, following: &[String]) -> Result<(), String> {
+    // Bound a group without restricting the existing single-image path.
     if !following.is_empty()
         && (following.len() >= MAX_PDF_SHEETS
             || svg.len() + following.iter().map(String::len).sum::<usize>() > MAX_PDF_SVG_BYTES)
     {
         return Err("PDF sheet group too large".into());
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn pdf_html(svg: String, following: Vec<String>, transparent: bool) -> Result<String, String> {
+    check_pdf_group(&svg, &following)?;
     let background = if transparent { "transparent" } else { "white" };
     let (layout, open, close) = if following.is_empty() {
         ("", "", "")

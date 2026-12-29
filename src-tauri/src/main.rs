@@ -119,6 +119,9 @@ struct Startup {
     #[cfg(windows)]
     #[serde(rename = "pdfBatch")]
     pdf_batch: serde_json::Value,
+    #[cfg(target_os = "macos")]
+    #[serde(rename = "pdfSeries")]
+    pdf_series: serde_json::Value,
 }
 
 #[tauri::command]
@@ -145,6 +148,8 @@ fn ready(window: WebviewWindow, store: State<Store>) -> Result<Startup, String> 
         copy: files.copy.take(),
         #[cfg(windows)]
         pdf_batch: export::pdf_batch(),
+        #[cfg(target_os = "macos")]
+        pdf_series: export::pdf_series(),
     })
 }
 #[tauri::command]

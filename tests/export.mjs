@@ -27,8 +27,10 @@ export async function testExports(ui, invoke) {
   })
   try {
     check(Editor.localFonts?.length > 0, 'local font list')
-    if (mxClient.IS_WIN) {
-      const limits = ui.desktopPdfBatch
+    if (mxClient.IS_WIN || mxClient.IS_MAC) {
+      const limits = mxClient.IS_MAC ? ui.desktopPdfSeries : ui.desktopPdfBatch
+      check(!(ui.desktopPdfSeries && ui.desktopPdfBatch),'ambiguous PDF host')
+      check(!!limits?.series===!!mxClient.IS_MAC,'editor PDF response format')
       check(limits?.sheets===8 && limits.bytes===8*1024*1024,'editor PDF limits')
       const page = {svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',width:72,height:72,transparent:false}
       const rejected = extra => invoke('capture_pdf',{...page,...extra}).then(()=>null,e=>String(e?.message||e))
