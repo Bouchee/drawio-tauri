@@ -89,6 +89,11 @@ window.renderCli = async (ui, job, jobId) => {
       return page
     }
   }
+  if (jobId !== window.cliJobId) {
+    // setFileData retains the previous paper size and link target when omitted.
+    ui.editor.resetGraph()
+    graph.defaultExportLinkTarget = null
+  }
   ui.setFileData(mxUtils.getXml(node))
   await window.transformDiagram(ui,job)
   if (job.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
