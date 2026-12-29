@@ -76,7 +76,17 @@ pub fn capture_pdf(
     id: u64,
     proxy: Proxy,
 ) -> Result<Capture, String> {
-    let (job, result) = win_pdf::prepare(page.svg, page.width, page.height, page.transparent)?;
+    let (job, result) = if page.following.is_empty() {
+        win_pdf::prepare(page.svg, page.width, page.height, page.transparent)?
+    } else {
+        win_pdf::prepare_sheets(
+            page.svg,
+            &page.following,
+            page.width,
+            page.height,
+            page.transparent,
+        )?
+    };
     let output = job.output.clone();
     let path = output.clone();
     match page.session {

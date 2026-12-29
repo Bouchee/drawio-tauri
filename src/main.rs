@@ -157,6 +157,10 @@ fn validate_svg(svg: &str) -> Result<()> {
 #[derive(serde::Deserialize)]
 struct Capture {
     svg: String,
+    // Only the Windows CLI dispatcher can attach more sheets. Editor IPC stays single-page.
+    #[cfg(windows)]
+    #[serde(skip)]
+    following: Vec<String>,
     width: u32,
     height: u32,
     transparent: bool,
@@ -202,7 +206,17 @@ fn dispatch(
     let mut args = request["args"].take();
     match request["command"].as_str() {
         Some("capture_pdf") if *sent && cli.options.format == "pdf" => {
-            Ok(match serde_json::from_value(args) {
+            #[cfg(windows)]
+            let following = args.get_mut("following").map(Value::take);
+            let capture = serde_json::from_value(args);
+            #[cfg(windows)]
+            let capture = capture.and_then(|mut page: Capture| {
+                if let Some(sheets) = following {
+                    page.following = serde_json::from_value(sheets)?;
+                }
+                Ok(page)
+            });
+            Ok(match capture {
                 Ok(capture) => Reply::Capture(capture),
                 Err(error) => Reply::Reject(error.to_string()),
             })
@@ -216,6 +230,15 @@ fn dispatch(
         Some("cli_job" | "cli_done") if args["jobId"] != index => Err("Expired job".into()),
         Some("cli_job") if !*sent => {
             let data = job.request(cli)?;
+            #[cfg(windows)]
+            let mut data = data;
+            #[cfg(windows)]
+            if cli.options.format == "pdf" {
+                data["pdfBatch"] = json!({
+                    "sheets":export::win_pdf::MAX_SHEETS,
+                    "bytes":export::win_pdf::MAX_SVG_BYTES
+                });
+            }
             *sent = true;
             Ok(Reply::Value(data))
         }

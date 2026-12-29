@@ -56,8 +56,23 @@ pub struct PrintJob {
 
 type Completion = mpsc::UnboundedReceiver<Result<(), String>>;
 
+// Bound one navigation and the transient UTF-16 IPC and base64 image buffers.
+// Larger jobs split into groups. A single SVG keeps its original size allowance.
+pub const MAX_SHEETS: usize = 8;
+pub const MAX_SVG_BYTES: usize = 8 * 1024 * 1024;
+
 pub fn prepare(
     svg: String,
+    width: u32,
+    height: u32,
+    transparent: bool,
+) -> Result<(PrintJob, Completion), String> {
+    prepare_sheets(svg, &[], width, height, transparent)
+}
+
+pub fn prepare_sheets(
+    svg: String,
+    following: &[String],
     width: u32,
     height: u32,
     transparent: bool,
@@ -65,15 +80,38 @@ pub fn prepare(
     if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
         return Err("Invalid PDF page dimensions".into());
     }
+    if !following.is_empty()
+        && (following.len() >= MAX_SHEETS
+            || svg.len() + following.iter().map(String::len).sum::<usize>() > MAX_SVG_BYTES)
+    {
+        return Err("PDF sheet group too large".into());
+    }
     // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let source = dir.path().join("page.html");
     let output = dir.path().join("page.pdf");
     let background = if transparent { "transparent" } else { "white" };
-    let html = format!(
-        r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"><style>@page{{margin:0}}html,body{{margin:0;overflow:hidden;background:{background}}}img{{position:absolute;inset:0;width:100%;height:100%}}</style><img src="data:image/svg+xml;base64,{}">"#,
-        STANDARD.encode(svg),
+    let (layout, open, close) = if following.is_empty() {
+        ("", "", "")
+    } else {
+        // Match the viewport of a single sheet. Percentage-sized containers can round
+        // up fractional print areas and change the SVG scale.
+        (
+            "html,body{overflow:visible}section{position:relative;width:100vw;height:100vh}section+section{break-before:page}",
+            "<section>",
+            "</section>",
+        )
+    };
+    let mut html = format!(
+        r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"><style>@page{{margin:0}}html,body{{margin:0;overflow:hidden;background:{background}}}img{{position:absolute;inset:0;width:100%;height:100%}}{layout}</style>"#,
     );
+    for sheet in std::iter::once(&svg).chain(following) {
+        html.push_str(open);
+        html.push_str(r#"<img src="data:image/svg+xml;base64,"#);
+        STANDARD.encode_string(sheet, &mut html);
+        html.push_str("\">");
+        html.push_str(close);
+    }
     std::fs::write(&source, html).map_err(|e| e.to_string())?;
     let url = Url::from_file_path(&source).map_err(|_| "Invalid PDF source path")?;
     let (tx, rx) = mpsc::unbounded_channel();
@@ -286,5 +324,26 @@ mod tests {
         assert!(!html.contains("<svg/>"));
         drop(job);
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn grouped_images_are_ordered_inert_and_bounded() {
+        let extra = r#"><script>alert(1)</script>"#.to_owned();
+        let (job, _) = prepare_sheets(
+            "<svg/>".into(),
+            std::slice::from_ref(&extra),
+            800,
+            600,
+            false,
+        )
+        .unwrap();
+        let html = std::fs::read_to_string(job.url.to_file_path().unwrap()).unwrap();
+        assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 2);
+        assert!(html.find("PHN2Zy8+").unwrap() < html.find(&STANDARD.encode(&extra)).unwrap());
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("default-src 'none'") && html.contains("break-before:page"));
+        let many = vec![extra; MAX_SHEETS];
+        assert!(prepare_sheets("<svg/>".into(), &many, 1, 1, false).is_err());
+        assert!(prepare_sheets("x".repeat(MAX_SVG_BYTES), &many[..1], 1, 1, true).is_err());
     }
 }

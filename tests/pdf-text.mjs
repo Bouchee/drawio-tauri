@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {runInNewContext} from 'node:vm'
+import {compileFunction, runInNewContext} from 'node:vm'
 import * as PDFLib from '@cantoo/pdf-lib'
 
 const source = readFileSync(new URL('../bridge/pdf-text.js', import.meta.url), 'utf8')
@@ -136,4 +136,108 @@ test('a clipped longer label can veto a complete run with a different reading', 
   assert.deepEqual(original(['⻮轮'], ['车轮','齿轮轴']), ['⻮轮'])
   assert.deepEqual(original(['⻮轮','0-1'], ['车轮0-1','齿轮0-11']), ['⻮轮','0-1'])
   assert.deepEqual(original(['轮⻮'], ['轮车','轴轮齿']), ['轮⻮'])
+})
+
+// Run the actual export entry point. PDFLib checks that arrays belong to its realm.
+const exportsJs = readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8')
+const install = compileFunction(source+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources'])
+async function exportSheets(items, invoke, pdfBatch, desktopCli = true) {
+  const window = {desktopCli,PDFLib,desktop:{invoke}}
+  const xml = '<mxfile/>'
+  const mxUtils = {getXml:root=>root.xml,
+    parseXml:()=>({documentElement:{xml,setAttribute(){},removeAttribute(){}}})}
+  install(window,PDFLib,{webpSupported:true},mxUtils,{isPageLink:Boolean},{fonts:{}},{get:key=>key})
+  const ui = {
+    showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>xml, updatePageRoot(){},
+    editor:{addFontCss(){},convertImages:(_,done)=>done()},
+    getPagesForNode:()=>items.map(({svg})=>({getId:()=>svg,getName:()=>svg})),
+    createPageGraph(_,i) {
+      const {svg,label='⽂',width=100,link,note} = items[i]
+      const size = {width,height:200}
+      const root = {xml:svg,setAttribute(){},getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
+        querySelectorAll:()=>[{textContent:label}]}
+      const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20})}
+      return {container:{remove(){}},pageFormat:size,pageScale:1,hasPendingOutlines:()=>false,
+        getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
+        getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
+    }
+  }
+  window.installExports(ui)
+  return ui.desktopPdf({crop:true,notes:true,embed:true,pdfBatch})
+}
+
+async function sharedFontPages(count, lastWidth = 100) {
+  const pdf = await PDFLib.PDFDocument.create()
+  const ctx = pdf.context
+  const ToUnicode = ctx.register(ctx.flateStream('begincmap\n1 begincodespacerange\n<00><ff>\n'+
+    'endcodespacerange\n1 beginbfchar\n<22> <2F42>\nendbfchar\nendcmap'))
+  const font = ctx.register(ctx.obj({Type:'Font',Subtype:'Type1',BaseFont:'Helvetica',ToUnicode}))
+  for (let i=0;i<count;i++) {
+    const page = pdf.addPage([i===count-1 ? lastWidth : 100,200]).node
+    page.setFontDictionary(PDFLib.PDFName.of('F'),font)
+    page.addContentStream(ctx.register(ctx.flateStream('BT /F 12 Tf <22> Tj ET')))
+  }
+  return pdf.save()
+}
+
+test('one print can share a font without changing the intended radical on the next sheet', async () => {
+  const items = [{svg:'a',label:'文',link:'b'},{svg:'b',label:'⽂',note:'批注'}]
+  const bytes = await exportSheets(items, (command,args) => {
+    assert.equal(command,'capture_pdf')
+    assert.deepEqual(args,{svg:'a',width:100,height:200,transparent:false,following:['b']})
+    return sharedFontPages(2)
+  }, {sheets:2,bytes:2})
+  const pdf = await PDFLib.PDFDocument.load(bytes)
+  const pages = pdf.getPages()
+  assert.deepEqual(pages.map(page=>PDFLib.extractPageContents(page.node).find(c=>c.kind==='text').getText()),['文','⽂'])
+  assert.deepEqual(pages.map(page=>page.node.Contents().asArray().some(ref=>{
+    const stream = pdf.context.lookup(ref)
+    return stream instanceof PDFLib.PDFRawStream &&
+      PDFLib.arrayAsString(PDFLib.decodePDFRawStream(stream).decode()).includes('/ActualText <FEFF6587>')
+  })),[true,false])
+  const streams = pdf.context.enumerateIndirectObjects().filter(([,obj])=>obj instanceof PDFLib.PDFRawStream)
+  assert.equal(streams.filter(([,s])=>PDFLib.arrayAsString(PDFLib.decodePDFRawStream(s).decode())
+    .includes('BT /F 12 Tf')).length,2,'superseded text stream in final PDF')
+  const annotation = index => pages[index].node.Annots().lookup(0)
+  assert.equal(annotation(0).lookup(PDFLib.PDFName.of('Dest')).get(0),pages[1].ref)
+  assert.equal(annotation(1).lookup(PDFLib.PDFName.of('Contents')).decodeText(),'批注')
+  assert.equal(decodeURIComponent(pdf.getSubject()),'<mxfile/>')
+})
+
+test('groups stay ordered and respect paper, UTF-8 bytes, sheet limits and single-page hosts', async () => {
+  const items = ['a','b','c','d','文','字','图','123456'].map((svg,i)=>({svg,width:i<3 ? 100 : 200}))
+  const groups = []
+  const capture = (_, {svg,following=[]}) => {
+    groups.push(svg+following.join(''))
+    return sharedFontPages(1+following.length)
+  }
+  const limit = {sheets:2,bytes:5}
+  const pdf = await PDFLib.PDFDocument.load(await exportSheets(items,capture,limit))
+  assert.deepEqual(groups,['ab','c','d文','字','图','123456'])
+  assert.deepEqual(pdf.getPages().map(p=>p.getWidth()),[72,72,72,144,144,144,144,144])
+  groups.length = 0
+  await exportSheets(items.slice(0,2),capture,undefined)
+  await exportSheets(items.slice(0,2),capture,limit,false)
+  await exportSheets(items.slice(0,2).map(item=>({...item,width:1})),capture,limit)
+  await assert.rejects(exportSheets([{svg:'a',width:0},{svg:'b',width:0}],capture,limit),/drawingTooLarge/)
+  assert.deepEqual(groups,['a','b','a','b','a','b'])
+})
+
+test('retries unexpected page counts without duplicating sheets or swallowing a timeout', async () => {
+  const items = ['a','b','c','d','e'].map(svg=>({svg}))
+  const limit = {sheets:2,bytes:2}
+  for (const invalid of [[3],[2,0],[2,110]]) {
+    const groups = []
+    const bytes = await exportSheets(items, (_, {svg,following=[]}) => {
+      groups.push(svg+following.join(''))
+      return groups.length === 2 ? sharedFontPages(...invalid) : sharedFontPages(1+following.length)
+    },limit)
+    assert.deepEqual(groups,['ab','cd','c','d','e'])
+    assert.equal((await PDFLib.PDFDocument.load(bytes)).getPageCount(),5)
+  }
+  await assert.rejects(exportSheets(items,()=>sharedFontPages(2),limit), /Unexpected PDF sheet count/)
+  await assert.rejects(exportSheets(items,()=>sharedFontPages(1,0),limit), /Invalid PDF page dimensions/)
+  let calls = 0
+  await assert.rejects(exportSheets(items,()=>{ calls++; throw Error('timeout') },limit),/timeout/)
+  assert.equal(calls,1)
 })
