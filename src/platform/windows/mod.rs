@@ -7,7 +7,7 @@ mod image_actions;
 pub mod instance;
 use crate::export::{win_fonts, win_pdf};
 pub use win_fonts::local_fonts;
-pub use win_pdf::show_print_ui;
+pub use win_pdf::{show_print_ui, PdfSession};
 
 pub fn install_image_menu(view: &WebView, root: &std::path::Path, proxy: Proxy, owner: usize) {
     use webview2_com::{
@@ -56,6 +56,12 @@ pub struct Capture {
     task: tokio::task::JoinHandle<()>,
 }
 
+impl Capture {
+    pub fn finish(&self) -> Option<PdfSession> {
+        win_pdf::finish(&self.output)
+    }
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         self.task.abort();
@@ -73,7 +79,10 @@ pub fn capture_pdf(
     let (job, result) = win_pdf::prepare(page.svg, page.width, page.height, page.transparent)?;
     let output = job.output.clone();
     let path = output.clone();
-    job.start(view.environment(), view.controller());
+    match page.session {
+        Some(session) => job.start_sheet(view.environment(), view.controller(), Some(session)),
+        None => job.start(view.environment(), view.controller()),
+    }
     let task = tokio::spawn(async move {
         let result = win_pdf::wait(result, &path)
             .await

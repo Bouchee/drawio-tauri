@@ -3,6 +3,15 @@ mod cli {
     #[cfg(windows)]
     use drawio_native::document::storage::windows_file;
     pub mod plan;
+
+    impl plan::Job {
+        pub fn native_diagram(&self) -> bool {
+            matches!(
+                plan::extension(&self.input).as_str(),
+                "drawio" | "dio" | "xml"
+            )
+        }
+    }
 }
 mod document;
 mod editor;
@@ -151,6 +160,12 @@ struct Capture {
     width: u32,
     height: u32,
     transparent: bool,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    session: Option<std::sync::Arc<macos::PdfSession>>,
+    #[cfg(windows)]
+    #[serde(skip)]
+    session: Option<windows::PdfSession>,
 }
 
 enum Reply {
@@ -191,6 +206,12 @@ fn dispatch(
                 Ok(capture) => Reply::Capture(capture),
                 Err(error) => Reply::Reject(error.to_string()),
             })
+        }
+        Some("cli_job" | "cli_done")
+            if args["jobId"].as_u64().is_some_and(|n| n < index as u64) =>
+        {
+            // A delayed duplicate must not abort a later job on the same page.
+            Ok(Reply::Reject("Expired job".into()))
         }
         Some("cli_job" | "cli_done") if args["jobId"] != index => Err("Expired job".into()),
         Some("cli_job") if !*sent => {
@@ -295,9 +316,22 @@ impl Capture {
         let _job = windows::capture_pdf(_view, self, index, id, proxy)?;
         #[cfg(target_os = "macos")]
         let task = tokio::spawn(async move {
-            let result = macos::capture_pdf(self.svg, self.width, self.height, self.transparent)
-                .await
-                .map(|bytes| STANDARD.encode(bytes));
+            let result = match self.session {
+                Some(session) => {
+                    macos::capture_sheet(
+                        &session,
+                        self.svg,
+                        self.width,
+                        self.height,
+                        self.transparent,
+                    )
+                    .await
+                }
+                None => {
+                    macos::capture_pdf(self.svg, self.width, self.height, self.transparent).await
+                }
+            }
+            .map(|bytes| STANDARD.encode(bytes));
             let _ = proxy.send_event((index, Message::Pdf(id, result)));
         });
         Ok(PendingCapture {
@@ -310,10 +344,18 @@ impl Capture {
     }
 }
 
+fn deadline(cli: &plan::Args) -> Option<Instant> {
+    (cli.timeout > 0).then(|| Instant::now() + Duration::from_secs(cli.timeout))
+}
+
 struct Page {
+    #[cfg(target_os = "macos")]
+    pdf: Option<std::sync::Arc<macos::PdfSession>>,
+    #[cfg(windows)]
+    pdf: Option<windows::PdfSession>,
     capture: Option<PendingCapture>,
     view: WebView,
-    index: usize,
+    page_id: usize,
     deadline: Option<Instant>,
     sent: bool,
     last_id: u64,
@@ -328,7 +370,7 @@ impl Page {
         index: usize,
         proxy: &ipc::Proxy,
     ) -> Result<Self> {
-        let deadline = (cli.timeout > 0).then(|| Instant::now() + Duration::from_secs(cli.timeout));
+        let deadline = deadline(cli);
         let svg = cli.options.format == "svg";
         let mut init =
             format!("window.desktopCli=true;window.cliSvg={svg};window.cliJobId={index}");
@@ -338,23 +380,25 @@ impl Page {
         let view = open_view(window, root, Some(init), index, proxy)?;
         Ok(Self {
             view,
-            index,
+            page_id: index,
             deadline,
             sent: false,
             last_id: 0,
             terminal: None,
             capture: None,
+            pdf: None,
         })
     }
 
     fn receive(
         &mut self,
         message: Message,
-        job: &plan::Job,
-        cli: &plan::Args,
+        index: usize,
+        batch: &plan::Batch,
         proxy: &ipc::Proxy,
-    ) -> Result<Option<String>> {
-        let index = self.index;
+    ) -> Result<Option<(String, Option<u64>)>> {
+        let cli = &batch.args;
+        let job = &batch.queue[0];
         match message {
             #[cfg(windows)]
             Message::SaveImage => return Err("Unexpected editor request".into()),
@@ -365,6 +409,7 @@ impl Page {
             | Message::Picked(..)
             | Message::ConfirmedLink(..)
             | Message::LinkFinished(..) => return Err("Unexpected editor dialog".into()),
+            Message::HandoffFailed(_) => return Ok(None),
             Message::Closed => return Err("Web content process terminated".into()),
             Message::Delivered(accepted) => {
                 let data = self
@@ -374,7 +419,7 @@ impl Page {
                 if !accepted {
                     return Err("Editor did not accept export reply".into());
                 }
-                return Ok(Some(data));
+                return Ok(Some((data, None)));
             }
             _ if self.terminal.is_some() => return Ok(None),
             Message::Ready => ipc::send(
@@ -386,7 +431,17 @@ impl Page {
                 return Ok(None);
             }
             Message::Pdf(id, result) => {
+                #[cfg(windows)]
+                if result.is_ok() {
+                    self.pdf = self
+                        .capture
+                        .as_ref()
+                        .and_then(|capture| capture._job.finish());
+                }
                 self.capture = None;
+                if result.is_err() {
+                    self.pdf = None;
+                }
                 let reply = match result {
                     Ok(data) => json!({"id":id,"result":data}),
                     Err(error) => json!({"id":id,"error":error}),
@@ -404,6 +459,13 @@ impl Page {
                         json!({"id":id,"error":"PDF capture in progress"})
                     }
                     Ok(Reply::Capture(page)) => {
+                        let page = Capture {
+                            #[cfg(windows)]
+                            session: self.pdf.take(),
+                            #[cfg(target_os = "macos")]
+                            session: Some(self.pdf.get_or_insert_default().clone()),
+                            ..page
+                        };
                         match page.start(&self.view, index, id, proxy.clone()) {
                             Ok(capture) => {
                                 self.capture = Some(capture);
@@ -413,6 +475,13 @@ impl Page {
                         }
                     }
                     Ok(Reply::Complete(data)) => {
+                        // Only the last reply closes the page. Commit before releasing the next job.
+                        if cli.options.format == "svg"
+                            && job.native_diagram()
+                            && batch.queue.get(1).is_some_and(plan::Job::native_diagram)
+                        {
+                            return Ok(Some((data, Some(id))));
+                        }
                         self.terminal = Some(Ok(data));
                         json!({"id": id, "result": null})
                     }
@@ -425,7 +494,7 @@ impl Page {
                 ipc::send(
                     &self.view,
                     reply,
-                    self.terminal.as_ref().map(|_| (proxy, index)),
+                    self.terminal.as_ref().map(|_| (proxy, self.page_id)),
                 )?;
             }
         }
@@ -433,7 +502,7 @@ impl Page {
     }
 }
 
-fn render(root: &Path, batch: plan::Batch) -> Result<ExitCode> {
+fn render(root: &Path, mut batch: plan::Batch) -> Result<ExitCode> {
     let mut events = EventLoopBuilder::with_user_event().build();
     #[cfg(target_os = "macos")]
     events.set_activation_policy(ActivationPolicy::Accessory);
@@ -444,61 +513,77 @@ fn render(root: &Path, batch: plan::Batch) -> Result<ExitCode> {
         .with_visible(false)
         .with_focused(false)
         .build(&events)?;
-    let cli = &batch.args;
-    let mut jobs = batch.queue.into_iter().enumerate().map(|(index, job)| {
-        Page::open(&window, root, cli, index, &proxy)
-            .map_err(|e| format!("{}: {e}", job.input.display()))
-            .map(|page| (job, page))
-    });
+    let mut index = 0;
+    let open = |id, cli: &plan::Args| Page::open(&window, root, cli, id, &proxy);
     // Tao on Windows can wait for a first message forever when WebView2 startup fails.
-    let mut active = jobs.next().transpose()?;
+    let mut active = Some(open(index, &batch.args)?);
     let mut failed = false;
     let mut finished = false;
     events.run_return(|event, _, flow| {
         if finished {
             return;
         }
+        let Some(job) = batch.queue.front() else {
+            finished = true;
+            *flow = ControlFlow::Exit;
+            return;
+        };
+        let cli = &batch.args;
         if active.is_none() {
-            match jobs.next() {
-                None => {
-                    finished = true;
-                    *flow = ControlFlow::Exit;
-                    return;
-                }
-                Some(Ok(pair)) => active = Some(pair),
-                Some(Err(error)) => {
-                    eprintln!("{error}");
+            match open(index, cli) {
+                Ok(page) => active = Some(page),
+                Err(error) => {
+                    eprintln!("{}: {error}", job.input.display());
                     failed = true;
+                    batch.queue.pop_front();
+                    index += 1;
                     *flow = ControlFlow::Poll;
                     return;
                 }
             }
         }
-        let (job, page) = active.as_mut().unwrap();
+        let page = active.as_mut().unwrap();
         *flow = page
             .deadline
             .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         let result = if page.deadline.is_some_and(|limit| Instant::now() >= limit) {
             Err("Export timed out".into())
-        } else if let Event::UserEvent((index, message)) = event {
+        } else if let Event::UserEvent((page_id, message)) = event {
             // A previous page can still deliver WebKit or PDF callbacks after a timeout.
-            if index != page.index {
+            if page_id != page.page_id {
                 return;
             }
-            page.receive(message, job, cli, &proxy)
+            if matches!(message, Message::HandoffFailed(id) if id == index && !page.sent) {
+                active = None;
+                *flow = ControlFlow::Poll;
+                return;
+            }
+            page.receive(message, index, &batch, &proxy)
         } else {
             return;
         };
         let Some(result) = result.transpose() else {
             return;
         };
-        match result.and_then(|data| {
+        let job = batch.queue.pop_front().unwrap();
+        index += 1;
+        match result.and_then(|(data, resume)| {
             if cli.options.format == "svg" {
                 validate_svg(&data)?
             }
-            Ok(job.write(data, cli)?)
+            Ok((job.write(data, cli)?, resume))
         }) {
-            Ok(output) => println!("{} -> {}", job.input.display(), output.display()),
+            Ok((output, resume)) => {
+                println!("{} -> {}", job.input.display(), output.display());
+                if let Some(id) = resume {
+                    page.sent = false;
+                    page.deadline = deadline(cli);
+                    if ipc::resume(&page.view, &proxy, page.page_id, id, index).is_ok() {
+                        *flow = ControlFlow::Poll;
+                        return;
+                    }
+                }
+            }
             Err(error) => {
                 eprintln!("{}: {error}", job.input.display());
                 failed = true;

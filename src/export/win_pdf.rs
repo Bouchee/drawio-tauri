@@ -24,8 +24,19 @@ pub fn show_print_ui(controller: ICoreWebView2Controller) -> Result<(), String> 
     .map_err(|error| error.to_string())
 }
 
+// The UI thread owns the controller, even between two sheets of one CLI job.
+pub struct PdfSession(ICoreWebView2Controller);
+
+impl Drop for PdfSession {
+    fn drop(&mut self) {
+        // SAFETY: the controller never leaves its WebView2 thread.
+        let _ = unsafe { self.0.Close() };
+    }
+}
+
 struct Pending {
-    controller: Option<ICoreWebView2Controller>,
+    controller: Option<PdfSession>,
+    navigation: Option<i64>,
     _dir: tempfile::TempDir,
 }
 
@@ -81,6 +92,15 @@ pub fn prepare(
 
 impl PrintJob {
     pub fn start(self, env: ICoreWebView2Environment, owner: ICoreWebView2Controller) {
+        self.start_sheet(env, owner, None);
+    }
+
+    pub fn start_sheet(
+        self,
+        env: ICoreWebView2Environment,
+        owner: ICoreWebView2Controller,
+        session: Option<PdfSession>,
+    ) {
         let Self {
             output: key,
             dir,
@@ -92,12 +112,14 @@ impl PrintJob {
         if tx.is_closed() {
             return;
         }
+        let previous = session.as_ref().map(|s| s.0.clone());
         // Reserve before asynchronous creation. A late controller must never revive a cancelled capture.
         PENDING.with(|map| {
             map.borrow_mut().insert(
                 key.clone(),
                 Pending {
-                    controller: None,
+                    controller: session,
+                    navigation: None,
                     _dir: dir,
                 },
             )
@@ -128,7 +150,8 @@ impl PrintJob {
                             let active = PENDING.with(|map| {
                                 let mut pending = map.borrow_mut();
                                 if let Some(slot) = pending.get_mut(&key) {
-                                    slot.controller = Some(controller.clone());
+                                    slot.controller
+                                        .get_or_insert_with(|| PdfSession(controller.clone()));
                                     true
                                 } else {
                                     false
@@ -141,6 +164,7 @@ impl PrintJob {
                             let view = controller.CoreWebView2()?;
                             view.Settings()?.SetIsScriptEnabled(false)?;
                             view.Settings()?.SetIsWebMessageEnabled(false)?;
+                            let registration = key.clone();
                             let result = done.clone();
                             let handler = NavigationCompletedEventHandler::create(Box::new(
                                 move |sender, args| {
@@ -188,6 +212,11 @@ impl PrintJob {
                             ));
                             let mut token = 0;
                             view.add_NavigationCompleted(&handler, &mut token)?;
+                            PENDING.with(|map| {
+                                if let Some(slot) = map.borrow_mut().get_mut(&registration) {
+                                    slot.navigation = Some(token);
+                                }
+                            });
                             view.Navigate(&HSTRING::from(url.as_str()))
                         };
                         if let Err(e) = load() {
@@ -196,7 +225,10 @@ impl PrintJob {
                         Ok(())
                     },
                 ));
-                env.CreateCoreWebView2Controller(parent, &created)
+                match previous {
+                    Some(controller) => created.Invoke(windows_core::HRESULT(0), &controller),
+                    None => env.CreateCoreWebView2Controller(parent, &created),
+                }
             };
             if let Err(e) = start() {
                 let _ = tx.send(Err(e.to_string()));
@@ -217,13 +249,24 @@ pub async fn wait(mut rx: Completion, output: &Path) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
-pub fn close(output: &Path) {
-    if let Some(pending) = PENDING.with(|map| map.borrow_mut().remove(output)) {
-        if let Some(controller) = pending.controller {
-            // SAFETY: removal and close occur on the same thread as creation.
-            let _ = unsafe { controller.Close() };
-        }
+pub fn finish(output: &Path) -> Option<PdfSession> {
+    let pending = PENDING.with(|map| map.borrow_mut().remove(output))?;
+    let session = pending.controller?;
+    // Never navigate again while the previous sheet's print handler is registered.
+    // SAFETY: removal runs on the controller's owning thread.
+    unsafe {
+        session
+            .0
+            .CoreWebView2()
+            .ok()?
+            .remove_NavigationCompleted(pending.navigation?)
+            .ok()?;
     }
+    Some(session)
+}
+
+pub fn close(output: &Path) {
+    drop(finish(output));
 }
 
 #[cfg(test)]

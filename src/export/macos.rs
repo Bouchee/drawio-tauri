@@ -12,7 +12,7 @@ use objc2_foundation::{
 use objc2_web_kit::{
     WKNavigation, WKNavigationDelegate, WKPDFConfiguration, WKWebView, WKWebViewConfiguration,
 };
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 use tokio::sync::mpsc;
 
 pub fn local_fonts() -> Result<Vec<String>, String> {
@@ -79,7 +79,21 @@ define_class!(
     }
 );
 
+// A CLI job submits one sheet at a time. Only the view survives between sheets.
+#[derive(Default)]
+pub struct PdfSession(OnceLock<MainThreadBound<Retained<WKWebView>>>);
+
 pub async fn capture_pdf(
+    svg: String,
+    width: u32,
+    height: u32,
+    transparent: bool,
+) -> Result<Vec<u8>, String> {
+    capture_sheet(&PdfSession::default(), svg, width, height, transparent).await
+}
+
+pub async fn capture_sheet(
+    session: &PdfSession,
     svg: String,
     width: u32,
     height: u32,
@@ -102,14 +116,21 @@ pub async fn capture_pdf(
         });
         let delegate: Retained<DrawioPdfDelegate> = msg_send![super(delegate), init];
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(width.into(), height.into()));
-        let view = WKWebView::initWithFrame_configuration(
-            WKWebView::alloc(main),
-            rect,
-            &WKWebViewConfiguration::new(main),
-        );
+        let view = session
+            .0
+            .get_or_init(|| {
+                let view = WKWebView::initWithFrame_configuration(
+                    WKWebView::alloc(main),
+                    rect,
+                    &WKWebViewConfiguration::new(main),
+                );
+                MainThreadBound::new(view, main)
+            })
+            .get(main);
+        view.setFrame(rect);
         view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         view.loadHTMLString_baseURL(&NSString::from_str(&html), None);
-        MainThreadBound::new((view, delegate), main)
+        MainThreadBound::new(delegate, main)
     });
     tokio::time::timeout(Duration::from_secs(30), result.recv())
         .await

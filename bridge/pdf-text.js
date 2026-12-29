@@ -2,9 +2,15 @@
 // Match complete visible labels, never infer a document-wide font substitution.
 function originalRuns(runs, labels) {
   const compact = text => Array.from(text.replace(/\s/g, ''))
-  const printed = compact(runs.join(''))
+  const printed = []
+  const boundaries = new Set([0])
+  for (const run of runs) {
+    for (const c of compact(run)) printed.push(c)
+    boundaries.add(printed.length)
+  }
   const uncertain = /[\p{Radical}\u31c0-\u31ef]/u
   const han = /[\p{Unified_Ideograph}\p{Radical}\u31c0-\u31ef]/u
+  if (!printed.some(c => uncertain.test(c))) return runs
   const changes = new Map()
   const supported = new Set()
   // Index only radical compatibility forms. Leave all other characters literal.
@@ -25,6 +31,21 @@ function originalRuns(runs, labels) {
   // On a cropped sheet even a partial literal label can explain a shared glyph.
   const partial = labelLength !== printed.length
   const literals = partial && new Set(labels.join(''))
+  // Clipping can make a longer label look complete. For radicals without a
+  // Unicode fold, require a neighbour that identifies one reading across all labels.
+  const before = new Map(), after = new Map()
+  function record(map, key, c) {
+    if (key && han.test(c)) map.set(key, map.has(key) && map.get(key) !== c ? null : c)
+  }
+  if (partial && folded.some(c => uncertain.test(c))) {
+    for (const text of counts.keys()) {
+      const chars = Array.from(text)
+      chars.forEach((c, j) => {
+        record(before, chars[j+1], c)
+        record(after, chars[j-1], c)
+      })
+    }
+  }
   for (const [text, count] of counts) {
     const chars = Array.from(text)
     if (!chars.some(c => han.test(c))) continue
@@ -37,23 +58,35 @@ function originalRuns(runs, labels) {
     }
     if (anchor < 0) continue
     const matches = []
+    const whole = []
     for (const i of positions.get(keys[anchor])) {
       const pos = i - anchor
       if (pos < 0 || pos + chars.length > printed.length) continue
+      const bounded = boundaries.has(pos) && boundaries.has(pos + chars.length)
       if (chars.every((c, j) => {
         const k = pos + j
         if (printed[k] === c) return true
         if (!uncertain.test(printed[k]) || !han.test(c) || uncertain.test(c)) return false
-        if (partial) return folded[k] === c && !literals.has(printed[k])
-        return folded[k] === c || uncertain.test(folded[k])
-      })) matches.push(pos)
+        if (partial && literals.has(printed[k])) return false
+        if (folded[k] === c) return true
+        if (!uncertain.test(folded[k])) return false
+        if (!partial) return true
+        return bounded && (
+          (j+1 < chars.length && before.get(printed[k+1]) === c) ||
+          (j > 0 && after.get(printed[k-1]) === c))
+      })) {
+        matches.push(pos)
+        if (bounded) whole.push(pos)
+      }
     }
-    for (const pos of matches) {
+    // A label may span fonts. Prefer complete runs over a prefix of a longer label.
+    const candidates = whole.length ? whole : matches
+    for (const pos of candidates) {
       chars.forEach((c, j) => {
         const index = pos + j
         if (!uncertain.test(printed[index])) return
         // A weak match can veto a competing reading, but cannot justify a change.
-        if (matches.length <= count) supported.add(index)
+        if (candidates.length <= count) supported.add(index)
         if (changes.has(index) && changes.get(index) !== c) changes.set(index, null)
         else changes.set(index, c)
       })
@@ -183,7 +216,7 @@ function restoreSearchText(pdf, labels) {
     const bytes = PDFLib.decodePDFRawStream(stream).decode()
     const data = PDFLib.arrayAsString(bytes)
     if (/\bBI\b|\/ActualText\b/.test(data)) return
-    const objects = Array.from(data.matchAll(/(?<!\S)BT\s[\s\S]*?\sET(?!\S)/g))
+    const objects = Array.from(data.matchAll(/(?<!\S)BT(?=\s)[\s\S]*?\sET(?!\S)/g))
     if (!objects.length) continue
     const ops = PDFLib.parseContentStream(bytes)
     if (data.match(/(?<!\S)(BT|ET)(?!\S)/g).length !== objects.length*2 ||
@@ -195,6 +228,8 @@ function restoreSearchText(pdf, labels) {
       while (ops[cursor]?.name !== 'BT' && cursor < ops.length) cursor++
       const start = cursor
       while (ops[cursor]?.name !== 'ET' && cursor < ops.length) cursor++
+      // WebView2 emits empty BT/ET pairs for clipped text. They have no extracted run.
+      if (cursor === start + 1 && /^BT\s+ET$/.test(match[0])) continue
       if (cursor >= ops.length || i >= runs.length) return
       const text = original[i]
       if (text === runs[i++]) continue

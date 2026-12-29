@@ -88,6 +88,41 @@ try {
   assert.match(readFileSync(join(out,'closed.svg'),'utf8'), /closed\.drawio/)
   console.log('PASS timeout isolates the next batch item')
 
+  // A continuation must keep the request sequence alive, but not let old replies win.
+  writeFileSync(index, `<!doctype html><script>
+    desktop.on('host-ready', async ({jobId}) => {
+      while (jobId != null) {
+        const job = await desktop.invoke('cli_job', {jobId})
+        if (jobId === 1) {
+          try { await desktop.invoke('cli_done', {jobId:0, error:'late'}); return }
+          catch (error) { if (error.message !== 'Expired job') return }
+        }
+        const data = jobId === 3 && window.cliJobId === 3 ? '<bad/>' :
+          '<svg xmlns="http://www.w3.org/2000/svg">'+window.cliJobId+':'+job.name+'</svg>'
+        if (jobId === 2) {
+          // No pending Promise accepts this reply. Restart the next job on a fresh page.
+          window.ipc.postMessage(JSON.stringify({id:1000,command:'cli_done',args:{jobId,data}}))
+          return
+        }
+        jobId = await desktop.invoke('cli_done', {jobId,data})
+      }
+    })
+  </script>`)
+  const reuse = join(root,'reuse')
+  const diagrams = ['a.drawio','b.dio','c.xml','d.drawio','e.drawio','f.xml','g.csv','h.drawio'].map(name => {
+    const path = join(root,name)
+    writeFileSync(path,name)
+    return path
+  })
+  await assert.rejects(run(binary, ['-x','--dist',web,'--timeout','4','-f','svg','-o',reuse,...diagrams],
+    {timeout:18000}), error => error.code === 1 && /d\.drawio: Expected an SVG document/.test(error.stderr)
+      && !/timed out/.test(error.stderr))
+  assert.deepEqual(readdirSync(reuse).sort(), ['a.svg','b.svg','c.svg','e.svg','f.svg','g.svg','h.svg'])
+  for (const item of ['0:a.drawio','0:b.dio','0:c.xml','4:e.drawio','4:f.xml','6:g.csv','7:h.drawio']) {
+    assert(readFileSync(join(reuse,item[2]+'.svg'),'utf8').includes('>'+item+'</svg>'),item)
+  }
+  console.log('PASS SVG page reuse, stale replies, rejected handoff, invalid output and import isolation')
+
   // Cancel an in-flight capture, then verify that subsequent PDF replies reach their own page.
   writeFileSync(index, `<!doctype html><script>
     desktop.on('host-ready', async ({jobId}) => {

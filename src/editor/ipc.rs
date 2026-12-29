@@ -25,6 +25,7 @@ pub enum Message {
     Ready,
     Request(String),
     Delivered(bool),
+    HandoffFailed(usize),
     Closed,
 }
 
@@ -135,6 +136,23 @@ pub fn editor_request(body: &str, last_id: &mut u64) -> Result<Option<(u64, Valu
         .ok()
         .flatten()
         .map(|id| (id, message)))
+}
+
+// The next request can precede the evaluation callback. Only report rejected handoffs.
+pub fn resume(
+    view: &WebView,
+    proxy: &Proxy,
+    page: usize,
+    request: u64,
+    next: usize,
+) -> wry::Result<()> {
+    let proxy = proxy.clone();
+    let script = format!("window.desktop.receive({{id:{request},result:{next}}})");
+    view.evaluate_script_with_callback(&script, move |accepted| {
+        if accepted != "true" {
+            let _ = proxy.send_event((page, Message::HandoffFailed(next)));
+        }
+    })
 }
 
 pub fn send(
