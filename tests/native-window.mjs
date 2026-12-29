@@ -44,6 +44,13 @@ function exercise() {
       check(error === 'Unknown command', 'unexpected access to '+command)
     }
     const page = {svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',width:72,height:72,transparent:false}
+    if (mxClient.IS_WIN) {
+      const limits = ui.desktopPdfBatch
+      check(limits?.sheets===8 && limits.bytes===8*1024*1024,'editor PDF limits')
+      const rejected = extra => window.desktop.invoke('capture_pdf',{...page,...extra}).then(()=>null,e=>e.message)
+      check(await rejected({jobId:0,following:[page.svg]})==='Expired job','CLI job accepted by editor')
+      check(await rejected({following:Array(limits.sheets).fill(page.svg)})==='PDF sheet group too large','oversized PDF group')
+    }
     const error = await window.desktop.invoke('capture_pdf',{...page,width:0}).then(()=>null,e=>e.message)
     check(error === 'Invalid PDF page dimensions', 'invalid PDF dimensions: '+error)
     const bytes = await window.desktop.invoke('capture_pdf',page)

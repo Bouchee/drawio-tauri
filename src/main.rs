@@ -157,9 +157,8 @@ fn validate_svg(svg: &str) -> Result<()> {
 #[derive(serde::Deserialize)]
 struct Capture {
     svg: String,
-    // Only the Windows CLI dispatcher can attach more sheets. Editor IPC stays single-page.
     #[cfg(windows)]
-    #[serde(skip)]
+    #[serde(default)]
     following: Vec<String>,
     width: u32,
     height: u32,
@@ -196,6 +195,15 @@ fn shared_command(command: &str, args: &Value) -> std::result::Result<Value, Str
     }
 }
 
+#[cfg(windows)]
+fn with_pdf_batch(mut data: Value) -> Value {
+    data["pdfBatch"] = json!({
+        "sheets":export::win_pdf::MAX_SHEETS,
+        "bytes":export::win_pdf::MAX_SVG_BYTES
+    });
+    data
+}
+
 fn dispatch(
     job: &plan::Job,
     cli: &plan::Args,
@@ -210,17 +218,7 @@ fn dispatch(
             if args.get("jobId").map_or(page_id != index, |id| id != index) {
                 return Ok(Reply::Reject("Expired job".into()));
             }
-            #[cfg(windows)]
-            let following = args.get_mut("following").map(Value::take);
-            let capture = serde_json::from_value(args);
-            #[cfg(windows)]
-            let capture = capture.and_then(|mut page: Capture| {
-                if let Some(sheets) = following {
-                    page.following = serde_json::from_value(sheets)?;
-                }
-                Ok(page)
-            });
-            Ok(match capture {
+            Ok(match serde_json::from_value(args) {
                 Ok(capture) => Reply::Capture(capture),
                 Err(error) => Reply::Reject(error.to_string()),
             })
@@ -235,14 +233,11 @@ fn dispatch(
         Some("cli_job") if !*sent => {
             let data = job.request(cli)?;
             #[cfg(windows)]
-            let mut data = data;
-            #[cfg(windows)]
-            if cli.options.format == "pdf" {
-                data["pdfBatch"] = json!({
-                    "sheets":export::win_pdf::MAX_SHEETS,
-                    "bytes":export::win_pdf::MAX_SVG_BYTES
-                });
-            }
+            let data = if cli.options.format == "pdf" {
+                with_pdf_batch(data)
+            } else {
+                data
+            };
             *sent = true;
             Ok(Reply::Value(data))
         }
