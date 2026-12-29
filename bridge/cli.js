@@ -57,6 +57,8 @@ window.renderCli = async (ui, job, jobId) => {
   if (from < 1 || from > to || to > pages.length) throw Error('Page out of range: ' + from + '..' + to)
   if (to > from && ['png','jpg','jpeg'].includes(format)) throw Error('Select one page for raster output')
   if (format === 'html') {
+    // WebKit can leave an incomplete mxfile in the DOM after XML repair fails.
+    if (Editor.extractParserError(node) != null) throw Error(mxResources.get('errorLoadingFile') + ' ' + name)
     const {buildHtmlExport} = await import('./html-export.js')
     const title = name.replace(/\.[^.]+$/, '')
     // The viewer selects a page within the original document, including cross-page links.
