@@ -85,16 +85,21 @@ try {
   assert.match(embeddedSvg,/<view\b/)
   assert.match(embeddedSvg,/&lt;mxGraphModel/)
   assert.match(convert('pages.svg','svg.xml','-u').toString(),/Visible-Two/)
+  const pageText = page => page.extractContents().filter(i => i.kind === 'text').map(i => i.getText()).join('')
   // At the origin the stroke extends half a unit into the preceding row and column.
   function sheet(name, positions) {
     write(name+'.drawio','<mxGraphModel page="0" pageWidth="400" pageHeight="300" pageScale="1"><root>'+
       '<mxCell id="0"/><mxCell id="1" parent="0"/>'+positions.map(([x,y],i)=>
-        `<mxCell id="${i+2}" parent="1" vertex="1" value="Cell${i}"><mxGeometry x="${x}" y="${y}" width="80" height="30" as="geometry"/></mxCell>`
+        `<mxCell id="${i+2}" parent="1" vertex="1" style="html=1;" value="Cell${i}"><mxGeometry x="${x}" y="${y}" width="80" height="30" as="geometry"/></mxCell>`
       ).join('')+'</root></mxGraphModel>')
     return PDFDocument.load(convert(name+'.drawio',name+'.pdf'))
   }
-  assert.equal((await sheet('origin',[[0,0],[820,20]])).getPageCount(),3)
-  assert.equal((await sheet('negative',[[-90,-60],[20,20]])).getPageCount(),4)
+  const across = await sheet('origin',[[0,0],[820,20]])
+  assert.equal(across.getPageCount(),3)
+  assert.match(pageText(across.getPage(2)), /Cell1/)
+  const negative = await sheet('negative',[[-90,-60],[20,20]])
+  assert.equal(negative.getPageCount(),4)
+  assert.match(pageText(negative.getPage(3)), /Cell1/)
   assert.equal((await sheet('offset',[[850,650]])).getPageCount(),1)
   const output = '50%20off.drawio.PDF'
   const pdf = await PDFDocument.load(convert(source,output,'-g','1..2','-e','--crop','-s','1.2'))
@@ -105,10 +110,12 @@ try {
   assert.equal(await title('中文.pdf'),'中文')
   run(['--check','-o','中文.pdf',source])
   assert.equal(await title('中文-1.pdf'),'中文-1')
-  const linked = xml.replace('<mxCell id="3" value="Visible-One"', '<object id="3" link="data:page/id,Two" label="中文 Start"><mxCell')
+  const linked = xml.replace('<mxCell id="3" value="Visible-One"', '<object id="3" link="data:page/id,Two" label="中文 Start ⽂ 人工"><mxCell style="html=1;"')
     .replace('</mxCell>', '</mxCell></object>')
   write('linked.drawio', linked)
   const doc = await PDFDocument.load(convert('linked.drawio','linked.pdf','-a','--crop'))
+  // The literal radical ⽂ must not prevent restoring the other characters in an HTML label.
+  assert.match(pageText(doc.getPage(0)), /人工/)
   const annotations = doc.getPage(0).node.Annots()
   const target = annotations.lookup(0).lookup(PDFName.of('Dest'))
   assert.equal(target.get(0).toString(),doc.getPage(1).ref.toString())
