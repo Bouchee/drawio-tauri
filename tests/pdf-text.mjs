@@ -113,3 +113,27 @@ test('leaves unsafe text boundaries, existing marks and multi-character codes in
     assert.equal(PDFLib.arrayAsString(await roundTrip(body,['齿轮'])),body)
   }
 })
+
+test('matches whole labels across font runs and on separate sheets', () => {
+  const labels = Array.from({length:500}, (_, i) => '齿轮0-'+i)
+  const printed = labels.flatMap((_, i) => ['⻮轮', '0-'+i])
+  const restored = labels.flatMap((_, i) => ['齿轮', '0-'+i])
+  assert.deepEqual(original(printed,labels),restored)
+  assert.deepEqual(original(printed.slice(0,20),labels),restored.slice(0,20))
+  assert.deepEqual(original(['⻮轮','0-1'], ['齿轮0-1','车轮0-1','旁注']), ['⻮轮','0-1'])
+  assert.deepEqual(original(['⻮轮','0-10'], ['齿轮0-1','旁注']), ['⻮轮','0-10'])
+  assert.deepEqual(original(['⻮轮'], ['齿轮','⻮轮轴']), ['⻮轮'])
+})
+
+test('ignores empty WebView2 text objects without shifting the next glyph', async () => {
+  const body = 'BT\nET\nBT /F1 12 Tf <2829> Tj ET\nBT ET'
+  const marked = PDFLib.arrayAsString(await roundTrip(body,['齿轮']))
+  assert.match(marked, /^BT\nET\nBT .*ActualText <FEFF9F7F>/)
+  assert.ok(marked.endsWith('ET\nBT ET'))
+})
+
+test('a clipped longer label can veto a complete run with a different reading', () => {
+  assert.deepEqual(original(['⻮轮'], ['车轮','齿轮轴']), ['⻮轮'])
+  assert.deepEqual(original(['⻮轮','0-1'], ['车轮0-1','齿轮0-11']), ['⻮轮','0-1'])
+  assert.deepEqual(original(['轮⻮'], ['轮车','轴轮齿']), ['轮⻮'])
+})
