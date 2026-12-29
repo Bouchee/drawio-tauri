@@ -16,6 +16,8 @@ mod cli {
 mod document;
 mod editor;
 mod export;
+#[path = "cli/html.rs"]
+mod html;
 mod live {
     use drawio_native::live::ipc;
     mod server;
@@ -538,6 +540,10 @@ impl Page {
 }
 
 fn render(root: &Path, mut batch: plan::Batch) -> Result<ExitCode> {
+    let mut failed = html::write_ready(&mut batch)?;
+    if batch.queue.is_empty() {
+        return Ok(ExitCode::from(u8::from(failed)));
+    }
     let mut events = EventLoopBuilder::with_user_event().build();
     #[cfg(target_os = "macos")]
     events.set_activation_policy(ActivationPolicy::Accessory);
@@ -552,7 +558,6 @@ fn render(root: &Path, mut batch: plan::Batch) -> Result<ExitCode> {
     let open = |id, cli: &plan::Args| Page::open(&window, root, cli, id, &proxy);
     // Tao on Windows can wait for a first message forever when WebView2 startup fails.
     let mut active = Some(open(index, &batch.args)?);
-    let mut failed = false;
     let mut finished = false;
     events.run_return(|event, _, flow| {
         if finished {

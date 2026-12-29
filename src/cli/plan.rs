@@ -227,6 +227,10 @@ impl Job {
         } else {
             STANDARD.decode(data).map_err(io::Error::other)?
         };
+        self.write_bytes(&bytes, args)
+    }
+
+    pub fn write_bytes(&self, bytes: &[u8], args: &Args) -> io::Result<PathBuf> {
         if bytes.is_empty() {
             return Err(invalid("Empty export"));
         }
@@ -237,7 +241,7 @@ impl Job {
         }
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
         mark("decoded");
-        tmp.write_all(&bytes)?;
+        tmp.write_all(bytes)?;
         tmp.as_file().sync_all()?;
         let output = self.output_path(args.check)?;
         if identity(&output)? != self.existing {
