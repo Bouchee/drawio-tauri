@@ -34,6 +34,11 @@ function exercise() {
       check(visible(panel), 'not visible: '+name)
     }
     check(ui.getCurrentFile() && graph.isEnabled() && !ui.dialog, 'blank editor not ready')
+    check(ui.isSimpleLibraryOn('flowchart'), 'missing default flowchart library')
+    for (const enabled of [false,true]) {
+      ui.setSimpleLibraryOn('flowchart',enabled)
+      check(mxSettings.getLibraries().split(';').includes('flowchart') === enabled, 'flowchart preference')
+    }
     for (const command of ['cli_job','open_recent']) {
       const error = await window.desktop.invoke(command,{}).then(() => null, e => e.message)
       check(error === 'Unknown command', 'unexpected access to '+command)
@@ -102,10 +107,12 @@ function exercise() {
     const answer = async label => {
       window.desktop.receive({event:'close-requested'})
       await wait(150)
-      const buttons = [...document.querySelectorAll('button')].filter(visible)
+      check(ui.dialog, 'missing close dialog')
+      // The previous dialog can remain in the DOM until its closing animation finishes.
+      const buttons = [...ui.dialog.container.querySelectorAll('button')].filter(visible)
       check(buttons.some(b => b.textContent.trim()===mxResources.get('save')), 'missing Save on close')
       const button = buttons.find(b => b.textContent.trim()===mxResources.get(label))
-      check(button && ui.dialog, 'missing close dialog action '+label)
+      check(button, 'missing close dialog action '+label)
       button.click()
     }
     await answer('cancel')
