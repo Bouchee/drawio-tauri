@@ -10,6 +10,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tao::{
@@ -199,7 +200,35 @@ impl Editor {
     }
 }
 
+#[derive(Clone)]
+struct Live {
+    proxy: Proxy,
+    focus: Arc<Mutex<Vec<usize>>>,
+}
+
+impl crate::live::Host for Live {
+    fn dispatch(
+        &self,
+        script: String,
+        write: bool,
+        reply: crate::live::Reply,
+    ) -> std::result::Result<(), String> {
+        // Bind to the same window even if another editor gains focus before delivery.
+        let key = self
+            .focus
+            .lock()
+            .unwrap()
+            .last()
+            .copied()
+            .ok_or("Focus an editor window first")?;
+        self.proxy
+            .send_event((key, Message::Live(script, write, reply)))
+            .map_err(|_| "Editor closed".into())
+    }
+}
+
 struct Desktop<'a> {
+    focus: Arc<Mutex<Vec<usize>>>,
     root: &'a Path,
     runtime: &'a Runtime,
     proxy: Proxy,
@@ -220,7 +249,26 @@ impl Desktop<'_> {
             .build(target)?;
         let view = open_view(&window, self.root, None, key, &self.proxy)?;
         #[cfg(windows)]
-        crate::windows::install_image_menu(&view, self.root, self.proxy.clone(), key);
+        {
+            use tao::platform::windows::WindowExtWindows;
+            use wry::WebViewExtWindows;
+            // A switch between WebView2 children need not focus the Tao parent.
+            let focus = Arc::clone(&self.focus);
+            let hwnd = window.hwnd();
+            let handler = webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+                // SAFETY: compare handles only. The controller owns this callback.
+                if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+                    as isize
+                    == hwnd
+                {
+                    Desktop::focused(&focus, key);
+                }
+                Ok(())
+            }));
+            // SAFETY: register on the controller's UI thread for its lifetime.
+            unsafe { view.controller().add_GotFocus(&handler, &mut 0)? };
+            crate::windows::install_image_menu(&view, self.root, self.proxy.clone(), key);
+        }
         self.windows.insert(
             key,
             Editor {
@@ -243,6 +291,17 @@ impl Desktop<'_> {
         Ok(())
     }
 
+    fn focused(focus: &Mutex<Vec<usize>>, key: usize) {
+        let mut order = focus.lock().unwrap();
+        order.retain(|&old| old != key);
+        order.push(key);
+    }
+
+    fn remove(&mut self, key: usize) {
+        self.focus.lock().unwrap().retain(|&old| old != key);
+        self.windows.remove(&key);
+    }
+
     // Prompt only one window at a time. A cancellation or failed save stops the sequence.
     fn quit(&mut self, first: usize) -> Result<()> {
         if self.quitting.is_none() {
@@ -256,7 +315,7 @@ impl Desktop<'_> {
     }
 
     fn close(&mut self, key: usize) -> Result<()> {
-        self.windows.remove(&key);
+        self.remove(key);
         diagnostic(format_args!("native window closed {key}"));
         if self.quitting == Some(key) {
             self.quitting = None;
@@ -275,6 +334,26 @@ impl Desktop<'_> {
             Message::Pdf(id, result) if editor.capture.as_ref().map(|job| job.id) == Some(id) => {
                 editor.capture = None;
                 return editor.reply(id, result.map(Value::String));
+            }
+            Message::Live(script, write, reply) => {
+                if editor.deadline.is_some() {
+                    let _ = reply.send(Err("Editor not ready"));
+                } else if self.focus.lock().unwrap().last() != Some(&key) {
+                    let _ = reply.send(Err("Focused editor changed. Read the target again."));
+                } else if write
+                    && (self.quitting.is_some() || editor.has_dialog() || editor.capture.is_some())
+                {
+                    let _ = reply.send(Err("Editor busy or read-only"));
+                } else if let Err(e) =
+                    editor
+                        .view
+                        .evaluate_script_with_callback(&script, move |value| {
+                            let _ = reply.send(Ok(value));
+                        })
+                {
+                    eprintln!("Live MCP request failed: {e}");
+                }
+                return Ok(());
             }
             Message::Closed => return Err("Web content process terminated".into()),
             // Recheck the owner and pending request before handing anything to the OS.
@@ -346,6 +425,10 @@ impl Desktop<'_> {
         let result = match request["command"].as_str() {
             Some("ready") => {
                 if editor.deadline.take().is_some() {
+                    // The window may have gained focus before its listener was attached.
+                    if window_focused(&editor.window) {
+                        Self::focused(&self.focus, key);
+                    }
                     diagnostic(format_args!("native window ready {key}"));
                 }
                 Ok(editor.files.ready())
@@ -536,7 +619,15 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
         crate::menu::listen(proxy.clone());
         crate::pointer::install();
     }
+    let focus = Arc::default();
+    let _listener = crate::live::start(Live {
+        proxy: proxy.clone(),
+        focus: Arc::clone(&focus),
+    })
+    .map_err(|e| eprintln!("Live MCP disabled: {e}"))
+    .ok();
     let mut desktop = Desktop {
+        focus,
         root,
         runtime: &runtime,
         proxy,
@@ -598,17 +689,18 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
                     .find(|(_, w)| w.window.id() == window_id)
                 {
                     match event {
-                        #[cfg(target_os = "macos")]
-                        WindowEvent::Focused(true) if editor.window.is_focused() => {
+                        WindowEvent::Focused(true) if window_focused(&editor.window) => {
+                            #[cfg(target_os = "macos")]
                             if let Err(e) = editor.menu.focus() {
                                 eprintln!("Menu activation failed: {e}");
                             }
+                            Desktop::focused(&desktop.focus, key);
                         }
                         WindowEvent::CloseRequested
                             if !editor.has_dialog() && desktop.quitting.is_none() =>
                         {
                             if editor.deadline.is_some() {
-                                desktop.windows.remove(&key);
+                                desktop.remove(key);
                             } else if let Err(e) = editor.request_close() {
                                 eprintln!("{e}")
                             }
@@ -655,7 +747,7 @@ pub fn run(root: &Path, paths: Vec<PathBuf>) -> Result<ExitCode> {
         if let Some((key, e)) = error {
             eprintln!("{e}");
             status = ExitCode::FAILURE;
-            desktop.windows.remove(&key);
+            desktop.remove(key);
             desktop.quitting = None;
         }
         *flow = if recovery.is_none() && desktop.windows.is_empty() && pending.is_empty() {

@@ -2,10 +2,11 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 use roxmltree::Document;
 use serde_json::{json, Value as V};
+#[cfg(unix)]
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::fs::{symlink, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     thread::sleep,
@@ -47,9 +48,16 @@ impl Drop for Client {
 }
 impl Client {
     fn new(host: &Path, tmp: &Path) -> Self {
-        let mut child = Command::new(host)
+        let mut command = Command::new(host);
+        command.env_clear();
+        #[cfg(windows)]
+        command
+            .env("SystemRoot", env::var_os("SystemRoot").unwrap())
+            .env("TEMP", tmp)
+            .env("TMP", tmp)
+            .env("USERPROFILE", tmp);
+        let mut child = command
             .current_dir(tmp)
-            .env_clear()
             .env("HOME", tmp)
             .env("TMPDIR", tmp)
             .env("PATH", "/usr/bin:/bin")
@@ -110,6 +118,12 @@ fn pages(host: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let mut client = Client::new(host, dir.path());
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mcp-tool-server/test/fixtures");
+    #[cfg(windows)]
+    let fixtures = if fixtures.is_dir() {
+        fixtures
+    } else {
+        host.parent().unwrap().join("fixtures")
+    };
     let mut expected = None;
     for ext in ["png", "svg"] {
         let p = dir.path().join(format!("sample.drawio.{ext}"));
@@ -463,8 +477,10 @@ fn smoke(c: &mut Client, tmp: &Path, bin: &Path) {
     );
     let layout = c.get(p, "0");
     assert!(layout.contains("输入") && layout.matches("x=\"10\"").count() < 2);
+    #[cfg(unix)]
     let private =
         |p: &Path| assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
     private(p);
     let mut prev = bytes(p);
     let reject = |c: &mut Client, s: &str, expected: &[u8]| {
@@ -481,16 +497,22 @@ fn smoke(c: &mut Client, tmp: &Path, bin: &Path) {
     }
     let file = fs::File::open(p).unwrap();
     file.lock().unwrap();
-    reject(c, XML, &prev);
+    c.bad("set_page", json!({"path":p,"page":"0","content":XML}));
+    // Windows also blocks the verification read while the file is locked.
     drop(file);
+    assert_eq!(bytes(p), prev);
+    assert!(!b.exists());
     prev.push(b'\n');
     fs::write(p, &prev).unwrap();
     reject(c, XML, &prev);
     c.get(p, "0");
     c.set(p, "0", &XML.replace("输入", "更新"));
     assert_eq!(bytes(b), prev);
-    private(p);
-    private(b);
+    #[cfg(unix)]
+    {
+        private(p);
+        private(b);
+    }
     assert!(c.get(p, "0").contains("更新"));
     c.bad("list_pages", json!({"path":p.with_extension("txt")}));
     clean(c.ok(
@@ -579,23 +601,32 @@ fn main() {
     let app = PathBuf::from(env::args().nth(1).expect("app path"))
         .canonicalize()
         .unwrap();
+    #[cfg(unix)]
     let bin = app.join("Contents/MacOS");
-    let host = bin.join("drawio-mcp");
+    #[cfg(windows)]
+    let bin = app;
+    let host = bin.join(format!("drawio-mcp{}", env::consts::EXE_SUFFIX));
     if flag("--pages") {
         return pages(&host);
     }
     let dir = tempfile::tempdir().unwrap();
     let tmp = dir.path().canonicalize().unwrap();
-    let link = tmp.join("indirect-mcp");
-    let mut c = Client::new(
-        if flag("--symlink") || flag("--live") {
-            symlink(&host, &link).unwrap();
-            &link
-        } else {
-            &host
-        },
-        &tmp,
+    #[cfg(windows)]
+    assert!(
+        !["--live", "--saved", "--symlink", "--open", "--restart"]
+            .into_iter()
+            .any(flag),
+        "Use tests/native-live.mjs for Windows editor checks"
     );
+    #[cfg(unix)]
+    let host = if flag("--symlink") || flag("--live") {
+        let link = tmp.join("indirect-mcp");
+        symlink(&host, &link).unwrap();
+        link
+    } else {
+        host
+    };
+    let mut c = Client::new(&host, &tmp);
     smoke(&mut c, &tmp, &bin);
 }
 struct Editor(Child);

@@ -1,6 +1,5 @@
 //! Forward desktop launches to this executable and profile in the same Windows logon.
-#[path = "../../src-tauri/src/live/pipe.rs"]
-mod pipe;
+use crate::live::ipc::pipe;
 
 use crate::ipc::{Message, Proxy};
 use pipe::Peer;

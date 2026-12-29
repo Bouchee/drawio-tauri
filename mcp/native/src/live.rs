@@ -10,9 +10,14 @@ use std::{
     os::unix::net::UnixStream,
 };
 
+#[cfg(feature = "native-editor")]
+pub const EDITOR: &str = "drawio-native";
+#[cfg(not(feature = "native-editor"))]
+pub const EDITOR: &str = "drawio-tauri";
+
 pub fn tools() -> Result<Vec<Tool>> {
-    let descriptions=[
-        "Read the last focused Tauri document title, local path, current page and unsavedChanges flag.",
+    let descriptions = [
+        "Read the last focused document title, local path, current page and unsavedChanges flag.",
         "Read the current page as live mxGraphModel XML, including unsaved model changes.",
         "Read selected live cells, including IDs, labels, parent IDs and connector endpoints.",
     ];
@@ -54,7 +59,7 @@ pub fn tools() -> Result<Vec<Tool>> {
             _ => "Undo only the latest MCP edit on the same canvas, if still on top.",
         };
         tools.push(serde_json::from_value(json!({
-            "name":name,"description":format!("{description} Modifies the live Tauri canvas. Normal autosave applies. Supply revision from a fresh live read or previous edit. On conflict or timeout read again before deciding."),
+            "name":name,"description":format!("{description} Modifies the live canvas. Normal autosave applies. Supply revision from a fresh live read or previous edit. On conflict or timeout read again before deciding."),
             "inputSchema":schema,"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}
         }))?);
     }
@@ -80,8 +85,8 @@ pub fn query(index: usize, args: Value) -> Result<CallToolResult> {
 #[cfg(unix)]
 fn exchange(index: usize, bytes: &[u8]) -> Result<String> {
     let mut stream = UnixStream::connect(address()?)
-        .map_err(|e| format!("Open a diagram in this draw.io Tauri installation first ({e})"))?;
-    check(&stream, "drawio-tauri")?;
+        .map_err(|e| format!("Open a diagram in this draw.io installation first ({e})"))?;
+    check(&stream, EDITOR)?;
     stream.write_all(&[index as u8])?;
     stream.write_all(bytes)?;
     stream.shutdown(std::net::Shutdown::Write)?;
@@ -103,10 +108,27 @@ fn exchange(index: usize, bytes: &[u8]) -> Result<String> {
     };
     tokio::runtime::Handle::current().block_on(async {
         timeout(std::time::Duration::from_secs(6), async {
-            let mut pipe = ClientOptions::new().open(address()?).map_err(|e| {
-                format!("Open a diagram in this draw.io Tauri installation first ({e})")
-            })?;
-            check(&pipe, "drawio-tauri")?;
+            let path = address()?;
+            // A concurrent client can take the only listening instance. Retry
+            // only the open, within the same deadline, never a sent request.
+            let mut pipe = loop {
+                match ClientOptions::new().open(&path) {
+                    Err(e)
+                        if e.raw_os_error()
+                            == Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32) =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Open a diagram in this draw.io installation first ({e})"
+                        )
+                        .into())
+                    }
+                    Ok(pipe) => break pipe,
+                }
+            };
+            check(&pipe, EDITOR)?;
             pipe.write_u8(index as u8).await?;
             pipe.write_u32(bytes.len() as u32).await?;
             pipe.write_all(bytes).await?;

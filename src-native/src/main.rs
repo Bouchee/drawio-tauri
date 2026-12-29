@@ -4,6 +4,8 @@ mod files;
 #[cfg(windows)]
 mod instance;
 mod ipc;
+#[path = "../../src-tauri/src/live/server.rs"]
+mod live;
 #[cfg(target_os = "macos")]
 #[path = "../../src-tauri/src/export/macos.rs"]
 mod macos;
@@ -344,9 +346,10 @@ impl Page {
             Message::Open(_) | Message::SaveImage => return Err("Unexpected editor request".into()),
             #[cfg(target_os = "macos")]
             Message::Quit | Message::Menu(_) => return Err("Unexpected quit request".into()),
-            Message::Picked(..) | Message::ConfirmedLink(..) | Message::LinkFinished(..) => {
-                return Err("Unexpected editor dialog".into())
-            }
+            Message::Live(..)
+            | Message::Picked(..)
+            | Message::ConfirmedLink(..)
+            | Message::LinkFinished(..) => return Err("Unexpected editor dialog".into()),
             Message::Closed => return Err("Web content process terminated".into()),
             Message::Delivered(accepted) => {
                 let data = self

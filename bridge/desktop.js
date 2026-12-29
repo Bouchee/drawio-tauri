@@ -441,6 +441,8 @@
             await invoke('choose_draft',{index,restore})
             draftChoice = null
           }
+          // Native opens resolve here, without going through openFileHandle.
+          if (native) liveReady = true
           return true
         }
         let modified = file && window.desktopIsUnsaved(file)
@@ -512,17 +514,13 @@
         }
       }
     }
-    if (native) {
-      const busy = () => closing || savePending() || outputPending()
-      window.installMenu(ui,busy)
-      window.installSync(ui,handle,invoke,busy)
-    } else {
-      window.installMenu(ui)
-      window.installUrlImport(ui,asUrl,invoke)
-      const syncBusy = window.installSync(ui,handle,invoke)
-      window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
-      window.installLibraries(ui,handle)
-    }
+    const busy = () => closing || savePending() || (native && outputPending())
+    const blocked = native ? busy : undefined
+    window.installMenu(ui,blocked)
+    if (!native) window.installUrlImport(ui,asUrl,invoke)
+    const syncBusy = window.installSync(ui,handle,invoke,blocked)
+    window.installLive(ui, () => liveReady, () => busy() || syncBusy())
+    if (!native) window.installLibraries(ui,handle)
     invoke('ready').then(async ({entry, draft, copy}) => {
       if (copy) {
         const file = new LocalFile(ui,copy.xml,copy.title,true)
@@ -534,8 +532,8 @@
       if (entry && native) await window.desktopClose(true,null,{entry})
       else if (entry) await window.desktopOpen(entry)
       if (draft) await drafts.restore(draft)
-      // Normal files finish in openFileHandle after the asynchronous FileReader.
-      if (!entry || pdfName(entry.name) || foreign(entry.name)) liveReady = true
+      // Tauri opens ordinary files asynchronously via openFileHandle.
+      if (!entry || (!native && (pdfName(entry.name) || foreign(entry.name)))) liveReady = true
       setTimeout(() => {
         const graph = ui.editor.graph
         const cells = graph.getChildVertices(graph.getDefaultParent())

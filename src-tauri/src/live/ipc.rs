@@ -77,7 +77,7 @@ pub fn check(stream: &UnixStream, sibling: &str) -> io::Result<()> {
         .with_file_name(sibling);
     if size <= 0 || expected.as_os_str().as_bytes() != &path[..size as usize] {
         return Err(io::Error::other(
-            "Expected a sibling executable in the same draw.io Tauri app",
+            "Expected a sibling executable in the same draw.io installation",
         ));
     }
     stream.set_read_timeout(Some(Duration::from_secs(6)))?;
@@ -86,7 +86,7 @@ pub fn check(stream: &UnixStream, sibling: &str) -> io::Result<()> {
 
 #[cfg(windows)]
 #[path = "pipe.rs"]
-mod pipe;
+pub(crate) mod pipe;
 
 #[cfg(windows)]
 pub use pipe::address;

@@ -10,6 +10,7 @@ use wry::{http::Request, PageLoadEvent, WebView, WebViewBuilder};
 pub type Proxy = EventLoopProxy<(usize, Message)>;
 
 pub enum Message {
+    Live(String, bool, crate::live::Reply),
     #[cfg(windows)]
     Open(Vec<std::path::PathBuf>),
     #[cfg(windows)]

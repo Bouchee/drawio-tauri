@@ -103,6 +103,39 @@ node tests/cli.mjs $exe
 
 Keep `WebView2Loader.dll` alongside the GNU executable. When moving the binary, also supply the prepared assets. Run WebView2 tests in a signed-in desktop session. A non-interactive SSH shell can fail with an invalid window handle (0x80070578). WebView2 initialization can block before the event loop checks `--timeout`. Use an external process deadline for unattended tests.
 
+## Live canvas over MCP
+
+Build the client for the native editor. The default MCP build still expects the Tauri app.
+Keep the two executables together in a dedicated directory. On Windows use the
+corresponding `.exe` files and keep WebView2Loader.dll beside them.
+
+```sh
+cargo build --locked --manifest-path src-native/Cargo.toml
+cargo build --locked --manifest-path mcp/native/Cargo.toml --features native-editor
+pair=$(mktemp -d)
+cp src-native/target/debug/drawio-native mcp/native/target/debug/drawio-mcp "$pair/"
+node tests/native-live.mjs "$pair/drawio-native" read
+node tests/native-live.mjs "$pair/drawio-native" edit
+node tests/native-live.mjs "$pair/drawio-native" undo
+```
+
+Run these checks from the repository root after preparing the web assets.
+Keep the desktop unlocked so the temporary Fusion windows can receive focus.
+Each check starts a private copy of the editor, opens temporary documents and
+communicates over the paired client's standard input and output.
+
+To use the pair directly, launch `drawio-native --dist /absolute/path/to/dist`
+and use the adjacent `drawio-mcp` as the stdio command. Give different installations
+separate binary directories. A different profile alone does not isolate the endpoint.
+The [seven live tools](../mcp/README.md#live-canvas-reads-030) operate on the
+most recently focused editor, including unsaved changes. They require no JS worker.
+Drawing and shape search still need the [packaged resources](../mcp/README.md).
+
+Read the current revision before writing. On a conflict or timeout, read the page
+again before deciding whether to make another edit. A batch is one undo step.
+Undo only applies while the latest MCP edit is still at the top of that document's
+history. Normal autosave and recovery settings apply.
+
 ## Desktop bridge
 
 Page scripts use `window.desktop.invoke(command, args, options)`. The Tauri adapter in `bridge/host.js` forwards the original arguments, including binary buffers and headers. Wry injects its transport before the page loads. For older P1 assets with `desktop.js` and no `host.js`, Wry also supplies the previous `__TAURI__.core.invoke` entry.

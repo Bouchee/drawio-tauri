@@ -174,7 +174,7 @@ impl Host {
             }
         }
         #[cfg(windows)]
-        Command::new(self.bin.join("drawio-tauri.exe"))
+        Command::new(self.bin.join(live::EDITOR).with_extension("exe"))
             .arg(&path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
