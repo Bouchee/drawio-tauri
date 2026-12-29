@@ -17,7 +17,7 @@ window.installExports = ui => {
     Editor.webpSupported = true
   }
 
-  async function encodePdf(sheets, xml, title, batch) {
+  async function encodePdf(sheets, xml, title, batch, jobId) {
     if (!window.PDFLib) {
       await new Promise((resolve, reject) => mxscript('pdf-lib.min.js', resolve, null, null, true,
         () => reject(new Error('pdf-lib.min.js'))))
@@ -55,6 +55,7 @@ window.installExports = ui => {
     for (let i = 0; i < sheets.length;) {
       const {svg, width, height, transparent} = sheets[i]
       const args = {svg, width, height, transparent}
+      if (jobId != null) args.jobId = jobId
       let count = 1
       // A one-pixel edge can round down to zero when WebView2 scales oversized paper.
       if (batch && i + 1 < sheets.length && width > 1 && height > 1 && svg.length < batch.bytes) {
@@ -292,7 +293,7 @@ window.installExports = ui => {
 
   ui.desktopPdf = async (options = {}) => {
     const {sheets, xml} = await prepare(options)
-    return encodePdf(sheets, options.embed ? xml : null, options.title, window.desktopCli && options.pdfBatch)
+    return encodePdf(sheets, options.embed ? xml : null, options.title, window.desktopCli && options.pdfBatch, options.jobId)
   }
 
   // PrintDialog owns the controls, preview, presets and page selection in every theme.

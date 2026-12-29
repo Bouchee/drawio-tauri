@@ -38,3 +38,22 @@ test('file picker localizes host resource keys and preserves cancellation and OS
     await assert.rejects(window.showOpenFilePicker(),e => e === error)
   }
 })
+
+test('CLI isolates math and external fonts across documents', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const window = {}
+  runInNewContext(readFileSync(new URL('../bridge/cli.js',import.meta.url),'utf8'), {window})
+  const graph = {extFonts:[]}
+  const ui = {editor:{graph}, pages:[{}, {viewState:{}}]}
+  assert.equal(window.canReuseCli(ui), true)
+  for (const state of [graph, ui.pages[1].viewState]) {
+    state.mathEnabled = true
+    assert.equal(window.canReuseCli(ui), false)
+    state.mathEnabled = false
+    state.extFonts = [{name:'Custom'}]
+    assert.equal(window.canReuseCli(ui), false)
+    state.extFonts = []
+    assert.equal(window.canReuseCli(ui), true)
+  }
+})

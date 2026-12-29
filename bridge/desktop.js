@@ -153,12 +153,12 @@
           const profile = window.cliProfile
           let completion
           try {
-            if (!window.cliSvg) window.installExports(ui)
+            if (!window.cliSvg && jobId === window.cliJobId) window.installExports(ui)
             if (profile) profile.ready = Date.now()
-            const result = await window.renderCli(ui, await invoke('cli_job',{jobId}),jobId)
+            const result = await window.renderCli(ui, await invoke('cli_job',{jobId}), jobId)
             const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
             if (profile) profile.encoded = Date.now()
-            completion = {jobId,data,profile}
+            completion = {jobId,data,profile,reuse:window.canReuseCli?.(ui)}
           } catch (error) {
             completion = {jobId,error:String(error?.message || error)}
           }

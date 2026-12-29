@@ -176,7 +176,7 @@ enum Reply {
     Value(Value),
     Reject(String),
     Capture(Capture),
-    Complete(String),
+    Complete(String, bool),
 }
 
 fn diagnostic(message: impl std::fmt::Display) {
@@ -200,12 +200,16 @@ fn dispatch(
     job: &plan::Job,
     cli: &plan::Args,
     index: usize,
+    page_id: usize,
     sent: &mut bool,
     mut request: Value,
 ) -> Result<Reply> {
     let mut args = request["args"].take();
     match request["command"].as_str() {
         Some("capture_pdf") if *sent && cli.options.format == "pdf" => {
+            if args.get("jobId").map_or(page_id != index, |id| id != index) {
+                return Ok(Reply::Reject("Expired job".into()));
+            }
             #[cfg(windows)]
             let following = args.get_mut("following").map(Value::take);
             let capture = serde_json::from_value(args);
@@ -256,7 +260,10 @@ fn dispatch(
             if std::env::var_os("DRAWIO_PROFILE").is_some() && !args["profile"].is_null() {
                 eprintln!("SVG_TIMING {}", args["profile"]);
             }
-            Ok(Reply::Complete(data))
+            let reuse = args["reuse"]
+                .as_bool()
+                .unwrap_or(cli.options.format == "svg");
+            Ok(Reply::Complete(data, reuse))
         }
         Some("cli_job" | "cli_done") => Err("Unexpected export command".into()),
         other => Ok(match shared_command(other.unwrap_or_default(), &args) {
@@ -475,7 +482,7 @@ impl Page {
                 let Some((id, request)) = ipc::request(&body, &mut self.last_id)? else {
                     return Ok(None);
                 };
-                let reply = match dispatch(job, cli, index, &mut self.sent, request) {
+                let reply = match dispatch(job, cli, index, self.page_id, &mut self.sent, request) {
                     Ok(Reply::Value(value)) => json!({"id": id, "result": value}),
                     Ok(Reply::Reject(error)) => json!({"id": id, "error": error}),
                     Ok(Reply::Capture(_)) if self.capture.is_some() => {
@@ -489,7 +496,7 @@ impl Page {
                             session: Some(self.pdf.get_or_insert_default().clone()),
                             ..page
                         };
-                        match page.start(&self.view, index, id, proxy.clone()) {
+                        match page.start(&self.view, self.page_id, id, proxy.clone()) {
                             Ok(capture) => {
                                 self.capture = Some(capture);
                                 return Ok(None);
@@ -497,9 +504,12 @@ impl Page {
                             Err(error) => json!({"id":id,"error":error}),
                         }
                     }
-                    Ok(Reply::Complete(data)) => {
+                    Ok(Reply::Complete(data, reuse)) => {
+                        if self.capture.is_some() {
+                            return Err("PDF capture in progress".into());
+                        }
                         // Only the last reply closes the page. Commit before releasing the next job.
-                        if cli.options.format == "svg"
+                        if reuse
                             && job.native_diagram()
                             && batch.queue.get(1).is_some_and(plan::Job::native_diagram)
                         {
@@ -599,6 +609,8 @@ fn render(root: &Path, mut batch: plan::Batch) -> Result<ExitCode> {
             Ok((output, resume)) => {
                 println!("{} -> {}", job.input.display(), output.display());
                 if let Some(id) = resume {
+                    // The renderer and its delegates belong to one file, not the reusable WebView.
+                    page.pdf = None;
                     page.sent = false;
                     page.deadline = deadline(cli);
                     if ipc::resume(&page.view, &proxy, page.page_id, id, index).is_ok() {
@@ -753,6 +765,7 @@ mod tests {
                 &batch.queue[0],
                 &batch.args,
                 0,
+                0,
                 &mut sent,
                 json!({"command":command,"args":args}),
             )
@@ -780,7 +793,7 @@ mod tests {
         assert!(call("cli_done", json!({"jobId":1,"data":"stale"})).is_err());
         assert!(call("cli_done", json!({"jobId":0,"error":1,"data":"bad"})).is_err());
         assert!(
-            matches!(call("cli_done", json!({"jobId":0,"data":"ok"}))?, Reply::Complete(svg) if svg == "ok")
+            matches!(call("cli_done", json!({"jobId":0,"data":"ok"}))?, Reply::Complete(svg, true) if svg == "ok")
         );
         Ok(())
     }

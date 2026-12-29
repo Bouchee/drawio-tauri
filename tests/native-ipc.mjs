@@ -126,31 +126,42 @@ try {
   // Cancel an in-flight capture, then verify that subsequent PDF replies reach their own page.
   writeFileSync(index, `<!doctype html><script>
     desktop.on('host-ready', async ({jobId}) => {
-      await desktop.invoke('cli_job', {jobId})
-      const page = {svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',width:jobId === 1 ? 0 : 144,
-        height:72,transparent:false}
       try {
-        const capture = desktop.invoke('capture_pdf', page)
-        if (jobId === 0) window.dispatchEvent(new Event('pagehide'))
-        const bytes = await capture
-        if (!(bytes instanceof Uint8Array)) throw Error('Expected PDF bytes')
-        await desktop.invoke('cli_done', {jobId, data:btoa(String.fromCharCode(...bytes))})
+        while (jobId != null) {
+          await desktop.invoke('cli_job', {jobId})
+          const page = {svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',width:jobId === 1 ? 0 : 144,
+            height:72,transparent:false}
+          if (jobId === 3) {
+            if (window.cliJobId !== 2) throw Error('PDF window not reused')
+            for (const old of [page,{...page,jobId:2}]) {
+              const stale = await desktop.invoke('capture_pdf',old).then(()=>null,e=>e.message)
+              if (stale !== 'Expired job') throw Error('Previous PDF request accepted')
+            }
+            page.jobId = jobId
+          }
+          const capture = desktop.invoke('capture_pdf', page)
+          if (jobId === 0) window.dispatchEvent(new Event('pagehide'))
+          const bytes = await capture
+          if (!(bytes instanceof Uint8Array)) throw Error('Expected PDF bytes')
+          jobId = await desktop.invoke('cli_done', {jobId, reuse:true, data:btoa(String.fromCharCode(...bytes))})
+        }
       } catch (error) {
-        if (jobId === 1) await desktop.invoke('cli_done', {jobId,error:error.message})
+        if (jobId !== 0) await desktop.invoke('cli_done', {jobId,error:error.message})
       }
     })
   </script>`)
   const pdf = join(root,'pdf')
-  const inputs = ['cancel','size','valid'].map(name => {
+  const inputs = ['cancel','size','valid','next'].map(name => {
     const path = join(root,name+'.drawio')
     writeFileSync(path,name)
     return path
   })
   await assert.rejects(run(binary, ['-x','--dist',web,'--timeout','5','-o',pdf,...inputs], {timeout:18000}),
     error => error.code === 1 && /IPC page closed/.test(error.stderr) && /Invalid PDF page dimensions/.test(error.stderr))
-  assert.deepEqual(readdirSync(pdf), ['valid.pdf'])
+  assert.deepEqual(readdirSync(pdf).sort(), ['next.pdf','valid.pdf'])
   assert.equal(readFileSync(join(pdf,'valid.pdf')).subarray(0,4).toString(), '%PDF')
-  console.log('PASS cancelled PDF, invalid dimensions and binary PDF in the next job')
+  assert.equal(readFileSync(join(pdf,'next.pdf')).subarray(0,4).toString(), '%PDF')
+  console.log('PASS cancelled PDF, invalid dimensions, reused page and stale capture rejection')
 } finally {
   rmSync(root, {recursive:true,force:true})
 }
