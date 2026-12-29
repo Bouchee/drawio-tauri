@@ -1,9 +1,12 @@
 pub(crate) mod dialogs;
 pub(crate) mod draft;
 pub(crate) mod library;
+#[path = "../../../src/document/storage/mod.rs"]
 pub(crate) mod storage;
 
+#[path = "../../../src/document/handles.rs"]
 mod handles;
+#[path = "../../../src/document/picker.rs"]
 mod picker;
 use super::{drafts, editor, Files, Store};
 pub(crate) use handles::{Document, Entry};

@@ -1,3 +1,4 @@
+#[path = "../../../src/editor/links.rs"]
 mod links;
 use links::allowed;
 #[cfg(target_os = "macos")]

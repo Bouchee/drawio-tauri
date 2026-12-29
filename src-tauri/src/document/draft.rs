@@ -1,6 +1,6 @@
 use super::storage;
 use crate::Files;
-#[path = "snapshots.rs"]
+#[path = "../../../src/document/snapshots.rs"]
 mod snapshots;
 pub use snapshots::{Draft, Snapshot};
 

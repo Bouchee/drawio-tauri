@@ -1,8 +1,10 @@
 #[cfg(target_os = "macos")]
+#[path = "../../../src/export/macos.rs"]
 mod macos;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 #[cfg(target_os = "macos")]
+#[path = "../../../src/export/mac_print.rs"]
 mod mac_print;
 use tauri::WebviewWindow;
 
@@ -120,6 +122,8 @@ pub async fn capture_pdf(
 #[cfg(windows)]
 use tauri::Url;
 #[cfg(windows)]
+#[path = "../../../src/export/win_fonts.rs"]
 mod win_fonts;
 #[cfg(windows)]
+#[path = "../../../src/export/win_pdf.rs"]
 mod win_pdf;

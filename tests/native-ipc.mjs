@@ -1,4 +1,4 @@
-// Run after cargo build --release --manifest-path src-native/Cargo.toml on macOS.
+// Run after cargo build --release on macOS.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs'
@@ -7,7 +7,7 @@ import {join, resolve} from 'node:path'
 import {promisify} from 'node:util'
 
 const run = promisify(execFile)
-const binary = resolve(process.argv[2] || 'src-native/target/release/drawio-native')
+const binary = resolve(process.argv[2] || 'target/release/drawio-native')
 const root = mkdtempSync(join(tmpdir(), 'drawio-ipc-'))
 const web = join(root,'dist')
 

@@ -1,6 +1,6 @@
 # Drawing modules
 
-The stdio host is in ../native/src. The worker imports these modules and
+The stdio host is in ../../src/mcp. The worker imports these modules and
 ../shared directly. Keep file I/O and live editor operations in Rust.
 See ../README.md for tests and filtered subtree updates.
 

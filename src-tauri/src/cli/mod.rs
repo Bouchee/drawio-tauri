@@ -1,3 +1,4 @@
+#[path = "../../../src/cli/plan.rs"]
 mod plan;
 
 #[cfg(windows)]

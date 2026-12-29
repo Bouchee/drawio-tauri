@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync, writeFileSync} from 'node:fs'
 import {section} from './helpers.mjs'
 
-export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStorage}) {
+export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStorage}, gen) {
   // The native close alert belongs to the signed main process, not to the
   // renderer's localized File > Close action. Extract data only, never run IPC.
   const close = section(mainProcess,'let saveBtn = 0, cancelBtn, discardBtn, buttons;', 'if (response === saveBtn)')
@@ -49,6 +49,6 @@ export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStor
     assert(Number.isInteger(value) && Math.abs(value) <= 0x7fffffff && (position || value > 0),key)
     return 'const '+key+': '+(position ? 'i32' : 'u32')+' = '+value+';\n'
   })
-  writeFileSync('src-tauri/gen/window-bounds.rs',defaults.join(''))
+  if (gen) writeFileSync(gen+'/window-bounds.rs',defaults.join(''))
   return newWindow[0]
 }

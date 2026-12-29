@@ -6,7 +6,7 @@ import {promisify} from 'node:util'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 
-const [, , baseline, candidate = 'src-native/target/release/drawio-native', count = '18'] = process.argv
+const [, , baseline, candidate = 'target/release/drawio-native', count = '18'] = process.argv
 assert(baseline, 'Pass the drawio-tauri executable as the first argument')
 const rounds = Number(count)
 assert(Number.isSafeInteger(rounds) && rounds >= 0 && rounds % 2 === 0, 'Use an even round count, or 0 for checks only')

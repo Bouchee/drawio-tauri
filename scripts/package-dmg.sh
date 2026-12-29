@@ -17,14 +17,14 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-manifest=mcp/native/Cargo.toml
-cargo build --locked --manifest-path "$manifest" --target-dir mcp/native/target --release --target aarch64-apple-darwin --bin drawio-mcp
-cargo run --locked --manifest-path "$manifest" --example bundle -- "$app"
+mcp=(--locked --features tauri-editor --target-dir target/tauri-mcp)
+cargo build "${mcp[@]}" --release --target aarch64-apple-darwin --bin drawio-mcp
+cargo run "${mcp[@]}" --example bundle -- "$app"
 codesign --verify --strict --deep "$app"
-cargo run --locked --manifest-path "$manifest" --example check -- "$app" --symlink
+cargo run "${mcp[@]}" --example check -- "$app" --symlink
 mkdir -p "$tmp/Standalone.app/Contents/MacOS"
 cp "$app/Contents/MacOS/drawio-mcp" "$tmp/Standalone.app/Contents/MacOS/"
-cargo run --locked --manifest-path "$manifest" --example check -- "$tmp/Standalone.app" --pages
+cargo run "${mcp[@]}" --example check -- "$tmp/Standalone.app" --pages
 
 # Finder resolves the layout's background alias by volume name and relative path.
 [[ "$name" == "draw.io Tauri" ]]

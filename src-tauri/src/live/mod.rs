@@ -1,3 +1,6 @@
+#[path = "../../../src/live/ipc/mod.rs"]
+mod ipc;
+#[path = "../../../src/live/server.rs"]
 mod server;
 
 use std::{io, sync::Mutex};

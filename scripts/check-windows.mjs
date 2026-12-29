@@ -1,7 +1,7 @@
 import {spawnSync} from 'node:child_process'
 
 // Check both hosts and the paired MCP clients even when one fails. No NSIS staging files are required.
-for (const [host,...features] of [['src-native'],['src-tauri'],['mcp/native'],['mcp/native','--features','native-editor']]) {
+for (const [host,...features] of [['.'],['.','--features','tauri-editor'],['src-tauri']]) {
   const env = {...process.env}
   if (host === 'src-tauri') env.TAURI_CONFIG = JSON.stringify({bundle:{resources:[]}})
   console.log('Checking Windows x64 binaries and tests for',host,...features)

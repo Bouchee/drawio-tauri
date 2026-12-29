@@ -3,11 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 target=x86_64-pc-windows-gnu
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
-manifest=mcp/native/Cargo.toml
+mcp=(--locked --features tauri-editor --target-dir target/tauri-mcp)
 assets=src-tauri/target/win-assets
 mkdir -p "$assets"
-cargo build --locked --manifest-path "$manifest" --release --target "$target" --bin drawio-mcp
-cargo run --locked --manifest-path "$manifest" --example bundle -- "$assets" --windows
+cargo build "${mcp[@]}" --release --target "$target" --bin drawio-mcp
+cargo run "${mcp[@]}" --example bundle -- "$assets" --windows
 rustc --edition=2021 --target "$target" -C linker="$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER" -C opt-level=s -C strip=symbols src-tauri/windows/cli.rs -o src-tauri/target/cli.exe
 node scripts/windows-installer.mjs
 node_modules/.bin/tauri build --target "$target" --bundles nsis

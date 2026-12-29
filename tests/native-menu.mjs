@@ -154,7 +154,7 @@ function exercise(name,copy) {
   }
 }
 
-const exe = resolve(process.argv[2] || 'src-native/target/debug/drawio-native')
+const exe = resolve(process.argv[2] || 'target/debug/drawio-native')
 const dir = mkdtempSync(join(tmpdir(),'drawio-menu-'))
 const web = join(dir,'dist')
 const name = '项目 甲.drawio', copy = '项目 乙.drawio'

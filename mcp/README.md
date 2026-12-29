@@ -15,6 +15,20 @@ JavaScript worker on demand. It reuses the upstream drawing algorithms from
 [Apache 2.0 license](../LICENSES/Apache-2.0.txt). ELK, libavoid and the shape index are local. No system
 Node.js installation is required to use the packaged app.
 
+## Native editor builds
+
+Run `cargo build --locked --bins` from the repository root to build the
+[native editor and client](../docs/native.md#live-canvas-over-mcp) together.
+The default client connects to the adjacent `drawio-native` executable.
+Tauri packaging builds a separate client in `target/tauri-mcp`.
+Keep the pairs in separate directories. Drawing and search also need the
+local JS runtime and resources described above.
+
+On macOS the native client sends each newly generated diagram to the running
+editor in the same directory. A cold start waits for that editor's local socket.
+If another client is starting the editor, the error includes the saved filename.
+Open that file manually instead of generating the same diagram again.
+
 ## Windows installation
 
 Select MCP in the installer. In Magpie, use the installed `drawio-mcp.exe`
@@ -91,19 +105,19 @@ or file metadata changes, read it again and reconcile edits. The host checks
 the current disk snapshot again at commit. Page writes check both the XML
 envelope and expanded page XML before replacing a file or its backup.
 
-Run `cargo run --locked --manifest-path mcp/native/Cargo.toml --example check -- "$app" --pages` to test two independent clients.
+Run `cargo run --locked --features tauri-editor --target-dir target/tauri-mcp --example check -- "$app" --pages` to test two independent clients.
 The DMG build runs these tests against a copy of the Rust host with no drawing worker.
 
 ## Development
 
 Run `npm run build` at the repository root to package the complete app.
-Test the installed bundle with `cargo run --locked --manifest-path mcp/native/Cargo.toml --example check -- "/Applications/draw.io Tauri.app"`.
+Test the installed bundle with `cargo run --locked --features tauri-editor --target-dir target/tauri-mcp --example check -- "/Applications/draw.io Tauri.app"`.
 The `--symlink` flag launches the host through a temporary symbolic link.
 The optional `--open` flag opens three temporary examples and checks their
 exported SVG geometry and text. Add `--restart` to stop the test worker and
 verify that the same host starts a new one.
-Run the native tests with `cargo test --locked --manifest-path mcp/native/Cargo.toml`.
-The tool definitions in `native/src/tools.json` are embedded at compile time. Review
+Run the native tests with `cargo test --locked --lib`.
+The tool definitions in [tools.json](../src/mcp/tools.json) are embedded at compile time. Review
 upstream schema changes explicitly when updating the algorithms.
 Run the drawing tests with `npm --prefix mcp test` or
 `node --test mcp/mcp-tool-server/test/*.test.js`. The worker uses the shared
@@ -128,7 +142,7 @@ worker returns the supplied edges with a warning. Saving strips the temporary
 edgeVersion style key so subsequent calls preserve existing routes.
 The standalone JS MCP server, its package manifests and the browser editor
 are excluded. The pinned shape index in
-`native/examples/bundle.rs` is updated separately. A direct subtree pull of the full upstream would import unrelated apps.
+[bundle.rs](../examples/bundle.rs) is updated separately. A direct subtree pull of the full upstream would import unrelated apps.
 The editor in drawio/ remains a separate submodule.
 
 ## Embedded diagrams

@@ -1,6 +1,6 @@
 use tauri::{Manager, WebviewWindow};
 
-#[path = "image_actions.rs"]
+#[path = "../../../../src/platform/windows/image_actions.rs"]
 mod actions;
 
 pub fn install(window: &WebviewWindow) -> tauri::Result<()> {

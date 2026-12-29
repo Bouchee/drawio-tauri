@@ -76,7 +76,7 @@ function exercise(reopened) {
   }
 }
 
-const source = resolve(process.argv[2] || 'src-native/target/debug/drawio-native')
+const source = resolve(process.argv[2] || 'target/debug/drawio-native')
 const stage = process.argv[3] || 'read'
 assert(['read','edit','undo'].includes(stage))
 const root = realpathSync(mkdtempSync(join(tmpdir(),'drawio-live-')))
@@ -104,7 +104,9 @@ async function client() {
     assert(reply.result,JSON.stringify(reply.error))
     return reply.result
   }
-  await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'native-live',version:'1'}})
+  const {serverInfo} = await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'native-live',version:'1'}})
+  assert.equal(serverInfo.name,'drawio-mcp')
+  assert.equal(serverInfo.version,'0.5.0')
   send({method:'notifications/initialized'})
   assert.equal((await request('tools/list',{})).tools.length,16)
   return async (name,args={},error) => {

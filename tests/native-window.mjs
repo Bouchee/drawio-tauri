@@ -116,7 +116,7 @@ function exercise() {
   }
 }
 
-const binary = resolve(process.argv[2] || 'src-native/target/release/drawio-native')
+const binary = resolve(process.argv[2] || 'target/release/drawio-native')
 const dir = mkdtempSync(join(tmpdir(),'drawio-window-'))
 try {
   const web = join(dir,'dist')

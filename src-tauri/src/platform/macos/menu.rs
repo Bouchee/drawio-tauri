@@ -9,9 +9,9 @@ use tauri::{
     AppHandle, Manager, Wry,
 };
 
-#[path = "clipboard.rs"]
+#[path = "../../../../src/editor/clipboard.rs"]
 mod clipboard;
-#[path = "menu_model.rs"]
+#[path = "../../../../src/platform/macos/menu/model.rs"]
 mod model;
 use model::{valid_entries, Bar, Entry, Labels};
 

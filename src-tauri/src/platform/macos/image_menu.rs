@@ -1,6 +1,6 @@
 use tauri::WebviewWindow;
 
-#[path = "image_actions.rs"]
+#[path = "../../../../src/platform/macos/pointer/actions.rs"]
 mod actions;
 pub use actions::install;
 

@@ -209,7 +209,7 @@ function exercise() {
   }
 }
 
-const exe = resolve(process.argv[2] || 'src-native/target/debug/drawio-native')
+const exe = resolve(process.argv[2] || 'target/debug/drawio-native')
 const dir = mkdtempSync(join(tmpdir(),'drawio-clipboard-'))
 const web = join(dir,'dist')
 try {

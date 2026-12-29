@@ -142,7 +142,7 @@ function exercise(stage, a, b, copy) {
   }
 }
 
-const exe = resolve(process.argv[2] || 'src-native/target/debug/drawio-native')
+const exe = resolve(process.argv[2] || 'target/debug/drawio-native')
 const root = mkdtempSync(join(tmpdir(),'drawio-recovery-'))
 const path = name => join(root,name)
 const a = '项目 甲.drawio', b = '项目 乙.drawio', copy = '副本.drawio'

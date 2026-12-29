@@ -130,7 +130,7 @@ function exercise({stage,name,label}) {
   }
 }
 
-const binary = resolve(process.argv[2] || 'src-native/target/debug/drawio-native')
+const binary = resolve(process.argv[2] || 'target/debug/drawio-native')
 const tauri = process.argv[3] && resolve(process.argv[3])
 const dir = mkdtempSync(join(tmpdir(),'drawio-files-'))
 const path = name => join(dir,name)

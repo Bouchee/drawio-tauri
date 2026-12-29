@@ -136,7 +136,7 @@ function exercise(png, restart) {
   }
 }
 
-const exe = resolve(process.argv[2] || 'src-native/target/debug/drawio-native')
+const exe = resolve(process.argv[2] || 'target/debug/drawio-native')
 const dir = mkdtempSync(join(tmpdir(),'drawio-pointer-'))
 const web = join(dir,'dist')
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='

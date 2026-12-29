@@ -4,7 +4,7 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {verifiedArchive} from './verify.mjs'
 
-export function copyDesktop(app, out, version) {
+export function copyDesktop(app, out, version, gen) {
   const {main,web,read} = verifiedArchive(app, version)
   // WKWebView and WebView2 use the same release tree. Leave Electron startup and export to the host.
   const excluded = new Set(['META-INF','js/diagramly','export3.html','js/export-init.js','js/export.js','export-fonts.css'])
@@ -29,8 +29,10 @@ export function copyDesktop(app, out, version) {
   assert.equal(createHash('sha256').update(keys).digest('hex'),
     'cad967fa39492d8e96665321c0568c487b8c319bc163d26274da7e3484c30457',
     'Review changes to the upstream company configuration allowlist')
-  mkdirSync('src-tauri/gen',{recursive:true})
-  writeFileSync('src-tauri/gen/editor-keys.txt',keys)
+  if (gen) {
+    mkdirSync(gen,{recursive:true})
+    writeFileSync(join(gen,'editor-keys.txt'),keys)
+  }
   return {
     mainProcess:script(main,'electron.js'),
     windowBounds:script(main,'window-bounds.js'),

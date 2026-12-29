@@ -98,9 +98,11 @@ to verify draft recovery. It substitutes file pickers and close confirmations.
 
 ## Windows checks for both hosts
 
-On the migration branch, prepare the editor assets and install the Windows GNU target and MinGW-w64. Run `npm run check:windows` from the repository root. It checks both Cargo manifests with `--locked --all-targets` and skips installer resources for the Tauri check. A failure in either host fails the command.
+On the migration branch, prepare the editor assets and install the Windows GNU target and MinGW-w64. Run `npm run check:windows` from the repository root. It checks both hosts and both MCP client configurations with `--locked --all-targets`. The Tauri check skips installer resources. Any failed check fails the command.
 
-For each migration step, verify linking and run the affected tests on both a Mac and a Windows x64 desktop. Record the compiler checks, test runs and actual export results separately. See the [standalone CLI instructions](src-native/README.md) for the WebView2 runtime checks.
+To check the [standalone build](docs/native.md#check-a-standalone-build), run `node tests/native-standalone.mjs`. This prepares assets and checks the native programs in a temporary copy without `src-tauri/`.
+
+For each migration step, verify linking and run the affected tests on both a Mac and a Windows x64 desktop. Record the compiler checks, test runs and actual export results separately. See the [standalone CLI instructions](docs/native.md) for the WebView2 runtime checks.
 
 ## Windows x64 installer on Windows
 

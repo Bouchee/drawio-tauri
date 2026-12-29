@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm'
 
 const source = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
 const host = source('bridge/host.js')
-const ipc = source('src-native/src/ipc.js')
+const ipc = source('src/editor/ipc.js')
 const desktop = source('bridge/desktop.js')
 
 function page(fallback = false) {
