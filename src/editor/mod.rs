@@ -279,7 +279,14 @@ impl Desktop<'_> {
             .with_title("draw.io")
             .with_inner_size(tao::dpi::LogicalSize::new(1200, 800))
             .build(target)?;
-        let view = open_view(&window, self.root, None, key, &self.proxy)?;
+        let view = open_view(
+            &window,
+            self.root,
+            None,
+            files.has_pending_file(),
+            key,
+            &self.proxy,
+        )?;
         #[cfg(windows)]
         {
             use tao::platform::windows::WindowExtWindows;

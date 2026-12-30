@@ -11,6 +11,7 @@ ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
             App.main(window.desktopReady, () => new HeadlessEditorUi());
         } else {
             window.installDesktopFiles();
+            if (window.nativePreview) window.installDeferredPalettes();
             App.main(window.desktopReady);
         }`)
   replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;

@@ -279,6 +279,7 @@ fn open_view(
     window: &Window,
     root: &Path,
     cli_init: Option<String>,
+    initial_file: bool,
     index: usize,
     proxy: &ipc::Proxy,
 ) -> Result<WebView> {
@@ -290,7 +291,7 @@ fn open_view(
         Some(init) => (ENTRY.to_owned(), init),
         None => (
             ENTRY.replace("noSaveBtn=0", "noSaveBtn=0&drafts=0"),
-            "window.nativePreview=true".into(),
+            format!("window.nativePreview=true;window.nativeOpenPending={initial_file}"),
         ),
     };
     // Keep Fusion preferences across editor launches. Export jobs use private sessions.
@@ -411,7 +412,7 @@ impl Page {
         if std::env::var_os("DRAWIO_PROFILE").is_some() {
             init.push_str(";window.cliProfile={init:Date.now()}")
         }
-        let view = open_view(window, root, Some(init), index, proxy)?;
+        let view = open_view(window, root, Some(init), false, index, proxy)?;
         Ok(Self {
             view,
             page_id: index,

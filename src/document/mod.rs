@@ -253,6 +253,10 @@ impl Files {
         Ok(windows)
     }
 
+    pub fn has_pending_file(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn ready(&mut self) -> Value {
         json!({"entry":self.pending.take(),"copy":self.copy.take(),"draft":self.restored.take()})
     }

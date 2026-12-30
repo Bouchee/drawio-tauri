@@ -8,6 +8,16 @@ import {deflateRawSync} from 'node:zlib'
 
 function exercise({stage,name,label}) {
   const ready = window.desktopReady
+  const loads = []
+  const install = window.installDesktopFiles
+  window.installDesktopFiles = () => {
+    install()
+    const loaded = App.prototype.fileLoaded
+    App.prototype.fileLoaded = function(file,...args) {
+      loads.push(file?.fileHandle?.name || 'blank')
+      return loaded.call(this,file,...args)
+    }
+  }
   const {invoke} = window.desktop
   const check = (ok,step) => { if (!ok) throw Error(step) }
   const waitFor = async (test,step) => {
@@ -47,7 +57,17 @@ function exercise({stage,name,label}) {
       check(await ui.saveFile(as),'save '+expected)
       check(!file().isModified() && handle()?.name === expected, 'wrong binding '+expected)
     }
+    if (stage === 'fallback') {
+      let errors = 0
+      ui.handleError = (error,title,done) => { errors++; done?.() }
+      await waitFor(() => window.testOpened && file() && graph.isEnabled(),'usable fallback')
+      check(errors === 1 && loads.join() === 'blank' && !handle() && !first(),'invalid fallback '+loads)
+      await ui.actions.get('open').funct()
+      await waitFor(() => first()?.value === '压缩','open after error')
+      return
+    }
     await waitFor(() => file() && (!name || (window.testOpened && handle()?.name === name)),'load '+name)
+    check(loads.length === 1 && loads[0] === (name || 'blank'),'initial loads '+loads)
     ui.editor.autosave = false
     if (label) {
       await waitFor(() => first()?.value === label && graph.container.textContent.includes(label),'label '+label)
@@ -83,6 +103,11 @@ function exercise({stage,name,label}) {
       }
       edit('副本更新')
       check(!await ui.saveFile(false) && file().isModified() && first().value === '后续修改','late edit lost')
+    } else if (stage === 'undo') {
+      const original = file()
+      edit('撤销')
+      ui.actions.get('undo').funct()
+      check(file() === original && first().value === label,'first undo replaced file')
     } else if (stage === 'open') {
       const original = file()
       await ui.actions.get('open').funct()
@@ -159,6 +184,8 @@ try {
   mkdirSync(path('.$占用.drawio.bkp'))
   writeFileSync(path('损坏.drawio'),'')
   writeFileSync(path('压缩.xml'),compressed)
+  run('undo','压缩.xml','压缩')
+  run('fallback','损坏.drawio',null,['压缩.xml'])
   run('create',null,null,[null,'项目 图纸.drawio',null,'占用.drawio','副本.drawio'])
   assert.equal(read('占用.drawio').toString(),initial)
   assert.ok(read('.$项目 图纸.drawio.bkp').length > 0)

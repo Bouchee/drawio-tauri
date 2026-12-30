@@ -550,5 +550,15 @@
         }))
       }, 2000)
     }).catch(error => ui.showError(mxResources.get('errorLoadingFile'), String(error), mxResources.get('ok')))
+      .finally(() => {
+        // Open may return without a file after a cancelled recovery or a read error.
+        const create = ui.desktopBlank
+        if (!create) return
+        delete ui.desktopBlank
+        if (!ui.getCurrentFile()) {
+          create()
+          liveReady = true
+        }
+      })
   }
 })()
