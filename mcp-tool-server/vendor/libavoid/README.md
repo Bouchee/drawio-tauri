@@ -63,8 +63,9 @@ cp package/LICENSE              vendor/libavoid/LICENSE
 drawio-dev (`cp ../drawio-dev/src/main/webapp/js/libavoid-js/libavoid-routing.js
 vendor/libavoid/`).
 
-**An update never changes an existing diagram** (the repository's `AGENTS.md`,
-"Existing diagrams keep their routes"). What is new in the core has to be
+**An update never changes a diagram that was output** (the repository's
+`AGENTS.md`, "Diagrams that were output keep their drawing"): the app server's
+viewer routes old chats with this core each time they are opened. What is new in the core has to be
 behind an option of `computeRoutes` that is off by default; the passes here
 switch it on only for edges with a new number of `edgeVersion`. So before the
 copy is committed, run with the new core:
@@ -81,7 +82,9 @@ The recorded diagrams are few, so also compare the core that is on the CDN now
 with the new one over the 1,299 diagrams of the fixed set, 579 of them real:
 
 ```sh
-# in the repository's root, about a minute; exits with 0 only without a difference
+# in the repository's root, after npm ci in mcp-app-server/, with the whole git
+# history and Chrome; exits with 0 only without a difference in either server,
+# for edges without an edgeVersion and with each released one
 node release-check/check.mjs core <drawio-dev>/src/main/webapp/js/libavoid-js/libavoid-routing.js
 ```
 
@@ -90,13 +93,15 @@ in drawio-dev first, before the draw.io release that ships it, since both
 servers load the released core from the CDN without a release here. Without
 `LIBAVOID_PATH` the browser test checks the core that is on the CDN.
 
-This copy is the one `@drawio/mcp` 1.15.3 shipped. The core of drawio-dev
-`c2ea522660` (23 December 2026) is not taken over: it routes a page with more
-than 50 lines in another way (`maxUnifyingEdges`), which moved lines in 17 of
-1,299 diagrams compared, all of them draw.io templates and examples. Generated
-diagrams don't show it unless they are that large, so compare real ones too; the
-recorded "more than 50 lines" is one of them, reduced to plain boxes. The core
-on the CDN has that change, so this holds for where the CDN can't be reached.
+This copy is the core of drawio-dev's `dev` at `0eb30184b0` (29 December 2026,
+blob `162d613ead`). What it can do beyond the core on the CDN that day is behind
+options that the passes here don't set, and both route the 1,299 diagrams alike.
+Up to then the copy was the one `@drawio/mcp` 1.15.3 shipped, which routes a page
+with more than 50 lines in another way (`maxUnifyingEdges`): where the CDN can't
+be reached, such a page now gets the routes that everybody else already got (17
+of the 1,299 differ, all draw.io templates and examples). That is for diagrams
+routed for the first time only. Files that were output stay as they are with
+either copy, also when they are routed again.
 
 The checks for numbers that aren't finite or are out of range are in
 `src/libavoid-pass.js`, the time limit in `src/libavoid-time-limit.js`, so that
