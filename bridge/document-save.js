@@ -31,7 +31,7 @@ window.installDocumentSave = (ui, drafts) => {
       }
     }
     try {
-      ui.editor.graph.stopEditing(false)
+      if (ui.editor.graph.isEditing()) ui.editor.graph.stopEditing(false)
       if (file.savingFile) {
         const finished = await new Promise(resolve => {
           const timeout = setTimeout(() => resolve(false),3 * ui.timeout)
@@ -63,7 +63,8 @@ window.installDocumentSave = (ui, drafts) => {
       const saved = await new Promise((resolve,reject) => {
         if (!ui.spinner.spin(document.body,mxResources.get('saving'),reject,3 * ui.timeout)) return resolve(false)
         started = true
-        ui.clearStatus()
+        // Keep the unsaved indicator until the write succeeds. Clear any earlier error on retry.
+        if (target || !file.isModified() || ui.getSimpleFileStateText?.() !== mxResources.get('notSaved')) ui.clearStatus()
         if (target) {
           const {fileHandle,desc:oldDesc,title,mode,invalidFileHandle,editable,inConflictState} = file
           previous = {fileHandle,desc:oldDesc,title,mode,invalidFileHandle,editable,inConflictState}

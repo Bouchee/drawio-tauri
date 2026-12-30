@@ -1,3 +1,4 @@
+mod html;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
 use serde::Serialize;
@@ -204,6 +205,8 @@ impl Job {
     }
 }
 struct Batch {
+    #[cfg(target_os = "macos")]
+    pdf: Option<super::export::PdfSession>,
     args: Args,
     queue: VecDeque<Job>,
     index: usize,
@@ -342,11 +345,46 @@ impl Batch {
             queue,
             index: 0,
             window_index: 0,
+            #[cfg(target_os = "macos")]
+            pdf: None,
             failed: false,
         })
     }
 }
 type Work = Mutex<Batch>;
+
+#[cfg(target_os = "macos")]
+pub(super) fn with_pdf_session<T>(
+    window: &WebviewWindow,
+    job_id: Option<usize>,
+    update: impl FnOnce(&mut super::export::PdfSession) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let Some(state) = window.try_state::<Work>() else {
+        // An editor always captures with a new view.
+        return job_id
+            .is_none()
+            .then_some(None)
+            .ok_or_else(|| "Expired job".into());
+    };
+    let mut batch = state.lock().unwrap();
+    if !batch.current_pdf(window.label(), job_id) {
+        return Err("Expired job".into());
+    }
+    update(batch.pdf.as_mut().ok_or("No active PDF job")?).map(Some)
+}
+
+#[cfg(windows)]
+pub(super) fn allows_pdf_capture(window: &WebviewWindow, job_id: Option<usize>) -> bool {
+    let Some(state) = window.try_state::<Work>() else {
+        return job_id.is_none()
+            && window
+                .try_state::<super::Store>()
+                .is_some_and(|store| super::editor_ready(&store, window.label()));
+    };
+    let batch = state.lock().unwrap();
+    batch.current_pdf(window.label(), job_id)
+}
+
 #[tauri::command]
 fn cli_job(
     window: WebviewWindow,
@@ -360,6 +398,10 @@ fn cli_job(
     mark("job");
     let job = batch.queue.front().ok_or("No job")?;
     let mut value = serde_json::to_value(&batch.args.options).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if batch.args.options.format == "pdf" {
+        value["pdfBatch"] = super::export::pdf_batch();
+    }
     value["name"] = job
         .input
         .file_name()
@@ -374,6 +416,11 @@ fn cli_job(
     value["data"] = STANDARD
         .encode(fs::read(&job.input).map_err(|e| e.to_string())?)
         .into();
+    #[cfg(target_os = "macos")]
+    if batch.args.options.format == "pdf" {
+        let mut batch = batch;
+        batch.pdf.get_or_insert_default();
+    }
     mark("read");
     Ok(value)
 }
@@ -384,12 +431,21 @@ fn write(job: &Job, data: String, args: &Args) -> io::Result<PathBuf> {
     } else {
         STANDARD.decode(data).map_err(io::Error::other)?
     };
+    write_bytes(job, &bytes, args)
+}
+
+fn write_bytes(job: &Job, bytes: &[u8], args: &Args) -> io::Result<PathBuf> {
     if bytes.is_empty() {
         return Err(invalid("Empty export"));
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(job.output.parent().unwrap())?;
+    // A batch subdirectory can be redirected while the page is rendering.
+    let parent = job.output.parent().unwrap();
+    if parent.canonicalize()? != parent {
+        return Err(invalid("Refusing redirected output directory"));
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     mark("decoded");
-    tmp.write_all(&bytes)?;
+    tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     let output = job.output_path(args.check)?;
     if identity(&output)? != job.existing {
@@ -409,6 +465,7 @@ async fn cli_done(
     data: Option<String>,
     error: Option<String>,
     profile: Option<serde_json::Value>,
+    reuse: Option<bool>,
 ) -> Option<usize> {
     if let Some(p) = profile {
         if std::env::var_os("DRAWIO_PROFILE").is_some() {
@@ -420,6 +477,7 @@ async fn cli_done(
         window.label(),
         job_id,
         data.ok_or_else(|| error.unwrap_or_else(|| "No output".into())),
+        reuse,
     )
 }
 #[derive(Debug, PartialEq)]
@@ -434,18 +492,40 @@ impl Batch {
         id == self.index && label == format!("cli-{}", self.window_index) && !self.queue.is_empty()
     }
 
-    fn complete(&mut self, label: &str, id: usize, result: Result<String, String>) -> Advance {
+    fn current_pdf(&self, label: &str, job_id: Option<usize>) -> bool {
+        // A legacy bridge without a job id can only capture the first file in this window.
+        self.args.options.format == "pdf"
+            && self.current(label, job_id.unwrap_or(self.window_index))
+    }
+
+    fn complete(
+        &mut self,
+        label: &str,
+        id: usize,
+        result: Result<String, String>,
+        reuse: Option<bool>,
+    ) -> Advance {
         // Both delayed IPC and timers can outlive a job in a reused window.
         if !self.current(label, id) {
             return Advance::Ignore;
         }
+        #[cfg(target_os = "macos")]
+        let result = if self
+            .pdf
+            .as_ref()
+            .is_some_and(super::export::PdfSession::cancel)
+        {
+            result.and(Err("PDF capture in progress".into()))
+        } else {
+            result
+        };
         let job = self.queue.pop_front().unwrap();
         self.index += 1;
         let reuse = match result.and_then(|s| write(&job, s, &self.args).map_err(|e| e.to_string()))
         {
             Ok(output) => {
                 println!("{} -> {}", job.input.display(), output.display());
-                self.args.options.format == "svg"
+                reuse.unwrap_or(self.args.options.format == "svg")
                     && job.native_diagram()
                     && self.queue.front().is_some_and(Job::native_diagram)
             }
@@ -470,18 +550,25 @@ fn finish(
     label: &str,
     job_id: usize,
     result: Result<String, String>,
+    reuse: Option<bool>,
 ) -> Option<usize> {
     let state = app.state::<Work>();
     let mut batch = state.lock().unwrap();
-    match batch.complete(label, job_id, result) {
-        Advance::Ignore => return None,
-        Advance::Reuse(next) => {
-            arm_timeout(app, label, next, batch.args.timeout);
-            return Some(next);
-        }
-        Advance::Restart => {}
+    let advance = batch.complete(label, job_id, result, reuse);
+    if advance == Advance::Ignore {
+        return None;
     }
+    #[cfg(target_os = "macos")]
+    let retired = batch.pdf.take();
+    let timeout = batch.args.timeout;
     drop(batch);
+    // Releasing a cached WKWebView can synchronously wait for the main thread.
+    #[cfg(target_os = "macos")]
+    drop(retired);
+    if let Advance::Reuse(next) = advance {
+        arm_timeout(app, label, next, timeout);
+        return Some(next);
+    }
     start(app);
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.destroy();
@@ -529,7 +616,7 @@ fn arm_timeout(app: &tauri::AppHandle, label: &str, index: usize, timeout: u64) 
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(timeout)).await;
-            finish(&app, &label, index, Err("Export timed out".into()));
+            finish(&app, &label, index, Err("Export timed out".into()), None);
         });
     }
 }
@@ -538,8 +625,12 @@ pub fn run(
     context: tauri::Context<tauri::Wry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     mark("context");
-    let batch = Batch::plan(args)?;
+    let mut batch = Batch::plan(args)?;
+    batch.failed = html::write_ready(&mut batch)?;
     if batch.queue.is_empty() {
+        if batch.failed {
+            return Err("HTML export failed".into());
+        }
         return Ok(());
     }
     tauri::Builder::default()

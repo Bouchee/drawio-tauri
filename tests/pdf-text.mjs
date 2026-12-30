@@ -1,9 +1,12 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {runInNewContext} from 'node:vm'
+import {compileFunction, runInNewContext} from 'node:vm'
+import * as PDFLib from '@cantoo/pdf-lib'
 
-const original = runInNewContext(readFileSync(new URL('../bridge/pdf-text.js', import.meta.url), 'utf8') + '\noriginalRuns')
+const source = readFileSync(new URL('../bridge/pdf-text.js', import.meta.url), 'utf8')
+const repair = runInNewContext(source + '\nrestoreSearchText', {PDFLib, Uint8Array})
+const original = runInNewContext(source + '\noriginalRuns')
 test('preserves intentional radicals in the same label and across text runs', () => {
   assert.deepEqual(original(['轴⻮','⻮ 轮','⻮页'], ['轴齿⻮ 轮', '⻮页']), ['轴齿','⻮ 轮','⻮页'])
   assert.deepEqual(original(['门⻢甲','第⻚'], ['门马甲','第页']), ['门马甲','第页'])
@@ -11,4 +14,320 @@ test('preserves intentional radicals in the same label and across text runs', ()
 test('leaves ambiguous or incomplete labels alone', () => {
   assert.deepEqual(original(['⻮轮','⻮轮'], ['齿轮','⻮轮']), ['⻮轮','⻮轮'])
   assert.deepEqual(original(['⻮轮'], ['齿轮轴']), ['⻮轮'])
+  assert.deepEqual(original(['⻮轮'], ['车轮','⻮轮机']), ['⻮轮'])
+  assert.deepEqual(original(['⽂'], ['文','⽂学']), ['⽂'])
+  assert.deepEqual(original(['⻮','轮'],['⻮','轮','齿轮']),['⻮','轮'])
+})
+
+test('repairs unambiguous Quartz and WebView2 glyphs outside the codespace definition', async () => {
+  for (const [printed, labels, expected, single] of [
+    ['!"', ['中文'], '中文'],
+    ['!"', ['中文'], '中文', true],
+    ['!""', ['中文⽂'], '中⽂⽂'],
+    ['!"', ['中文','⽂'], '中⽂'],
+    ['!"', ['中门'], '中⽂']
+  ]) {
+    const pdf = await PDFLib.PDFDocument.create()
+    const page = pdf.addPage().node
+    const ctx = pdf.context
+    const ToUnicode = ctx.register(ctx.flateStream(`begincmap
+2 begincodespacerange
+<00><FF>
+<0000> <2F42>
+endcodespacerange
+${single ? '2 beginbfchar\n<21> <4E2D>\n<22> <2F42>\nendbfchar' : `2 beginbfrange
+<21><21><4e2d>
+<22><22><2f42>
+endbfrange`}
+endcmap`))
+    const font = ctx.obj({Type:'Font',Subtype:'Type1',BaseFont:'Helvetica',ToUnicode})
+    page.setFontDictionary(PDFLib.PDFName.of('F1'), ctx.register(font))
+    page.addContentStream(ctx.register(ctx.flateStream('BT /F1 12 Tf ('+printed+') Tj ET')))
+    repair(pdf, labels)
+    const map = font.lookup(PDFLib.PDFName.of('ToUnicode'))
+    assert.match(PDFLib.arrayAsString(PDFLib.decodePDFRawStream(map).decode()), /<0000> <2F42>/)
+    const saved = await PDFLib.PDFDocument.load(await pdf.save())
+    const text = PDFLib.extractPageContents(saved.getPage(0).node).find(item => item.kind==='text')
+    assert.equal(text.getText(), expected)
+  }
+})
+
+test('matches whole labels independently of drawing order and repeated occurrences', () => {
+  for (const [runs,labels] of [
+    [['中⽂'],['中文']],
+    [['中⽂件'],['中文件']],
+    [['中⽂、测试'],['中文、测试']],
+    [['中⽂','中⽂'],['中文','中文']],
+    [['⽂'],['文']],
+    [['⼈⼯'],['人工']],
+    [['⻮轮'],['齿轮']]
+  ]) assert.deepEqual(original(runs,labels),labels)
+  assert.deepEqual(original(['⽊材','A⼈','⽊材'],['A人','木材','木材']), ['木材','A人','木材'])
+  assert.deepEqual(original(['⽂','⽂'],['文','⽂']),['⽂','⽂'])
+})
+
+test('a repeated label cannot override a competing reading from another sheet', () => {
+  const printed = ['⻮轮','⻋轮','旁注']
+  const labels = ['车轮','齿轮','齿轮']
+  assert.deepEqual(original(printed,labels),printed)
+  assert.deepEqual(original(printed,labels.reverse()),printed)
+})
+
+async function roundTrip(body,labels) {
+  const pdf = await PDFLib.PDFDocument.create()
+  const page = pdf.addPage().node
+  const ctx = pdf.context
+  for (const [id,subtype,range,mappings] of [
+    ['F1','Type1','<00><FF>',['<28> <2EEE>','<29> <8F6E>','<30> <2EEE8F6E>','<20> <0020>','<45> <0045>','<54> <0054>']],
+    ['F2','Type0','<0000><FFFF>',['<0128> <2EEE>','<0129> <8F6E>']]
+  ]) {
+    const ToUnicode = ctx.register(ctx.flateStream('begincmap\n1 begincodespacerange\n'+range+
+      '\nendcodespacerange\n'+mappings.length+' beginbfchar\n'+mappings.join('\n')+'\nendbfchar\nendcmap'))
+    const font = ctx.obj({Type:'Font',Subtype:subtype,BaseFont:'Helvetica',ToUnicode})
+    if (subtype==='Type0') font.set(PDFLib.PDFName.of('Encoding'),PDFLib.PDFName.of('Identity-H'))
+    page.setFontDictionary(PDFLib.PDFName.of(id),ctx.register(font))
+  }
+  page.addContentStream(ctx.register(ctx.flateStream(body)))
+  repair(pdf,labels)
+  const saved = await PDFLib.PDFDocument.load(await pdf.save())
+  const node = saved.getPage(0).node
+  const stream = saved.context.lookup(node.Contents().asArray()[0])
+  return PDFLib.decodePDFRawStream(stream).decode()
+}
+
+test('marks individual glyphs without changing drawing bytes, font switches or spacing', async () => {
+  const labels = ['齿轮','齿轮']
+  const bytes = await roundTrip('BT /F1 12 Tf (\\050\\)) Tj /F2 11 Tf [<0128> -38.5 <0129>] TJ ET',labels)
+  const events = PDFLib.parseContentStream(bytes).flatMap(({name,args}) => {
+    if (name==='Tf') return [args[0].value,args[1]]
+    if (name==='BDC') return [PDFLib.PDFHexString.of(Buffer.from(args[1].ActualText.bytes).toString('hex')).decodeText()]
+    if (name==='Tj' || name==='TJ') return args.flat().map(v=>typeof v==='number' ? v : Buffer.from(v.bytes).toString('hex'))
+    return [name]
+  })
+  assert.deepEqual(events,['BT','F1',12,'齿','28','EMC','29','F2',11,'齿','0128','EMC',-38.5,'0129','ET'])
+})
+
+test('leaves unsafe text boundaries, existing marks and multi-character codes intact', async () => {
+  for (const body of ['BT /F1 12 Tf (0) Tj ET','BT /F1 12 Tf ( ET ()) Tj ET',
+    'BT /F1 12 Tf /Span << /ActualText <FEFF9F7F> >> BDC <28> Tj EMC <29> Tj ET']) {
+    assert.equal(PDFLib.arrayAsString(await roundTrip(body,['齿轮'])),body)
+  }
+})
+
+test('matches whole labels across font runs and on separate sheets', () => {
+  const labels = Array.from({length:500}, (_, i) => '齿轮0-'+i)
+  const printed = labels.flatMap((_, i) => ['⻮轮', '0-'+i])
+  const restored = labels.flatMap((_, i) => ['齿轮', '0-'+i])
+  assert.deepEqual(original(printed,labels),restored)
+  assert.deepEqual(original(printed.slice(0,20),labels),restored.slice(0,20))
+  assert.deepEqual(original(['⻮轮','0-1'], ['齿轮0-1','车轮0-1','旁注']), ['⻮轮','0-1'])
+  assert.deepEqual(original(['⻮轮','0-10'], ['齿轮0-1','旁注']), ['⻮轮','0-10'])
+  assert.deepEqual(original(['⻮轮'], ['齿轮','⻮轮轴']), ['⻮轮'])
+})
+
+test('ignores empty WebView2 text objects without shifting the next glyph', async () => {
+  const body = 'BT\nET\nBT /F1 12 Tf <2829> Tj ET\nBT ET'
+  const marked = PDFLib.arrayAsString(await roundTrip(body,['齿轮']))
+  assert.match(marked, /^BT\nET\nBT .*ActualText <FEFF9F7F>/)
+  assert.ok(marked.endsWith('ET\nBT ET'))
+})
+
+test('a clipped longer label can veto a complete run with a different reading', () => {
+  assert.deepEqual(original(['⻮轮'], ['车轮','齿轮轴']), ['⻮轮'])
+  assert.deepEqual(original(['⻮轮','0-1'], ['车轮0-1','齿轮0-11']), ['⻮轮','0-1'])
+  assert.deepEqual(original(['轮⻮'], ['轮车','轴轮齿']), ['轮⻮'])
+})
+
+// Run the actual export entry point. PDFLib checks that arrays belong to its realm.
+const exportsJs = readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8')
+const install = compileFunction(source+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources'])
+async function exportSheets(items, invoke, pdfBatch, editor) {
+  const desktopCli = !editor
+  const invokeBytes = async (...args) => (await invoke(...args)).buffer
+  const window = {desktopCli,PDFLib,__TAURI__:{core:{invoke:invokeBytes}}}
+  const xml = '<mxfile/>'
+  const mxUtils = {getXml:root=>root.xml,
+    parseXml:()=>({documentElement:{xml,setAttribute(){},removeAttribute(){}}})}
+  install(window,PDFLib,{webpSupported:true},mxUtils,{isPageLink:Boolean},{fonts:{}},{get:key=>key})
+  const ui = {
+    desktopPdfBatch:editor?.pdfBatch, desktopPdfSeries:editor?.pdfSeries,
+    showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>xml, updatePageRoot(){},
+    editor:{addFontCss(){},convertImages:(_,done)=>done()},
+    getPagesForNode:()=>items.map(({svg})=>({getId:()=>svg,getName:()=>svg})),
+    createPageGraph(_,i) {
+      const {svg,label='⽂',width=100,link,note} = items[i]
+      const size = {width,height:200}
+      const root = {xml:svg,setAttribute(){},getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
+        querySelectorAll:()=>[{textContent:label}]}
+      const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20})}
+      return {container:{remove(){}},pageFormat:size,pageScale:1,hasPendingOutlines:()=>false,
+        getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
+        getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
+    }
+  }
+  window.installExports(ui)
+  return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch,jobId:desktopCli ? 0 : undefined})
+}
+
+async function sharedFontPages(count, lastWidth = 100) {
+  const pdf = await PDFLib.PDFDocument.create()
+  const ctx = pdf.context
+  const ToUnicode = ctx.register(ctx.flateStream('begincmap\n1 begincodespacerange\n<00><ff>\n'+
+    'endcodespacerange\n1 beginbfchar\n<22> <2F42>\nendbfchar\nendcmap'))
+  const font = ctx.register(ctx.obj({Type:'Font',Subtype:'Type1',BaseFont:'Helvetica',ToUnicode}))
+  for (let i=0;i<count;i++) {
+    const page = pdf.addPage([i===count-1 ? lastWidth : 100,200]).node
+    page.setFontDictionary(PDFLib.PDFName.of('F'),font)
+    page.addContentStream(ctx.register(ctx.flateStream('BT /F 12 Tf <22> Tj ET')))
+  }
+  return pdf.save()
+}
+
+test('only CLI jobs bypass the PDF writer timer, including job zero', async t => {
+  const sheet = await sharedFontPages(1)
+  const save = t.mock.method(PDFLib.PDFDocument.prototype,'save')
+  const items = [{svg:'a'}]
+  await exportSheets(items,()=>sheet)
+  await exportSheets(items,()=>sheet,null,{})
+  assert.deepEqual(save.mock.calls.map(call=>call.arguments[0].objectsPerTick),[Infinity,undefined])
+})
+
+test('one print can share a font without changing the intended radical on the next sheet', async () => {
+  const items = [{svg:'a',label:'文',link:'b'},{svg:'b',label:'⽂',note:'批注'}]
+  const bytes = await exportSheets(items, (command,args) => {
+    assert.equal(command,'capture_pdf')
+    assert.deepEqual(args,{svg:'a',jobId:0,width:100,height:200,transparent:false,following:['b']})
+    return sharedFontPages(2)
+  }, {sheets:2,bytes:2})
+  const pdf = await PDFLib.PDFDocument.load(bytes)
+  const pages = pdf.getPages()
+  assert.deepEqual(pages.map(page=>PDFLib.extractPageContents(page.node).find(c=>c.kind==='text').getText()),['文','⽂'])
+  assert.deepEqual(pages.map(page=>page.node.Contents().asArray().some(ref=>{
+    const stream = pdf.context.lookup(ref)
+    return stream instanceof PDFLib.PDFRawStream &&
+      PDFLib.arrayAsString(PDFLib.decodePDFRawStream(stream).decode()).includes('/ActualText <FEFF6587>')
+  })),[true,false])
+  const streams = pdf.context.enumerateIndirectObjects().filter(([,obj])=>obj instanceof PDFLib.PDFRawStream)
+  assert.equal(streams.filter(([,s])=>PDFLib.arrayAsString(PDFLib.decodePDFRawStream(s).decode())
+    .includes('BT /F 12 Tf')).length,2,'superseded text stream in final PDF')
+  const annotation = index => pages[index].node.Annots().lookup(0)
+  assert.equal(annotation(0).lookup(PDFLib.PDFName.of('Dest')).get(0),pages[1].ref)
+  assert.equal(annotation(1).lookup(PDFLib.PDFName.of('Contents')).decodeText(),'批注')
+  assert.equal(decodeURIComponent(pdf.getSubject()),'<mxfile/>')
+})
+
+test('groups stay ordered and respect paper, UTF-8 bytes, sheet limits and single-page hosts', async () => {
+  const items = ['a','b','c','d','文','字','图','123456'].map((svg,i)=>({svg,width:i<3 ? 100 : 200}))
+  const groups = []
+  const capture = (_, {svg,following=[]}) => {
+    groups.push(svg+following.join(''))
+    return sharedFontPages(1+following.length)
+  }
+  const limit = {sheets:2,bytes:5}
+  const pdf = await PDFLib.PDFDocument.load(await exportSheets(items,capture,limit))
+  assert.deepEqual(groups,['ab','c','d文','字','图','123456'])
+  assert.deepEqual(pdf.getPages().map(p=>p.getWidth()),[72,72,72,144,144,144,144,144])
+  groups.length = 0
+  await exportSheets(items.slice(0,2),capture,undefined)
+  await exportSheets(items.slice(0,2),capture,limit,{})
+  await exportSheets(items.slice(0,2).map(item=>({...item,width:1})),capture,limit)
+  await assert.rejects(exportSheets([{svg:'a',width:0},{svg:'b',width:0}],capture,limit),/drawingTooLarge/)
+  assert.deepEqual(groups,['a','b','a','b','a','b'])
+})
+
+test('the editor uses only the host limits and retries incomplete groups from the first missing sheet', async () => {
+  const groups = []
+  const items = ['a','b','c','d'].map((svg,i)=>({svg,label:i%2 ? '⽂' : '文'}))
+  const bytes = await exportSheets(items, (_, {svg,following=[],jobId}) => {
+    assert.equal(jobId,undefined)
+    groups.push(svg+following.join(''))
+    return sharedFontPages(groups.length===2 ? 1 : 1+following.length)
+  }, {sheets:4,bytes:100}, {pdfBatch:{sheets:2,bytes:2}})
+  assert.deepEqual(groups,['ab','cd','c','d'])
+  const pdf = await PDFLib.PDFDocument.load(bytes)
+  assert.equal(decodeURIComponent(pdf.getSubject()),'<mxfile/>')
+  assert.deepEqual(pdf.getPages().map(page=>PDFLib.extractPageContents(page.node).find(c=>c.kind==='text').getText()),
+    ['文','⽂','文','⽂'])
+})
+
+test('retries unexpected page counts without duplicating sheets or swallowing a timeout', async () => {
+  const items = ['a','b','c','d','e'].map(svg=>({svg}))
+  const limit = {sheets:2,bytes:2}
+  for (const invalid of [[3],[2,0],[2,110]]) {
+    const groups = []
+    const bytes = await exportSheets(items, (_, {svg,following=[]}) => {
+      groups.push(svg+following.join(''))
+      return groups.length === 2 ? sharedFontPages(...invalid) : sharedFontPages(1+following.length)
+    },limit)
+    assert.deepEqual(groups,['ab','cd','c','d','e'])
+    assert.equal((await PDFLib.PDFDocument.load(bytes)).getPageCount(),5)
+  }
+  await assert.rejects(exportSheets(items,()=>sharedFontPages(2),limit), /Unexpected PDF sheet count/)
+  await assert.rejects(exportSheets(items,()=>sharedFontPages(1,0),limit), /Invalid PDF page dimensions/)
+  let calls = 0
+  await assert.rejects(exportSheets(items,()=>{ calls++; throw Error('timeout') },limit),/timeout/)
+  assert.equal(calls,1)
+})
+
+function seriesPacket(...sheets) {
+  const bytes = new Uint8Array(sheets.reduce((n,p)=>n+4+p.length,0))
+  let at = 0
+  for (const pdf of sheets) {
+    new DataView(bytes.buffer).setUint32(at,pdf.length,true)
+    bytes.set(pdf,at+4)
+    at += pdf.length+4
+  }
+  return bytes
+}
+
+test('one desktop WebKit request preserves independent sheet labels, links, notes and editable data', async () => {
+  const items = [{svg:'a',label:'文',link:'b'},{svg:'b',label:'⽂',note:'批注'},{svg:'c',width:140}]
+  const single = await sharedFontPages(1)
+  const requests = []
+  const bytes = await exportSheets(items, (command,args) => {
+    assert.equal(command,'capture_pdf')
+    assert.equal(args.jobId,undefined)
+    requests.push(args.svg+(args.following || []).join(''))
+    return args.following ? seriesPacket(single,single) : single
+  }, undefined, {pdfSeries:{series:true,sheets:8,bytes:8192}})
+  assert.deepEqual(requests,['ab','c'])
+  const pdf = await PDFLib.PDFDocument.load(bytes)
+  assert.equal(decodeURIComponent(pdf.getSubject()),'<mxfile/>')
+  const pages = pdf.getPages()
+  assert.deepEqual(pages.map(p=>PDFLib.extractPageContents(p.node).find(c=>c.kind==='text').getText()), ['文','⽂','⽂'])
+  assert.deepEqual(pages.map(p=>p.getWidth()),[72,72,100.8])
+  const annotation = i=>pages[i].node.Annots().lookup(0)
+  assert.equal(annotation(0).lookup(PDFLib.PDFName.of('Dest')).get(0),pages[1].ref)
+  assert.equal(annotation(1).lookup(PDFLib.PDFName.of('Contents')).decodeText(),'批注')
+})
+
+test('WebKit reply limit falls back without retrying malformed pages, closed windows or timeouts', async () => {
+  const items = ['a','b'].map(svg=>({svg}))
+  const limit = {series:true,sheets:8,bytes:8192}
+  const single = await sharedFontPages(1)
+  const requests = []
+  const capture = (_,args)=>{
+    requests.push(args.svg+(args.following || []).join(''))
+    return args.following ? new Uint8Array(0) : single
+  }
+  await exportSheets(items,capture,undefined,{pdfSeries:limit})
+  await exportSheets(items,capture,undefined,{pdfSeries:limit,embed:false})
+  await exportSheets(items,capture,limit)
+  await exportSheets(items,capture,null,{pdfBatch:limit})
+  assert.deepEqual(requests,['ab','a','b','a','b','a','b','a','b'])
+  const multi = await sharedFontPages(2)
+  const invalid = await sharedFontPages(1,0)
+  const wrongPaper = await sharedFontPages(1,110)
+  for (const bad of [seriesPacket(single),seriesPacket(single,single,single),new Uint8Array(5),
+    new Uint8Array(limit.bytes+1),seriesPacket(single,wrongPaper),
+    seriesPacket(multi,single),seriesPacket(invalid,single),seriesPacket(single,single).slice(0,-1)]) {
+    let calls = 0
+    await assert.rejects(exportSheets(items,()=>{calls++;return bad},null,{pdfSeries:limit}),/PDF sheet/)
+    assert.equal(calls,1)
+  }
+  for (const message of ['timeout','Editor closed']) {
+    let calls = 0
+    await assert.rejects(exportSheets(items,()=>{calls++;throw Error(message)},null,{pdfSeries:limit}),new RegExp(message))
+    assert.equal(calls,1)
+  }
 })

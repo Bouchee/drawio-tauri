@@ -119,7 +119,13 @@ retained JavaScript sources and tests with Git subtree. It creates
 local commits when files change. Resolve conflicts and run `git merge --continue`
 or cancel with `git merge --abort`. Keep the merge history when pushing.
 Review changes to the local adapter and rerun the tests before rebuilding.
-New upstream worker files outside shared/ and vendor/ require explicit review.
+New source and test files outside shared/ and vendor/ stop the update for review.
+To include reviewed additions, pass their upstream paths together, for example
+`./mcp/update.sh mcp-tool-server/src/new.js mcp-tool-server/test/new.test.js`.
+Retained source modules, algorithm tests and test fixtures follow subsequent updates.
+Routing uses a local worker thread and the bundled libavoid files. On timeout the
+worker returns the supplied edges with a warning. Saving strips the temporary
+edgeVersion style key so subsequent calls preserve existing routes.
 The standalone JS MCP server, its package manifests and the browser editor
 are excluded. The pinned shape index in
 `native/examples/bundle.rs` is updated separately. A direct subtree pull of the full upstream would import unrelated apps.

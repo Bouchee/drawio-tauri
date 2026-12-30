@@ -7,7 +7,19 @@ const [, , dir = 'dist', app] = process.argv
 const index = readFileSync(join(dir, 'index.html'),'utf8')
 const bootstrap = readFileSync(join(dir, 'js/bootstrap.js'),'utf8')
 assert.match(bootstrap, /App\.main\(window\.desktopReady\)/)
+assert.match(bootstrap, /if \(window\.desktopCli\) \{\s+App\.main\(window\.desktopReady, \(\) => new HeadlessEditorUi\(\)\)/)
+assert.match(bootstrap, /if \(window\.desktopCli\) urlParams\['chrome'\] = '0'/)
 assert.doesNotMatch(bootstrap, /ElectronApp\.js|DesktopLibrary\.js/)
+const preferences = readFileSync(join(dir,'preferences.js'),'utf8')
+for (const hostname of ['localhost','tauri.localhost']) {
+  const nodes = []
+  runInNewContext(preferences,{window:{desktopCli:true},location:{hostname},document:{
+    createElement:tag => ({tag}), head:{appendChild:node=>nodes.push(node)}
+  }})
+  assert.equal(nodes.shift().httpEquiv,'Content-Security-Policy')
+  assert.deepEqual(nodes.map(n=>[n.tag,n.rel,n.as,n.href]),hostname === 'localhost' ? [] :
+    ['app','extensions'].map(name=>['link','preload','script','js/'+name+'.min.js']))
+}
 const editor = readFileSync(join(dir,'js/app.min.js'),'utf8')
 assert.equal(editor.match(/!window\.desktopCli\)&&[^;]{0,80}\/faq\/math-typesetting"/g)?.length,2)
 assert.equal(editor.match(/window\.desktopCli&&!mxClient\.IS_CHROMEAPP[^;]{0,130}\/print-diagram/g)?.length,2)

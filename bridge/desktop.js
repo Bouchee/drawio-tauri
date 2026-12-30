@@ -9,7 +9,8 @@
       throw error
     }
   }
-  const report = error => invoke('report', {message: String(error)})
+  // A failed report must not trigger another unhandled rejection.
+  const report = error => invoke('report', {message: String(error)}).catch(console.error)
   window.addEventListener('error', e => report(e.message))
   window.addEventListener('unhandledrejection', e => report(e.reason))
   const pdfName = name => /\.pdf$/i.test(name)
@@ -85,7 +86,6 @@
     return handle(await invoke('pick',{purpose,source:source(),name,filters}))
   }
   window.desktopReady = ui => {
-    if (!window.desktopCli || !window.cliSvg) window.installMac(ui,invoke)
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {
@@ -93,16 +93,18 @@
         do {
           const profile = window.cliProfile
           if (profile) profile.ready = Date.now()
-          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}))
+          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}), jobId)
           const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
           if (profile) profile.encoded = Date.now()
-          jobId = await invoke('cli_done',{jobId,data,profile})
+          jobId = await invoke('cli_done',{jobId,data,profile,reuse:window.canReuseCli?.(ui)})
           if (jobId != null && profile) window.cliProfile = {reused:true}
         } while (jobId != null)
       }
-      run().catch(e=>invoke('cli_done',{jobId,error:String(e?.message || e)}))
+      // Rust ignores stale job IDs if the result arrived but its acknowledgement failed.
+      run().catch(e=>invoke('cli_done',{jobId,error:String(e?.message || e)})).catch(report)
       return
     }
+    window.installMac(ui,invoke)
     editorUi = ui
     window.installSaveFilters(ui)
     // WebView2 can anchor the initial Fusion layout below the search field.
@@ -117,7 +119,16 @@
       })
     }
     let liveReady = false
-    report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
+    let initialRead
+    function finishOpen() {
+      initialRead = null
+      const blank = ui.desktopBlank
+      delete ui.desktopBlank
+      // fileLoaded handles its own recovery dialog and creates a blank on cancellation.
+      if (blank && !ui.getCurrentFile() && !ui.fileLoadedError) blank()
+      liveReady = true
+    }
+    if (window.desktopDiagnostics) report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
     syncTitle()
@@ -178,7 +189,7 @@
           if (error) error(e)
           else ui.handleError({message:String(e?.message || e)})
         } finally {
-          liveReady = true
+          if (source === initialRead) finishOpen()
         }
         return
       }
@@ -186,7 +197,7 @@
         if (!source?.release) return openFileHandle(data,name,file,temp,source,editable,done,error,cancel)
         // Opening can wait for a discard prompt or an asynchronous importer.
         const finish = callback => (...args) => {
-          liveReady = true
+          if (source === initialRead) finishOpen()
           if (ui.fileLoadedError || ui.getCurrentFile()?.fileHandle !== source) source.release()
           callback?.(...args)
         }
@@ -247,7 +258,7 @@
         ui.setMode(App.MODE_DEVICE)
         file.setModified(true)
         file.addUnsavedStatus()
-        liveReady = true
+        finishOpen()
       }
       await invoke('choose_draft',{index,restore})
       return restore
@@ -263,19 +274,25 @@
         }
       }
       if (!pdfName(entry.name) && !foreign(entry.name)) {
+        initialRead = source
         return ui.loadFileSystemEntry(source,null,(e,title) => {
-          liveReady = true
+          finishOpen()
           source.release()
           ui.handleError(e,title)
-        })
+        },finishOpen)
+      }
+      const fail = e => {
+        // Creating the fallback document closes dialogs, so show the error afterwards.
+        finishOpen()
+        ui.handleError({message:String(e?.message || e)})
       }
       try {
-        if (foreign(entry.name)) return await ui.openFileHandle(null,entry.name,await source.getFile(),true,source)
+        if (foreign(entry.name)) return await ui.openFileHandle(null,entry.name,await source.getFile(),true,source,null,null,fail)
         const file = await window.readDesktopFile(source)
         ui.fileLoaded(file)
         ui.setMode(App.MODE_DEVICE)
       } catch (e) {
-        ui.handleError({message:String(e)})
+        fail(e)
       } finally {
         if (ui.getCurrentFile()?.fileHandle !== source) await source.release()
       }
@@ -313,18 +330,56 @@
         chooser.showRecoveryDialog(candidates,next.getTitle())
       })
     }
+    // Only the original untouched document can accept a file from the OS.
+    function offerInitial(blank) {
+      const {graph,undoManager} = ui.editor
+      const revision = blank?.lastChanged
+      const title = blank?.getTitle()
+      const model = graph.model
+      const invalidate = () => {
+        if (!blank) return
+        blank = null
+        // mxEventSource walks the live listener array during CHANGE.
+        queueMicrotask(() => model.removeListener(invalidate))
+      }
+      if (blank) model.addListener(mxEvent.CHANGE,invalidate)
+      const available = () => blank && blank === ui.getCurrentFile() &&
+        blank.lastChanged === revision && blank.getTitle() === title && !blank.fileHandle && !blank.savingFile &&
+        !window.desktopIsUnsaved(blank) && !ui.fileLoadedError && !ui.dialogs?.length &&
+        !graph.isEditing() && !graph.isMouseDown && graph.isEnabled() && !graph.model.updateLevel &&
+        !savePending() && !syncBusy() && !undoManager.history.length && ui.pages?.length === 1 &&
+        model === graph.model && model.getChildCount(model.getRoot()) === 1 &&
+        model.getChildCount(graph.getDefaultParent()) === 0
+
+      window.desktopOpenInitial = async () => {
+        delete window.desktopOpenInitial
+        const open = {canReuse:available,retry:false}
+        try {
+          if (closing || !available()) open.retry = true
+          else await window.desktopClose(true,null,open)
+        } finally {
+          invalidate()
+          await invoke('finish_initial',{retry:open.retry}).catch(report)
+        }
+      }
+    }
     window.desktopClose = async (keepWindow = false, confirmDiscard = null, open = null) => {
       if (closing || savePending()) return
       closing = true
       let paused, selected, draftChoice, recovery
       try {
-        ui.editor.graph.stopEditing(false)
+        if (!open?.canReuse) ui.editor.graph.stopEditing(false)
         const file = ui.getCurrentFile()
         if (file?.savingFile) return
         // DrawioFile replaces lastChanged on every edit, even when already dirty.
         const revision = file?.lastChanged
         const original = file?.fileHandle
         const finish = async (discard = false, replacement = null) => {
+          // A user edit during the asynchronous read wins. Cancel and read errors never retry.
+          if (open?.canReuse && !open.canReuse()) {
+            open.retry = true
+            return
+          }
           if (file !== ui.getCurrentFile()) return
           if (file?.savingFile || ui.editor.graph.isEditing() || (open && (savePending() || file?.fileHandle !== original)) ||
               file?.lastChanged !== revision || (!discard && file && window.desktopIsUnsaved(file))) {
@@ -381,8 +436,18 @@
         }
         if (open) {
           if (file !== ui.getCurrentFile() || file?.lastChanged !== revision) return
-          selected = open.path == null ? (await window.showOpenFilePicker())[0]
-            : handle(await invoke('open_recent',{path:open.path}))
+          if (open.canReuse) {
+            const entry = await invoke('claim_initial')
+            if (!entry) return
+            selected = handle(entry)
+            if (!open.canReuse()) {
+              open.retry = true
+              return
+            }
+          } else {
+            selected = open.path == null ? (await window.showOpenFilePicker())[0]
+              : handle(await invoke('open_recent',{path:open.path}))
+          }
           if (!selected) return
           if (selected.id != null && !foreign(selected.name)) {
             // Release candidate locks even if reading a chosen draft fails.
@@ -393,6 +458,11 @@
           }
           const next = draftChoice?.file || await readSelection(selected)
           const data = ui.validateFileData(next.getData())
+          // The normal window loader also recognizes foreign content such as GraphML in .xml files.
+          if (open.canReuse && !draftChoice && !/^\s*(?:<\?xml[^>]*>\s*)?<(?:mxfile|mxGraphModel|mxlibrary)\b/.test(data)) {
+            open.retry = true
+            return
+          }
           if (/^\s*(?:<\?xml[^>]*>\s*)?<mxlibrary\b/.test(data)) {
             if (foreign(selected.name)) {
               ui.loadLibrary(new LocalLibrary(ui,data,next.getTitle()))
@@ -437,7 +507,10 @@
     const syncBusy = window.installSync(ui,handle,invoke)
     window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
     window.installLibraries(ui,handle)
-    invoke('ready').then(async ({entry, draft, copy}) => {
+    invoke('ready').then(async ({initial, entry, draft, copy, pdfBatch, pdfSeries}) => {
+      if (initial) offerInitial(ui.getCurrentFile())
+      ui.desktopPdfBatch = pdfBatch
+      ui.desktopPdfSeries = pdfSeries
       if (copy) {
         const file = new LocalFile(ui,copy.xml,copy.title,true)
         ui.fileLoaded(file)
@@ -448,7 +521,8 @@
       if (entry) await window.desktopOpen(entry)
       if (draft) await drafts.restore(draft)
       // Normal files finish in openFileHandle after the asynchronous FileReader.
-      if (!entry || pdfName(entry.name) || foreign(entry.name)) liveReady = true
+      if (!initialRead) finishOpen()
+      if (!window.desktopDiagnostics) return
       setTimeout(() => {
         const graph = ui.editor.graph
         const cells = graph.getChildVertices(graph.getDefaultParent())
@@ -462,6 +536,9 @@
           local: !!ui.getCurrentFile()?.fileHandle
         }))
       }, 2000)
-    }).catch(error => ui.showError(mxResources.get('errorLoadingFile'), String(error), mxResources.get('ok')))
+    }).catch(error => {
+      finishOpen()
+      ui.showError(mxResources.get('errorLoadingFile'), String(error), mxResources.get('ok'))
+    })
   }
 })()

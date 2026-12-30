@@ -35,12 +35,14 @@ pub fn build(
     config: &tauri::utils::config::WindowConfig,
     n: usize,
     new_diagram: bool,
+    open_pending: bool,
 ) -> tauri::Result<()> {
     let launch = app.state::<Launch>();
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     builder = builder.initialization_script(format!(
-        "window.desktopPolicy={};window.editorPolicy=JSON.parse({});",
+        "window.desktopDiagnostics={};window.desktopPolicy={};window.editorPolicy=JSON.parse({});",
+        crate::diagnostics_enabled(),
         launch.settings.desktop,
         serde_json::Value::String(launch.settings.editor.to_string())
     ));
@@ -48,6 +50,9 @@ pub fn build(
     if let Some(language) = NSLocale::preferredLanguages().firstObject() {
         let locale = serde_json::Value::String(language.to_string());
         builder = builder.initialization_script(format!("window.desktopLocale={locale};"));
+    }
+    if open_pending {
+        builder = builder.initialization_script("window.desktopOpenPending=true;");
     }
     if n < launch.inputs {
         builder =

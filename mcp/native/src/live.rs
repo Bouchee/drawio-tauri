@@ -103,9 +103,26 @@ fn exchange(index: usize, bytes: &[u8]) -> Result<String> {
     };
     tokio::runtime::Handle::current().block_on(async {
         timeout(std::time::Duration::from_secs(6), async {
-            let mut pipe = ClientOptions::new().open(address()?).map_err(|e| {
-                format!("Open a diagram in this draw.io Tauri installation first ({e})")
-            })?;
+            let path = address()?;
+            // A concurrent client can take the only listening instance. Retry
+            // only the open, within the same deadline, never a sent request.
+            let mut pipe = loop {
+                match ClientOptions::new().open(&path) {
+                    Err(e)
+                        if e.raw_os_error()
+                            == Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32) =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Open a diagram in this draw.io Tauri installation first ({e})"
+                        )
+                        .into())
+                    }
+                    Ok(pipe) => break pipe,
+                }
+            };
             check(&pipe, "drawio-tauri")?;
             pipe.write_u8(index as u8).await?;
             pipe.write_u32(bytes.len() as u32).await?;

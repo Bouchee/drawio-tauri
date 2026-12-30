@@ -3,6 +3,7 @@ mod cli;
 mod company;
 mod document;
 mod export;
+mod initial;
 mod live;
 mod platform;
 
@@ -30,6 +31,7 @@ struct Entry {
 }
 #[derive(Default)]
 struct Files {
+    initial: initial::Initial,
     docs: HashMap<usize, Document>,
     next_id: usize,
     pending: Option<Entry>,
@@ -113,9 +115,16 @@ async fn pick(
 }
 #[derive(Serialize)]
 struct Startup {
+    initial: bool,
     entry: Option<Entry>,
     draft: Option<Snapshot>,
     copy: Option<Snapshot>,
+    #[cfg(windows)]
+    #[serde(rename = "pdfBatch")]
+    pdf_batch: serde_json::Value,
+    #[cfg(target_os = "macos")]
+    #[serde(rename = "pdfSeries")]
+    pdf_series: serde_json::Value,
 }
 
 #[tauri::command]
@@ -135,11 +144,17 @@ fn ready(window: WebviewWindow, store: State<Store>) -> Result<Startup, String> 
     }
     let mut map = store.lock().unwrap();
     let files = editor(&mut map, &window)?;
+    let initial = !files.ready && matches!(files.initial, initial::Initial::Blank);
     files.ready = true;
     Ok(Startup {
+        initial,
         entry: files.pending.take(),
         draft: Draft::load(&mut files.draft).map_err(|e| e.to_string())?,
         copy: files.copy.take(),
+        #[cfg(windows)]
+        pdf_batch: export::pdf_batch(),
+        #[cfg(target_os = "macos")]
+        pdf_series: export::pdf_series(),
     })
 }
 #[tauri::command]
@@ -171,9 +186,13 @@ fn snapshot(
 fn set_title(window: WebviewWindow, title: String) {
     let _ = window.set_title(&title);
 }
+fn diagnostics_enabled() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("DRAWIO_DIAGNOSTICS").is_some()
+}
+
 #[tauri::command]
 fn report(message: String) {
-    if cfg!(debug_assertions) || std::env::var_os("DRAWIO_DIAGNOSTICS").is_some() {
+    if diagnostics_enabled() {
         use std::io::Write;
         // A failed diagnostic stream must not abort an editor with unsaved changes.
         let _ = writeln!(std::io::stderr(), "{message}");
@@ -263,11 +282,12 @@ fn build_editor(app: &tauri::AppHandle, files: Files, new_diagram: bool) -> Resu
     if n > 0 {
         config.label = format!("editor-{n}");
     }
+    let open_pending = files.pending.is_some();
     app.state::<Store>()
         .lock()
         .unwrap()
         .insert(config.label.clone(), files);
-    if let Err(e) = platform::build(app, &config, n, new_diagram) {
+    if let Err(e) = platform::build(app, &config, n, new_diagram, open_pending) {
         app.state::<Store>().lock().unwrap().remove(&config.label);
         return Err(e.to_string());
     }
@@ -314,22 +334,20 @@ fn main() {
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-        if dialogs::active() {
-            return;
-        }
         let Ok(args) = cli::Args::try_parse_from(argv) else {
             return;
         };
         let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
+        dialogs::after_picker(move || {
             if args.inputs.is_empty() {
                 if let Err(e) = open_editor(&handle, None, None) {
                     eprintln!("{e}");
                 }
             }
+            let single = args.inputs.len() == 1;
             for input in args.inputs {
                 if let Err(e) = launch_path(&Path::new(&cwd).join(input))
-                    .and_then(|path| open_editor(&handle, Some(path), None))
+                    .and_then(|path| initial::open(&handle, path, single))
                 {
                     eprintln!("{e}");
                 }
@@ -365,7 +383,14 @@ fn main() {
                 open_editor(app.handle(), None, Some(draft))?;
             }
             if app.webview_windows().is_empty() {
-                open_editor(app.handle(), None, None)?;
+                build_editor(
+                    app.handle(),
+                    Files {
+                        initial: initial::Initial::Blank,
+                        ..Default::default()
+                    },
+                    false,
+                )?;
             }
             Ok(())
         })
@@ -384,6 +409,8 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            initial::claim_initial,
+            initial::finish_initial,
             platform::interface_zoom,
             platform::editor_fullscreen,
             platform::developer_tools,
@@ -459,7 +486,10 @@ fn main() {
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
-                    state.lock().unwrap().remove(window.label());
+                    let removed = state.lock().unwrap().remove(window.label());
+                    if let Some(path) = removed.and_then(|mut files| files.initial.take()) {
+                        initial::reopen(window.app_handle().clone(), path);
+                    }
                     window
                         .state::<live::Focus>()
                         .0
@@ -482,18 +512,25 @@ fn main() {
                 }
             }
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Opened { urls } if !dialogs::active() => {
-                let paths = urls.iter().filter_map(|u| u.to_file_path().ok());
+            tauri::RunEvent::Opened { urls } => {
+                let paths: Vec<_> = urls
+                    .into_iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .collect();
                 // Finder can deliver openURLs before Tauri runs setup.
                 if app.try_state::<platform::Launch>().is_none() {
                     app.state::<StartupFiles>().0.lock().unwrap().extend(paths);
                     return;
                 }
-                for path in paths {
-                    if let Err(e) = open_editor(app, Some(path), None) {
-                        eprintln!("{e}")
+                let handle = app.clone();
+                dialogs::after_picker(move || {
+                    let single = paths.len() == 1;
+                    for path in paths {
+                        if let Err(e) = initial::open(&handle, path, single) {
+                            eprintln!("{e}")
+                        }
                     }
-                }
+                });
             }
             _ => {}
         });

@@ -7,7 +7,7 @@
       "properties": {
         "content": {
           "type": "string",
-          "description": "The draw.io XML content in mxGraphModel format."
+          "description": "The draw.io XML content in mxGraphModel format. Include edgeVersion=1 in the style of new edges only. Never add it to existing edges."
         },
         "postLayout": {
           "type": "string",
@@ -108,7 +108,7 @@
         },
         "content": {
           "type": "string",
-          "description": "The draw.io XML: a single <mxGraphModel> element, saved as one page, or an <mxfile> with one <diagram> per page."
+          "description": "The draw.io XML: a single <mxGraphModel> element, saved as one page, or an <mxfile> with one <diagram> per page. Include edgeVersion=1 in the style of new edges only. Never add it to existing edges."
         },
         "postLayout": {
           "type": "string",

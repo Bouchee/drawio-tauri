@@ -13,6 +13,17 @@ if (!window.desktopGoogleFonts) {
   document.head.appendChild(policy)
 }
 
+// WebView2 can fetch both local scripts while the bridge loads. Keep execution with the upstream loader.
+if (location.hostname === 'tauri.localhost') {
+  for (const script of ['app','extensions']) {
+    const preload = document.createElement('link')
+    preload.rel = 'preload'
+    preload.as = 'script'
+    preload.href = 'js/'+script+'.min.js'
+    document.head.appendChild(preload)
+  }
+}
+
 window.loadDesktopPlugins = () => {
   App.initPluginCallback()
   const stored = mxSettings.getPlugins() || []

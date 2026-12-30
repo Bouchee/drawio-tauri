@@ -1,6 +1,7 @@
 import {visio} from './visio.mjs'
+import {buildHtmlExport} from '../dist/html-export.js'
 import assert from 'node:assert/strict'
-import {execFileSync, spawnSync} from 'node:child_process'
+import {spawnSync} from 'node:child_process'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
@@ -22,6 +23,7 @@ function run(args, expected = 0) {
   if (result.error) throw result.error
   assert.equal(result.status, expected, args.join(' ') + '\n' + result.stdout + result.stderr)
   console.log('PASS', args.join(' '), 'exit', expected)
+  return result.stderr
 }
 function convert(source, output, ...flags) {
   run([...flags,'-o',output,source])
@@ -66,9 +68,50 @@ try {
   assert.doesNotMatch(roundTrip,/Visible-One/)
   const fitted = convert(source,'fitted.png','--width','255')
   assert.equal(fitted.readUInt32BE(16),255)
-  const jpeg = convert(source,'image.jpg','--height','120','-q','75')
+  write('paper.drawio','<mxfile>'+page('Paper').replace('<mxGraphModel>',
+    '<mxGraphModel page="1" pageWidth="680" pageHeight="460" pageScale="1">')+'</mxfile>')
+  assert.match(convert('paper.drawio','paper.svg','--size','page').toString(),/viewBox="0 0 680 460"/)
+  write('shadow.drawio','<mxfile>'+page('Shadow').replace('<mxGraphModel>',
+    '<mxGraphModel shadow="1" page="1" pageWidth="680" pageHeight="460" pageScale="1">')
+    .replace('value="Visible-', 'style="shadow=1" value="Visible-')+'</mxfile>')
+  assert.equal(convert('shadow.drawio','shadow.png','--width','733').readUInt32BE(16),733)
+  const paper = convert('shadow.drawio','shadow-page.png','--size','page','--width','720')
+  assert.deepEqual([paper.readUInt32BE(16),paper.readUInt32BE(20)],[720,491])
+  const boxed = convert('shadow.drawio','shadow-box.png','--width','448','--height','120')
+  assert(boxed.readUInt32BE(16) <= 448 && boxed.readUInt32BE(20) === 120)
+  const remote = 'https://example.invalid/plot.png?token=private-link'
+  write('external.drawio',xml.replace('value="Visible-Two"',`style="shape=image;image=${remote};"`))
+  assert.match(convert('external.drawio','external.svg','-p','2').toString(),/plot\.png/)
+  convert('external.drawio','first.png','-p','1')
+  convert('external.drawio','hidden.pdf','-a','--layers','1')
+  for (const ext of ['png','jpg','pdf']) {
+    const output = 'external.'+ext
+    write(output,'previous')
+    const error = run([...(ext === 'pdf' ? ['-a'] : ['-p','2']),'-o',output,'external.drawio'],1)
+    assert.match(error,/Embed external images before exporting/)
+    assert.doesNotMatch(error,/private-link/)
+    assert.equal(readFileSync(join(dir,output),'utf8'),'previous')
+  }
+  const icon = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">'+
+    '<rect fill="#20765D" x="48" y="56" width="64" height="48"/></svg>').toString('base64')
+  // The edge label moves above the image once its transparent margins have been traced.
+  write('outline.drawio','<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+
+    '<mxCell id="v" parent="1" vertex="1" style="shape=image;aspect=fixed;perimeter=outlinePerimeter;image=data:image/svg+xml,'+
+    icon+';"><mxGeometry x="40" y="40" width="160" height="160" as="geometry"/></mxCell>'+
+    '<mxCell id="w" parent="1" vertex="1" value="End"><mxGeometry x="80" y="340" width="80" height="40" as="geometry"/></mxCell>'+
+    '<mxCell id="e" parent="1" edge="1" source="v" target="w" value="Outline" style="endArrow=block;html=1;">'+
+    '<mxGeometry x="-1" relative="1" as="geometry"><mxPoint x="0" y="-230" as="offset"/></mxGeometry></mxCell></root></mxGraphModel>')
+  const outlined = convert('outline.drawio','outline.png','--width','162','--height','450')
+  assert(outlined.readUInt32BE(16) <= 162 && outlined.readUInt32BE(20) === 450)
+  const jpeg = convert('shadow.drawio','image.jpg','--height','120','-q','75')
   assert.equal(jpeg.readUInt16BE(0),0xffd8)
-  assert.match(execFileSync('/usr/bin/sips',['-g','pixelHeight',join(dir,'image.jpg')],{encoding:'utf8'}), /pixelHeight: 120\b/)
+  // Read the JPEG start-of-frame height on both WebKit and WebView2.
+  let frame = 2
+  while (frame + 9 <= jpeg.length && ![0xffc0,0xffc1,0xffc2].includes(jpeg.readUInt16BE(frame))) {
+    frame += 2 + jpeg.readUInt16BE(frame+2)
+  }
+  assert(frame + 9 <= jpeg.length, 'Missing JPEG frame')
+  assert.equal(jpeg.readUInt16BE(frame+5),120)
   const svg = convert(source,'image.svg','-l','1','--width','401','-t','--embed-svg-metadata',
     '--embed-svg-images','--embed-svg-fonts','false').toString()
   assert.match(svg,/width="401px"/)
@@ -79,16 +122,21 @@ try {
   assert.match(embeddedSvg,/<view\b/)
   assert.match(embeddedSvg,/&lt;mxGraphModel/)
   assert.match(convert('pages.svg','svg.xml','-u').toString(),/Visible-Two/)
+  const pageText = page => page.extractContents().filter(i => i.kind === 'text').map(i => i.getText()).join('')
   // At the origin the stroke extends half a unit into the preceding row and column.
   function sheet(name, positions) {
     write(name+'.drawio','<mxGraphModel page="0" pageWidth="400" pageHeight="300" pageScale="1"><root>'+
       '<mxCell id="0"/><mxCell id="1" parent="0"/>'+positions.map(([x,y],i)=>
-        `<mxCell id="${i+2}" parent="1" vertex="1" value="Cell${i}"><mxGeometry x="${x}" y="${y}" width="80" height="30" as="geometry"/></mxCell>`
+        `<mxCell id="${i+2}" parent="1" vertex="1" style="html=1;" value="Cell${i}"><mxGeometry x="${x}" y="${y}" width="80" height="30" as="geometry"/></mxCell>`
       ).join('')+'</root></mxGraphModel>')
     return PDFDocument.load(convert(name+'.drawio',name+'.pdf'))
   }
-  assert.equal((await sheet('origin',[[0,0],[820,20]])).getPageCount(),3)
-  assert.equal((await sheet('negative',[[-90,-60],[20,20]])).getPageCount(),4)
+  const across = await sheet('origin',[[0,0],[820,20]])
+  assert.equal(across.getPageCount(),3)
+  assert.match(pageText(across.getPage(2)), /Cell1/)
+  const negative = await sheet('negative',[[-90,-60],[20,20]])
+  assert.equal(negative.getPageCount(),4)
+  assert.match(pageText(negative.getPage(3)), /Cell1/)
   assert.equal((await sheet('offset',[[850,650]])).getPageCount(),1)
   const output = '50%20off.drawio.PDF'
   const pdf = await PDFDocument.load(convert(source,output,'-g','1..2','-e','--crop','-s','1.2'))
@@ -99,10 +147,12 @@ try {
   assert.equal(await title('中文.pdf'),'中文')
   run(['--check','-o','中文.pdf',source])
   assert.equal(await title('中文-1.pdf'),'中文-1')
-  const linked = xml.replace('<mxCell id="3" value="Visible-One"', '<object id="3" link="data:page/id,Two" label="中文 Start"><mxCell')
+  const linked = xml.replace('<mxCell id="3" value="Visible-One"', '<object id="3" link="data:page/id,Two" label="中文 Start ⽂ 人工"><mxCell style="html=1;"')
     .replace('</mxCell>', '</mxCell></object>')
   write('linked.drawio', linked)
   const doc = await PDFDocument.load(convert('linked.drawio','linked.pdf','-a','--crop'))
+  // The literal radical ⽂ must not prevent restoring the other characters in an HTML label.
+  assert.match(pageText(doc.getPage(0)), /人工/)
   const annotations = doc.getPage(0).node.Annots()
   const target = annotations.lookup(0).lookup(PDFName.of('Dest'))
   assert.equal(target.get(0).toString(),doc.getPage(1).ref.toString())
@@ -120,16 +170,33 @@ try {
   const json = JSON.parse(convert(source,'first.json','-e').toString())
   assert.equal(json.pages.length,1)
   assert.match(json.data,/Visible-One/)
-  assert.match(convert(source,'index.html','-a').toString(),/pages zoom layers tags lightbox/)
+  const escapedTitle = "图 & '🌐'.v2"
+  const special = '<?xml version="1.0" encoding="UTF-8"?>\r\n' +
+    xml.replace('Visible-One','A &amp; B &quot;一&quot; 🌐')
+  write(escapedTitle+'.xml',special)
+  run(['-a','-f','html','-o','web',source,escapedTitle+'.xml'])
+  for (const [name,data] of [['中文',xml],[escapedTitle,special]]) {
+    const actual = readFileSync(join(dir,'web',name+'.html'))
+    assert.deepEqual(actual,Buffer.from([...buildHtmlExport(data,name,{allPages:true})].join('')))
+    assert.match(actual.toString(),/pages zoom layers tags lightbox/)
+  }
   const custom = convert(source,'custom.html','-p','2','--html-theme','dark','--html-link-target','self',
     '--html-link-color','#abcdef','--html-edit-link','https://example.org/edit','--html-zoom','false',
     '--html-layers','false','--html-tags','false','--html-lightbox','false','--html-fit','false').toString()
+  assert.equal(custom,[...buildHtmlExport(xml,'中文',{
+    pageIndex:1,htmlTheme:'dark',htmlLinkTarget:'self',htmlLinkColor:'#abcdef',htmlEditLink:'https://example.org/edit',
+    htmlZoom:false,htmlLayers:false,htmlTags:false,htmlLightbox:false,htmlFit:false
+  })].join(''))
   assert.match(custom,/style="" data-mxgraph=/)
   const viewer = JSON.parse(custom.match(/data-mxgraph="([^"]+)"/)[1].replaceAll('&quot;','"'))
   assert.equal(viewer.page,1)
   assert.match(viewer.xml,/One.*Two/s)
   assert.deepEqual([viewer['dark-mode'],viewer.target,viewer.highlight,viewer.edit,viewer.lightbox,viewer.toolbar],
     ['dark','_self','#abcdef','https://example.org/edit',false,undefined])
+  write('truncated.drawio','<mxfile><diagram')
+  write('truncated.html','protected')
+  run(['-o','truncated.html','truncated.drawio'],1)
+  assert.equal(readFileSync(join(dir,'truncated.html'),'utf8'),'protected')
   write('invalid.mmd',Buffer.concat([Buffer.from('graph TD\nA['),Buffer.from([255]),Buffer.from('] --> B')]))
   run(['-o','invalid.xml','invalid.mmd'],1)
   assert(!existsSync(join(dir,'invalid.xml')))
@@ -158,6 +225,25 @@ try {
   assert.match(readFileSync(join(dir,'first-1.json'),'utf8'), /Visible-One/)
   assert.equal(readFileSync(join(dir,'first.json'),'utf8'),'protected')
   write('other.drawio',xml.replaceAll('One','Other').replaceAll('Two','Last'))
+  // An omitted paper size must not inherit the first diagram's print geometry.
+  write('sized.drawio','<mxfile>'+page('Sized').replace('<mxGraphModel>',
+    '<mxGraphModel page="1" grid="1" fold="1" dx="123" dy="234" pageWidth="300" pageHeight="180" pageScale="1" background="#d9ebfe">')+'</mxfile>')
+  const geometry = bytes => bytes.toString().match(/<svg [^>]+>/)[0].match(/(?:width|height|viewBox)="[^"]+"/g)
+  const standalone = geometry(convert('other.drawio','standalone.svg','--size','page'))
+  run(['--size','page','-f','svg','-o','paper','sized.drawio','other.drawio'])
+  assert.deepEqual(geometry(readFileSync(join(dir,'paper/sized.svg'))),
+    ['width="300px"','height="180px"','viewBox="0 0 300 180"'])
+  const editable = convert('sized.drawio','settings.xml','-u').toString()
+  for (const attr of ['page="1"','fold="1"','grid="1"','dx="123"','dy="234"']) assert(editable.includes(attr),attr)
+  write('hidden.drawio',editable.replace('page="1"','page="0"').replace('pageScale="1"','pageScale="1.5"'))
+  const image = convert('hidden.drawio','hidden.png','--size','page')
+  assert.deepEqual([image.readUInt32BE(16),image.readUInt32BE(20)],[450,270])
+  assert.deepEqual(geometry(readFileSync(join(dir,'paper/other.svg'))),standalone)
+  const later = page('Later').replace('<mxGraphModel>',
+    '<mxGraphModel page="0" pageWidth="300" pageHeight="180" pageScale="1.5">').replace('x="5"', 'x="700"')
+  write('offset-pages.drawio','<mxfile>'+page('First')+later+'</mxfile>')
+  const views = convert('offset-pages.drawio','offset-pages.svg','-a','-e','--size','page').toString()
+  assert.match(views, /<view id="Later" viewBox="[^"]+ 450 270"/)
   write('batch.drawio.svg','protected')
   write('batch.drawio-1.svg','previous')
   run(['-k','-o','batch.drawio.svg',source,'other.drawio'])
@@ -168,9 +254,12 @@ try {
   run(['-p','3','-o','bad.svg',source],1)
   assert(!existsSync(join(dir,'bad.svg')))
   write('empty.drawio','<notDiagram/>')
-  run(['-o','pdfs',source,'other.drawio'])
+  run(['-a','-o','pdfs',source,'sized.drawio','other.drawio'])
   assert.equal(await title('pdfs/中文.pdf'),'中文')
   assert.equal(await title('pdfs/other.pdf'),'other')
+  const sheets = async bytes => (await PDFDocument.load(bytes)).getPages().map(p=>[p.getSize(),pageText(p)])
+  assert.deepEqual(await sheets(readFileSync(join(dir,'pdfs/other.pdf'))),
+    await sheets(convert('other.drawio','standalone.pdf','-a')))
   run(['-a','-f','svg','-o','mixed',source,'other.drawio','empty.drawio','batch/sub/graph.mmd'],1)
   const second = readFileSync(join(dir,'mixed/other.svg'),'utf8')
   assert.match(second,/Visible-Other/)

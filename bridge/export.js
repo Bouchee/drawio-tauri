@@ -17,7 +17,7 @@ window.installExports = ui => {
     Editor.webpSupported = true
   }
 
-  async function encodePdf(sheets, xml, title) {
+  async function encodePdf(sheets, xml, title, batch, jobId) {
     if (!window.PDFLib) {
       await new Promise((resolve, reject) => mxscript('pdf-lib.min.js', resolve, null, null, true,
         () => reject(new Error('pdf-lib.min.js'))))
@@ -26,10 +26,14 @@ window.installExports = ui => {
     if (title != null) pdf.setTitle(title)
     if (xml) pdf.setSubject(encodeURIComponent(xml).replaceAll('(', '%28').replaceAll(')', '%29'))
     const targets = new Map()
-    for (const {svg, labels, width, height, transparent, factor, notes, pageId} of sheets) {
-      const bytes = await invoke('capture_pdf', {svg, width, height, transparent})
-      const source = await PDFLib.PDFDocument.load(bytes)
-      if (source.getPageCount() !== 1) throw Error('Unexpected PDF sheet count')
+    async function append(source, index, {labels, width, height, factor, notes, pageId}) {
+      // Isolate shared font maps and keep superseded streams out of the saved PDF.
+      if (source.getPageCount() > 1) {
+        const sheet = await PDFLib.PDFDocument.create()
+        const [copy] = await sheet.copyPages(source, [index])
+        sheet.addPage(copy)
+        source = sheet
+      }
       restoreSearchText(source, labels)
       const [page] = await pdf.copyPages(source, [0])
       // Normalize native PDF points to draw.io's 100 drawing units per inch.
@@ -46,6 +50,67 @@ window.installExports = ui => {
         page.node.addAnnot(pdf.context.register(annot))
       }
     }
+    // One WebView2 print request has one paper size and one background.
+    const encoder = batch && new TextEncoder()
+    for (let i = 0; i < sheets.length;) {
+      const {svg, width, height, transparent} = sheets[i]
+      const args = {svg, width, height, transparent}
+      if (jobId != null) args.jobId = jobId
+      let count = 1
+      // A one-pixel edge can round down to zero when WebView2 scales oversized paper.
+      if (batch && i + 1 < sheets.length && width > 1 && height > 1 && svg.length < batch.bytes) {
+        let remaining = batch.bytes - encoder.encode(svg).length
+        while (count < batch.sheets && i + count < sheets.length) {
+          const next = sheets[i + count]
+          if (next.width !== width || next.height !== height || next.transparent !== transparent ||
+              next.svg.length > remaining) break
+          remaining -= encoder.encode(next.svg).length
+          if (remaining < 0) break
+          args.following ??= []
+          args.following.push(next.svg)
+          count++
+        }
+      }
+      const raw = await invoke('capture_pdf', args)
+      if (count > 1 && batch.series) {
+        // WebKit returns independent PDFs so a font map never belongs to two sheets.
+        const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw
+        if (!(bytes instanceof Uint8Array) || bytes.length > batch.bytes) throw Error('Invalid PDF sheet data')
+        // The combined result exceeded the reply budget. Keep the original per-sheet allowance.
+        if (!bytes.length) {
+          batch = null
+          continue
+        }
+        const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
+        let offset = 0
+        for (let index = 0; index < count; index++) {
+          if (offset+4 > bytes.length) throw Error('Missing PDF sheet')
+          const size = view.getUint32(offset,true)
+          offset += 4
+          if (!size || offset+size > bytes.length) throw Error('Invalid PDF sheet length')
+          const document = await PDFLib.PDFDocument.load(bytes.subarray(offset,offset+size))
+          const [page] = document.getPages()
+          if (document.getPageCount() !== 1 || !Number.isFinite(width + height) ||
+              page.getWidth() !== width || page.getHeight() !== height) throw Error('Invalid PDF sheet')
+          await append(document,0,sheets[i++])
+          offset += size
+        }
+        if (offset !== bytes.length) throw Error('Unexpected PDF sheet count')
+        continue
+      }
+      const source = await PDFLib.PDFDocument.load(raw)
+      const pages = source.getPages()
+      const paper = pages[0]?.getSize()
+      const uniform = paper?.width > 0 && paper.height > 0 && Number.isFinite(paper.width + paper.height) &&
+        pages.every(page => page.getWidth() === paper.width && page.getHeight() === paper.height)
+      if (pages.length !== count || !uniform) {
+        if (count === 1) throw Error(pages.length === 1 ? 'Invalid PDF page dimensions' : 'Unexpected PDF sheet count')
+        // Retry from the first uncommitted sheet, before applying any links or labels.
+        batch = null
+        continue
+      }
+      for (let index = 0; index < count; index++) await append(source, index, sheets[i++])
+    }
     // Native sheets are independent. Resolve in-range links after all page refs exist.
     pdf.getPages().forEach((page, i) => {
       for (const {target, left, top, right, bottom} of sheets[i].links) {
@@ -58,7 +123,8 @@ window.installExports = ui => {
       }
     })
     // Draw.io reads the encoded subject from a PDF 1.7 object stream.
-    return pdf.save({useObjectStreams: true})
+    // Hidden CLI windows throttle the timers between PDF writer batches.
+    return pdf.save({useObjectStreams: true, objectsPerTick: jobId == null ? undefined : Infinity})
   }
 
   async function render(graph, tab, options, keepOnePage) {
@@ -86,8 +152,9 @@ window.installExports = ui => {
     const background = transparent ? null : graph.background && graph.background !== 'none'
       ? graph.background : theme === 'dark' ? '#121212' : '#ffffff'
     const grid = options.extras?.grid
+    // Omit SVG fallback text that the PDF renderer never paints.
     const root = graph.getSvg(background, 1, tight ? border : 0, false, null, true,
-      null, null, null, options.shadows ?? graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid && !grid)
+      null, null, null, options.shadows ?? graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid && !grid, true)
     if (options.shadows && Editor.enableShadowOption) graph.addSvgShadow(root, null, null, tight && !border)
     ui.editor.addFontCss(root)
     if (graph.mathEnabled) {
@@ -101,6 +168,7 @@ window.installExports = ui => {
       }
     }
     await new Promise(resolve => ui.editor.convertImages(root, resolve))
+    options.checkImages?.(root)
     const drawingWidth = parseInt(root.getAttribute('width'))
     const drawingHeight = parseInt(root.getAttribute('height'))
     const width = crop ? drawingWidth : pageWidth
@@ -140,6 +208,13 @@ window.installExports = ui => {
       preview.gridColor = grid.color
     }
     let firstBlank
+    // Preserve the full label area before the viewBox shrinks to a single sheet.
+    if (cols > 1 || rows > 1) {
+      for (const label of root.querySelectorAll('foreignObject')) {
+        if (label.getAttribute('width') === '100%') label.setAttribute('width', drawingWidth)
+        if (label.getAttribute('height') === '100%') label.setAttribute('height', drawingHeight)
+      }
+    }
     root.setAttribute('width', width)
     root.setAttribute('height', height)
     for (let y = 0; y < rows; y++) {
@@ -246,8 +321,11 @@ window.installExports = ui => {
   }
 
   ui.desktopPdf = async (options = {}) => {
+    const series = !window.desktopCli && options.embed && ui.desktopPdfSeries
     const {sheets, xml} = await prepare(options)
-    return encodePdf(sheets, options.embed ? xml : null, options.title)
+    const batch = window.desktopCli ? options.pdfBatch : ui.desktopPdfBatch
+    return encodePdf(sheets, options.embed ? xml : null, options.title,
+      series || (batch?.series ? null : batch), options.jobId)
   }
 
   // PrintDialog owns the controls, preview, presets and page selection in every theme.

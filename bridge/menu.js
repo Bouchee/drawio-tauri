@@ -7,6 +7,13 @@ window.installMenu = ui => {
     return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
   }
   const openWindow = (command,args) => invoke(command,args).catch(error => ui.handleError({message: String(error)}))
+  // Fusion falls back to undoing the diagram when the label has no text undo left.
+  const undo = ui.actions.get('undo')
+  const undoDiagram = undo.funct
+  undo.funct = function() {
+    if (graph.isEditing()) return document.execCommand('undo')
+    return undoDiagram.apply(this,arguments)
+  }
   // WebKit blocks window.open. Send only the document data, never the source handle.
   ui.actions.get('makeCopy').funct = () => {
     const file = ui.getCurrentFile()
@@ -171,7 +178,7 @@ window.installMenu = ui => {
               // Only the embedded data URL above is accepted. Preserve binary percent escapes.
               if (url !== src) return
               const blob = await (await fetch(src)).blob()
-              if (live()) await ui.saveLocalFile(blob,'download.'+ext,match[1],false)
+              if (live() && document.hasFocus()) await ui.saveLocalFile(blob,'download.'+ext,match[1],false)
             } catch (error) { fail(error) }
           },
           copyImageAt() {
@@ -191,6 +198,45 @@ window.installMenu = ui => {
 
   // Cocoa can dispatch a menu click without the Meta keydown that arms draw.io's clipboard element.
   const canvas = () => !ui.dialog && !editingText() && graph.isEnabled() && !graph.isMouseDown
+  const writable = () => canvas() && ui.getCurrentFile()?.isEditable() && !graph.isCellLocked(graph.getDefaultParent())
+  const editTarget = () => {
+    const file = ui.getCurrentFile()
+    const page = ui.currentPage
+    const layer = graph.getDefaultParent()
+    const focused = document.hasFocus()
+    return () => file === ui.getCurrentFile() && page === ui.currentPage && layer === graph.getDefaultParent() &&
+      (!focused || document.hasFocus()) && writable()
+  }
+  const selection = cut => {
+    let cells = graph.getSelectionCells()
+    if (cut) cells = graph.getCutCells(cells)
+    return mxUtils.sortCells(graph.getExportableCells(graph.model.getTopmostCells(cells)))
+  }
+  const remember = (cells,xml,cut) => {
+    mxClipboard.copy(graph,cells)
+    graph.lastPasteXml = cut ? null : xml
+    graph.pasteCounter = 0
+    if (cut) graph.removeCells(cells,false)
+  }
+  // The menu action does not get a ClipboardEvent. Wait for the write before deleting.
+  ui.actions.get('cut').funct = async () => {
+    if (editingText()) return document.execCommand('cut')
+    if (!writable() || graph.isSelectionEmpty()) return
+    const live = editTarget()
+    const model = graph.model
+    let changed = false
+    const invalidate = () => { changed = true }
+    try {
+      const cells = selection(true)
+      if (!cells.length) return
+      const xml = mxUtils.getXml(graph.encodeCells(cells))
+      model.addListener(mxEvent.CHANGE,invalidate)
+      await navigator.clipboard.writeText(xml)
+      if (!changed && model === graph.model && live()) remember(cells,xml,true)
+    } catch (error) { ui.handleError(error) }
+    finally { model.removeListener(invalidate) }
+  }
+
   for (const type of ['beforecopy', 'beforecut', 'beforepaste']) {
     document.addEventListener(type, event => {
       if (canvas() && (type === 'beforepaste' || !graph.isSelectionEmpty())) event.preventDefault()
@@ -201,29 +247,29 @@ window.installMenu = ui => {
       if (!canvas() || !event.clipboardData || graph.isSelectionEmpty()) return
       event.stopImmediatePropagation()
       const cut = type === 'cut'
-      let cells = graph.getSelectionCells()
-      if (cut) cells = graph.getCutCells(cells)
-      cells = mxUtils.sortCells(graph.getExportableCells(graph.model.getTopmostCells(cells)))
-      if (!cells.length) return
-      const xml = mxUtils.getXml(graph.encodeCells(cells))
-      event.clipboardData.setData('text/plain', xml)
-      event.preventDefault()
-      mxClipboard.copy(graph, cells)
-      graph.lastPasteXml = cut ? null : xml
-      graph.pasteCounter = 0
-      if (cut) graph.removeCells(cells, false)
+      if (cut && !writable()) return
+      try {
+        const cells = selection(cut)
+        if (!cells.length) return
+        const xml = mxUtils.getXml(graph.encodeCells(cells))
+        event.clipboardData.setData('text/plain', xml)
+        event.preventDefault()
+        remember(cells,xml,cut)
+      } catch (error) { ui.handleError(error) }
     }, true)
   }
   document.addEventListener('paste', event => {
     if (!canvas() || !event.clipboardData) return
     event.stopImmediatePropagation()
     event.preventDefault()
-    // Office can supply an HTML placeholder alongside a real bitmap.
+    if (!writable()) return
+    // Prefer editable diagrams over previews, and bitmaps over Office HTML placeholders.
+    const diagram = /^(<|%3C)(mxGraphModel|mxfile)/i.test(event.clipboardData.getData('text/plain'))
     const image = Array.from(event.clipboardData.files).find(file => /^image\/(png|jpeg)$/i.test(file.type))
-    if (image && !/^(<|%3C)(mxGraphModel|mxfile)/i.test(event.clipboardData.getData('text/plain'))) {
+    if (image && !diagram) {
       const point = graph.getInsertPoint()
       return ui.importFiles([image], point.x, point.y, ui.maxImageSize)
     }
-    ui.pasteCells(event, document.createElement('div'), true, true)
+    ui.pasteCells(event, document.createElement('div'), true, true, diagram)
   }, true)
 }

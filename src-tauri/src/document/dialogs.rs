@@ -1,27 +1,47 @@
 use crate::{editor, Store};
-use std::{
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::{collections::VecDeque, path::Path, sync::Mutex};
 use tauri::{Manager, State, WebviewWindow};
 
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+// Hold one ordered queue through the picker and its dismissal, including cancellation.
+type Open = Box<dyn FnOnce() + Send>;
+static PENDING: Mutex<Option<VecDeque<Open>>> = Mutex::new(None);
 pub struct Dialog;
 impl Dialog {
     pub fn begin() -> Result<Self, String> {
-        ACTIVE
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| Self)
-            .map_err(|_| "mx:busy".into())
+        let mut pending = PENDING.lock().unwrap();
+        if pending.is_some() {
+            return Err("mx:busy".into());
+        }
+        *pending = Some(VecDeque::new());
+        Ok(Self)
     }
 }
 impl Drop for Dialog {
     fn drop(&mut self) {
-        ACTIVE.store(false, Ordering::Release);
+        loop {
+            let mut pending = PENDING.lock().unwrap();
+            let Some(open) = pending.as_mut().and_then(VecDeque::pop_front) else {
+                *pending = None;
+                return;
+            };
+            drop(pending);
+            open();
+        }
     }
 }
-pub fn active() -> bool {
-    ACTIVE.load(Ordering::Acquire)
+
+pub fn after_picker(open: impl FnOnce() + Send + 'static) {
+    let mut pending = PENDING.lock().unwrap();
+    if let Some(queue) = pending.as_mut() {
+        queue.push_back(Box::new(open));
+        return;
+    }
+    drop(pending);
+    // Creating a WebView in the Windows single-instance callback can block its event loop.
+    #[cfg(windows)]
+    tauri::async_runtime::spawn_blocking(open);
+    #[cfg(not(windows))]
+    open();
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -136,8 +156,15 @@ fn accepts_desktop_extensions_and_rejects_native_filter_injection() {
 #[test]
 fn releases_dialog_on_cancel() {
     let guard = Dialog::begin().unwrap();
-    assert!(active() && Dialog::begin().is_err());
+    assert!(Dialog::begin().is_err());
+    let (send, recv) = std::sync::mpsc::channel();
+    for i in [1, 2, 1] {
+        let send = send.clone();
+        after_picker(move || send.send(i).unwrap());
+    }
+    assert!(recv.try_recv().is_err());
     drop(guard);
+    assert_eq!(recv.try_iter().collect::<Vec<_>>(), [1, 2, 1]);
     assert!(Dialog::begin().is_ok());
 }
 

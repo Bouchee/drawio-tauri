@@ -39,7 +39,7 @@ test("open_drawio_xml leaves room for the labels between shapes the model placed
   const xml = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
     cell("ok", "rhombus;whiteSpace=wrap;html=1;", 220, 40, 160, 90) +
     cell("cancel", "rounded=1;whiteSpace=wrap;html=1;", 400, 55, 140, 60) +
-    '<mxCell id="declined" value="Abgelehnt" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" ' +
+    '<mxCell id="declined" value="Abgelehnt" style="edgeStyle=orthogonalEdgeStyle;edgeVersion=1;html=1;" edge="1" parent="1" ' +
     'source="ok" target="cancel"><mxGeometry relative="1" as="geometry"/></mxCell></root></mxGraphModel>';
   const opened = await prepareXml(xml, {}, []);
   assert.match(opened, /<mxCell id="ok"[^>]*><mxGeometry x="220" /);
@@ -53,7 +53,7 @@ test("open_drawio_xml leaves room for the labels between shapes the model placed
     cell("a", "rounded=1;whiteSpace=wrap;html=1;", 40, 40, 140, 60) +
     cell("b", "rounded=1;whiteSpace=wrap;html=1;", 200, 40, 140, 60) +
     cell("bar", "rounded=1;whiteSpace=wrap;html=1;", 40, 160, 300, 40) +
-    '<mxCell id="declined" value="Abgelehnt" style="html=1;" edge="1" parent="1" ' +
+    '<mxCell id="declined" value="Abgelehnt" style="edgeVersion=1;html=1;" edge="1" parent="1" ' +
     'source="a" target="b"><mxGeometry relative="1" as="geometry"/></mxCell></root></mxGraphModel>';
   assert.match(await prepareXml(bars, {}, []), /id="bar"[^>]*><mxGeometry [^>]*width="360"/);
   assert.match(await prepareXml(bars, {postLayout:"elk"}, []), /id="bar"[^>]*><mxGeometry [^>]*width="300"/);
@@ -84,4 +84,21 @@ test("PlantUML keeps different markers on the two ends", async function()
   const { xml } = await convertSource("plantuml", "@startuml\nAlice x->o Bob: Hi\n@enduml");
   assert.match(xml, /startArrow=cross;/);
   assert.match(xml, /endArrow=oval;/);
+});
+
+test("CSV connector ids avoid existing row ids", async function()
+{
+  const content = '# identity: id\n# label: %name%\n# layout: none\n# connect: {"from":"uplink","to":"id","label":"uplink"}\n' +
+    'id,name,uplink\nedge1,A,edge1_\nedge1_,B,c\nc,C,\n';
+  const result = await prepareDiagram("csv", { content }, []);
+
+  assert.match(result, /<mxCell id="edge1__"[^>]*source="edge1" target="edge1_"/);
+  assert.match(result, /<mxCell id="edge2"[^>]*source="edge1_" target="c"/);
+});
+
+test("a PlantUML title without a receiver stays a title", async function()
+{
+  const { xml } = await convertSource("plantuml", "@startuml\nA -> B : m\ntitle -x (draft copy)\n@enduml");
+
+  assert.match(xml, /-x \(draft copy\)/);
 });
