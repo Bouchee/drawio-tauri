@@ -53,6 +53,13 @@ export async function testExports(ui, invoke) {
       check(file.name === 'embed.html' && pattern.test(await file.text()),action)
       await invoke('report',{message:'PASS '+action+' '+file.size})
     }
+    const linked = graph.insertVertex(graph.getDefaultParent(), null, '', 240, 40, 80, 60,
+      'shape=image;image=https://example.invalid/plot.png;')
+    ui.exportImage(1, false, true, false, false, 0, false, true, 'png')
+    const blocked = await output().then(() => false, e => /Embed external images/.test(e.message))
+    check(blocked && !results.length, 'unresolved image reached the PNG writer')
+    error = null
+    graph.removeCells([linked])
     ui.exportImage(2, true, true, false, true, 10, false, false, 'png', false, 300, 'light', 'diagram')
     const png = await output()
     const data = await url(png)

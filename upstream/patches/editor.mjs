@@ -27,6 +27,12 @@ function patchScroll(code) {
 
 export function patchEditor(out) {
   const editor = out+'/js/app.min.js'
+  // exportImage receives the converted SVG alongside the canvas. Fail inside its save error handler.
+  let imageExport = 0
+  replace(editor, /this\.editor\.exportToCanvas\(mxUtils\.bind\(this,function\([\w$]+\)\{if\(![\w$]+\)\{[\w$]+\|\|this\.spinner\.stop\(\);try\{/g, start => {
+    assert.equal(++imageExport,1,'Duplicate image export callback')
+    return start+'window.checkExportImages(arguments[1]);'
+  })
   // Defer only App.start's default document while the native host opens a file.
   let startup = 0
   replace(editor, /(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g, create => {

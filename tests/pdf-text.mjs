@@ -155,10 +155,12 @@ async function exportSheets(items, invoke, pdfBatch, editor) {
     editor:{addFontCss(){},convertImages:(_,done)=>done()},
     getPagesForNode:()=>items.map(({svg})=>({getId:()=>svg,getName:()=>svg})),
     createPageGraph(_,i) {
-      const {svg,label='⽂',width=100,link,note} = items[i]
+      const {svg,label='⽂',width=100,link,note,image} = items[i]
       const size = {width,height:200}
       const root = {xml:svg,setAttribute(){},getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
-        querySelectorAll:()=>[{textContent:label}]}
+        querySelectorAll:selector=>selector === 'image, img, use'
+          ? (image ? [{getAttribute:key=>key === 'href' ? image : null}] : [])
+          : [{textContent:label}]}
       const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20})}
       return {container:{remove(){}},pageFormat:size,pageScale:1,hasPendingOutlines:()=>false,
         getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
@@ -182,6 +184,18 @@ async function sharedFontPages(count, lastWidth = 100) {
   }
   return pdf.save()
 }
+
+test('rejects unresolved images before capturing a desktop or CLI PDF', async () => {
+  const capture = () => assert.fail('unexpected PDF capture')
+  const items = [{svg:'page',image:'https://example.invalid/chart.png'}]
+  for (const editor of [{embed:false},{embed:true},undefined]) {
+    await assert.rejects(exportSheets(items,capture,null,editor), /Embed external images/)
+  }
+  const sheet = await sharedFontPages(1)
+  for (const image of ['#local','data:image/png;base64,AA==']) {
+    await exportSheets([{svg:'page',image}],()=>sheet,null,{})
+  }
+})
 
 test('only CLI jobs bypass the PDF writer timer, including job zero', async t => {
   const sheet = await sharedFontPages(1)

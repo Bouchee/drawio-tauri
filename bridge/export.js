@@ -1,3 +1,11 @@
+// Failed conversions can leave a local proxy URL. The final SVG must be self-contained.
+window.checkExportImages = root => {
+  for (const image of root.querySelectorAll('image, img, use')) {
+    const url = image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? image.getAttribute('src')
+    if (url && !/^\s*(?:data:|#)/i.test(url)) throw Error('Embed external images before exporting')
+  }
+}
+
 window.installExports = ui => {
   const invoke = window.__TAURI__.core.invoke
   const fail = error => ui.handleError({message: error?.message || String(error)})
@@ -168,7 +176,7 @@ window.installExports = ui => {
       }
     }
     await new Promise(resolve => ui.editor.convertImages(root, resolve))
-    options.checkImages?.(root)
+    window.checkExportImages(root)
     const drawingWidth = parseInt(root.getAttribute('width'))
     const drawingHeight = parseInt(root.getAttribute('height'))
     const width = crop ? drawingWidth : pageWidth
