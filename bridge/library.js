@@ -117,11 +117,15 @@ window.installDeferredPalettes = () => {
   const title = proto.getPaletteTitle
   const update = proto.updateSearchIndex
   const matches = proto.getShapeMatches
+  const search = proto.searchEntries
+  const shape = proto.getLibraryShape
+  const searched = new WeakMap()
   const pending = new WeakMap()
   const panels = new WeakMap()
   const eager = new WeakSet()
 
   proto.registerDesktopPalettes = function(register) {
+    searched.delete(this)
     pending.delete(this)
     panels.delete(this)
     if (eager.has(this) || !Editor.isSimpleModern() || this.createdSearchIndex != null || this.customEntries != null ||
@@ -197,14 +201,49 @@ window.installDeferredPalettes = () => {
     if (visible !== false && !this.palettes[id]) this.loadDesktopPalettes()
     return show.apply(this,arguments)
   }
+  // A search result can be dragged before the idle style index reaches its library.
+  proto.searchEntries = function(term,count,page,success,...rest) {
+    return search.call(this,term,count,page,(results,...more) => {
+      if (!this.isStyleToLibsLoaded()) {
+        const libs = searched.get(this) || new Map()
+        for (const entry of results) {
+          for (const lib of entry.parentLibraries || []) libs.set(this.getPaletteIdForLibrary(lib),lib)
+        }
+        searched.set(this,libs)
+      }
+      return success(results,...more)
+    },...rest)
+  }
+
+  // Restore saved recent shapes without building their hidden panels.
+  proto.getLibraryShape = function(id,name,key,title) {
+    const known = shape.apply(this,arguments)
+    if (known || !id || (!name && !key)) return known
+    if (!this.libraryPalettes?.[id]) this.loadDesktopPalettes(true)
+    for (const lib of Object.keys(this.libraryPalettes?.[id] || {})) {
+      const hit = this.getShapeEntry({id,lib},name,key,title)
+      if (hit) return hit
+    }
+    return known
+  }
+
   // A copied shape can come from an unopened library. Finish the style map
   // before the editor decides whether to add it to Recent Shapes.
   // A similar shape can hide an exact match in an unopened library.
   proto.getShapeMatches = function(style) {
     const found = matches.call(this,style)
-    if (!style || !pending.has(this)) return found
+    if (!style) return found
     const key = this.getKeyStyle(style)
     if (found?.[0]?.key === key || (!key && !this.getShapeName(style))) return found
+    if (!pending.has(this)) {
+      if (this.isStyleToLibsLoaded() || !searched.has(this)) return found
+      const name = this.getShapeName(style)
+      const exact = new Map()
+      for (const lib of searched.get(this).values()) {
+        if (this.getShapeEntry(lib,name,key)) exact.set(lib.id,{name,key,lib})
+      }
+      return exact.size ? [...exact.values()] : found
+    }
     if (!this.isStyleToLibsLoaded()) {
       this.updateStyleToLibs()
       const known = matches.call(this,style)
