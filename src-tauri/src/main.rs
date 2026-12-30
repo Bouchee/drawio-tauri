@@ -181,9 +181,13 @@ fn snapshot(
 fn set_title(window: WebviewWindow, title: String) {
     let _ = window.set_title(&title);
 }
+fn diagnostics_enabled() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("DRAWIO_DIAGNOSTICS").is_some()
+}
+
 #[tauri::command]
 fn report(message: String) {
-    if cfg!(debug_assertions) || std::env::var_os("DRAWIO_DIAGNOSTICS").is_some() {
+    if diagnostics_enabled() {
         use std::io::Write;
         // A failed diagnostic stream must not abort an editor with unsaved changes.
         let _ = writeln!(std::io::stderr(), "{message}");

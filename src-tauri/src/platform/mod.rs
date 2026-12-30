@@ -41,7 +41,8 @@ pub fn build(
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     builder = builder.initialization_script(format!(
-        "window.desktopPolicy={};window.editorPolicy=JSON.parse({});",
+        "window.desktopDiagnostics={};window.desktopPolicy={};window.editorPolicy=JSON.parse({});",
+        crate::diagnostics_enabled(),
         launch.settings.desktop,
         serde_json::Value::String(launch.settings.editor.to_string())
     ));

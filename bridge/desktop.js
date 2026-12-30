@@ -128,7 +128,7 @@
       if (blank && !ui.getCurrentFile() && !ui.fileLoadedError) blank()
       liveReady = true
     }
-    report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
+    if (window.desktopDiagnostics) report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
     syncTitle()
@@ -468,6 +468,7 @@
       if (draft) await drafts.restore(draft)
       // Normal files finish in openFileHandle after the asynchronous FileReader.
       if (!initialRead) finishOpen()
+      if (!window.desktopDiagnostics) return
       setTimeout(() => {
         const graph = ui.editor.graph
         const cells = graph.getChildVertices(graph.getDefaultParent())
