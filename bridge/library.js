@@ -8,6 +8,15 @@ window.installLibraries = (ui,handle) => {
   const close = ui.closeLibrary.bind(ui)
   const existing = hash => ui.openLibraries?.find(item => item.file.getHash() === hash)?.file
 
+  // Fusion looks up panels to build preview buttons and restore an open preview after refresh.
+  if (ui.getSimpleLibraryPalettes && ui.sidebar?.loadDesktopPalettes) {
+    const palettes = ui.getSimpleLibraryPalettes.bind(ui)
+    ui.getSimpleLibraryPalettes = id => {
+      ui.sidebar.loadDesktopPalettes()
+      return palettes(id)
+    }
+  }
+
   // Keep LocalLibrary's storage policy. DesktopLibrary.getHash exposes the path.
   function desktopLibrary(source,xml,hash) {
     const file = new LocalLibrary(ui,xml,source.name)
@@ -120,7 +129,8 @@ window.installDeferredPalettes = () => {
     }
   }
 
-  function load(sidebar) {
+  proto.loadDesktopPalettes = function() {
+    const sidebar = this
     const register = pending.get(sidebar)
     if (!register) return
     pending.delete(sidebar)
@@ -146,7 +156,7 @@ window.installDeferredPalettes = () => {
   }
 
   proto.showPalette = function(id,visible) {
-    if (visible !== false && !this.palettes[id]) load(this)
+    if (visible !== false && !this.palettes[id]) this.loadDesktopPalettes()
     return show.apply(this,arguments)
   }
   // A copied shape can come from an unopened library. Finish the style map
@@ -162,7 +172,7 @@ window.installDeferredPalettes = () => {
       const known = matches.call(this,style)
       if (known?.[0]?.key === key) return known
     }
-    load(this)
+    this.loadDesktopPalettes()
     this.updateStyleToLibs()
     return matches.call(this,style)
   }
@@ -170,7 +180,7 @@ window.installDeferredPalettes = () => {
   // Both search scopes share an index. Populate it in upstream order even if
   // the first query only searches visible libraries.
   proto.updateSearchIndex = function() {
-    load(this)
+    this.loadDesktopPalettes()
     return update.apply(this,arguments)
   }
 }

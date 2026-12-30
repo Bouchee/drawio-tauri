@@ -102,6 +102,19 @@ export async function exercise(ui,stage,baseline=false) {
       toggle = Array.from(ui.smLibsList?.querySelectorAll('input.geSmLibSwitch') || [])
         .find(input=>input.smId==='flowchart' && input.closest('.geSmLibRow').getClientRects().length)
     }
+    const preview = Array.from(ui.smLibsList.querySelectorAll('.geSmLibRowName')).find(el=>el.smId==='bpmn2')
+    check(preview?.nodeName==='BUTTON','missing BPMN preview before search')
+    preview.click()
+    check(ui.smLibPeek?.id==='bpmn2' && !ui.isSimpleLibraryOn('bpmn2'),'BPMN preview')
+    sidebar.refresh()
+    const panel = ui.smLibPeek?.palettes[0]
+    check(ui.smLibPeek?.id==='bpmn2' && panel?.elts[0].isConnected &&
+      panel.elts===sidebar.palettes[panel.id] && !ui.isSimpleLibraryOn('bpmn2'),'BPMN preview after refresh')
+    ui.goBackSimpleLibraries()
+    check(!ui.smLibPeek && !ui.isSimpleLibraryOn('bpmn2') &&
+      !sidebar.getShownPalettes().includes(hidden),'preview enabled BPMN')
+    // Returning from a preview rebuilds the list.
+    toggle = Array.from(ui.smLibsList.querySelectorAll('input.geSmLibSwitch')).find(el=>el.smId==='flowchart')
     check(toggle?.checked===enabled,'flowchart switch')
     toggle.click()
     check(sidebar.getShownPalettes().includes('flowchart')===!enabled && stored()===!enabled,'save flowchart preference')
