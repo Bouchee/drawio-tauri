@@ -119,6 +119,15 @@
       })
     }
     let liveReady = false
+    let initialRead
+    function finishOpen() {
+      initialRead = null
+      const blank = ui.desktopBlank
+      delete ui.desktopBlank
+      // fileLoaded handles its own recovery dialog and creates a blank on cancellation.
+      if (blank && !ui.getCurrentFile() && !ui.fileLoadedError) blank()
+      liveReady = true
+    }
     report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
@@ -180,7 +189,7 @@
           if (error) error(e)
           else ui.handleError({message:String(e?.message || e)})
         } finally {
-          liveReady = true
+          if (source === initialRead) finishOpen()
         }
         return
       }
@@ -188,7 +197,7 @@
         if (!source?.release) return openFileHandle(data,name,file,temp,source,editable,done,error,cancel)
         // Opening can wait for a discard prompt or an asynchronous importer.
         const finish = callback => (...args) => {
-          liveReady = true
+          if (source === initialRead) finishOpen()
           if (ui.fileLoadedError || ui.getCurrentFile()?.fileHandle !== source) source.release()
           callback?.(...args)
         }
@@ -249,7 +258,7 @@
         ui.setMode(App.MODE_DEVICE)
         file.setModified(true)
         file.addUnsavedStatus()
-        liveReady = true
+        finishOpen()
       }
       await invoke('choose_draft',{index,restore})
       return restore
@@ -265,19 +274,25 @@
         }
       }
       if (!pdfName(entry.name) && !foreign(entry.name)) {
+        initialRead = source
         return ui.loadFileSystemEntry(source,null,(e,title) => {
-          liveReady = true
+          finishOpen()
           source.release()
           ui.handleError(e,title)
-        })
+        },finishOpen)
+      }
+      const fail = e => {
+        // Creating the fallback document closes dialogs, so show the error afterwards.
+        finishOpen()
+        ui.handleError({message:String(e?.message || e)})
       }
       try {
-        if (foreign(entry.name)) return await ui.openFileHandle(null,entry.name,await source.getFile(),true,source)
+        if (foreign(entry.name)) return await ui.openFileHandle(null,entry.name,await source.getFile(),true,source,null,null,fail)
         const file = await window.readDesktopFile(source)
         ui.fileLoaded(file)
         ui.setMode(App.MODE_DEVICE)
       } catch (e) {
-        ui.handleError({message:String(e)})
+        fail(e)
       } finally {
         if (ui.getCurrentFile()?.fileHandle !== source) await source.release()
       }
@@ -452,7 +467,7 @@
       if (entry) await window.desktopOpen(entry)
       if (draft) await drafts.restore(draft)
       // Normal files finish in openFileHandle after the asynchronous FileReader.
-      if (!entry || pdfName(entry.name) || foreign(entry.name)) liveReady = true
+      if (!initialRead) finishOpen()
       setTimeout(() => {
         const graph = ui.editor.graph
         const cells = graph.getChildVertices(graph.getDefaultParent())
@@ -466,6 +481,9 @@
           local: !!ui.getCurrentFile()?.fileHandle
         }))
       }, 2000)
-    }).catch(error => ui.showError(mxResources.get('errorLoadingFile'), String(error), mxResources.get('ok')))
+    }).catch(error => {
+      finishOpen()
+      ui.showError(mxResources.get('errorLoadingFile'), String(error), mxResources.get('ok'))
+    })
   }
 })()

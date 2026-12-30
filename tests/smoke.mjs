@@ -1,3 +1,4 @@
+import {checkPalettes,exercise} from './palettes.mjs'
 import {checkLibraries,testLibrary} from './library.mjs'
 import {testSync} from './sync.mjs'
 import {testExports} from './export.mjs'
@@ -36,16 +37,17 @@ try {
       if (cmd === 'snapshot' && data.data === null) window.testDuringClear?.()
       return pending
     }`))
-  appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+','+testSync.toString()+','+testLibrary.toString()+')')
+  appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+','+testSync.toString()+','+testLibrary.toString()+','+exercise.toString()+')')
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({identifier:'io.github.bouchee.drawio.smoke',build:{frontendDist:'target/smoke-web'}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
   // Keep WebKit preferences and configuration out of the installed app.
   process.env.CFFIXED_USER_HOME = dir
   process.env.HOME = dir
-  const binary='src-tauri/target/smoke/drawio-tauri'
+  const binary='src-tauri/target/smoke/drawio-tauri'+(process.platform==='win32'?'.exe':'')
   function checkRun(args,pattern,home=dir,timeout=45000) {
-    const result=spawnSync(binary,args,{encoding:'utf8',timeout,env:{...process.env,HOME:home,CFFIXED_USER_HOME:home}})
+    const result=spawnSync(binary,args,{encoding:'utf8',timeout,env:{...process.env,HOME:home,CFFIXED_USER_HOME:home,
+      WEBVIEW2_USER_DATA_FOLDER:resolve(home,'webview')}})
     console.log(result.stderr)
     assert.equal(result.status,0)
     assert.match(result.stderr,pattern)
@@ -55,6 +57,10 @@ try {
   writeFileSync(saveClose,readFileSync(file))
   assert.match(checkRun([saveClose],/PASS close save lifecycle/),/PASS quit cancellation preserves edits/)
   assert.match(readFileSync(saveClose,'utf8'),/final edit/)
+  const denied=dir+'/startup-denied.drawio'
+  writeFileSync(denied,readFileSync(file))
+  checkRun([denied],/PASS startup retry/)
+  assert.deepEqual(readFileSync(denied),readFileSync(file))
   const duringClose=dir+'/during-close.drawio'
   writeFileSync(duringClose,readFileSync(file))
   checkRun([duringClose],/PASS edit during close/)
@@ -72,7 +78,10 @@ try {
   assert.deepEqual(readFileSync(discard),original)
   const windows = process.argv.includes('--windows')
   const closeOnly = process.argv.includes('--close-only')
-  if (!closeOnly) checkLibraries(dir,checkRun)
+  if (!closeOnly) {
+    checkPalettes(dir,original,checkRun)
+    checkLibraries(dir,checkRun)
+  }
   if (!windows) {
     const policy = dir+'/policy.drawio'
     writeFileSync(policy,readFileSync(file))
@@ -192,9 +201,9 @@ try {
     assert.deepEqual(named(),[])
     assert.equal(readFileSync(source,'utf8'),initial)
   }
-} finally {rmSync(dir,{recursive:true,force:true})}
+} finally {rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200})}
 
-function test(testExports,testMenu,testSync,testLibrary) {
+function test(testExports,testMenu,testSync,testLibrary,exercise) {
   window.checkLiveBusy = stage => {
     const {revision} = window.desktopLive('get_active_document',{})
     const response = window.desktopLive('insert_cells',{
@@ -203,14 +212,53 @@ function test(testExports,testMenu,testSync,testLibrary) {
     if (!revision || response.error !== 'Editor busy or read-only') throw Error('live write guard: '+stage+' '+JSON.stringify(response))
     return window.__TAURI__.core.invoke('report',{message:'PASS live guard '+stage})
   }
+  const loads=[]
+  const install=window.installDesktopFiles
+  window.installDesktopFiles=()=>{
+    install()
+    const loaded=App.prototype.fileLoaded
+    App.prototype.fileLoaded=function(file,...rest) {
+      if (file) loads.push(file.fileHandle?.name || 'blank')
+      return loaded.call(this,file,...rest)
+    }
+  }
   const ready=window.desktopReady
   window.desktopReady=ui=>{
     ready(ui)
     if(window.desktopCli) return
     const invoke=window.__TAURI__.core.invoke
+    const load=ui.loadFileSystemEntry.bind(ui)
+    let denied=false
+    ui.loadFileSystemEntry=(source,...args)=>{
+      if (source.name==='save-close.drawio') {
+        // App.loadFileSystemEntry returns before its FileReader completes.
+        setTimeout(()=>load(source,...args),75)
+        return
+      }
+      if (source.name==='startup-denied.drawio') {
+        source.getFile=async()=>{throw Error('read denied')}
+        ui.handleError=e=>{denied=e.message==='read denied'}
+      }
+      return load(source,...args)
+    }
     setTimeout(async()=>{
       const f=ui.getCurrentFile()
-      try { if (await testLibrary(ui,invoke)) return }
+      if (denied) {
+        if (loads.join()!=='blank' || !f || f.fileHandle || !ui.editor.graph.isEnabled()) throw Error('startup fallback '+loads)
+        ui.openLocalFile(ui.emptyDiagramXml,'retry.drawio',true)
+        if (ui.getCurrentFile()?.getTitle()!=='retry.drawio') throw Error('retry after failed startup')
+        await invoke('report',{message:'PASS startup retry'})
+        return invoke('close_editor')
+      }
+      try {
+        const stage = /^palette-([a-z]+)\.drawio$/.exec(f?.fileHandle?.name)?.[1]
+        if (stage) {
+          await exercise(ui,stage)
+          await invoke('report',{message:'PASS palette '+stage})
+          return window.desktopClose(false,async ()=>'discard')
+        }
+        if (await testLibrary(ui,invoke)) return
+      }
       catch(e) {
         await invoke('report',{message:'FAIL '+String(e)+' '+e.stack})
         return invoke('close_editor')
@@ -394,6 +442,8 @@ function test(testExports,testMenu,testSync,testLibrary) {
         return
       }
       if (f?.fileHandle?.name === 'save-close.drawio') {
+        if (loads.join()!==f.fileHandle.name) throw Error('unexpected startup loads '+loads)
+        await invoke('report',{message:'PASS single startup load'})
         if (mxClient.IS_WIN) {
           for (const [code, expected] of [[48,'customZoom'],[188,'subscript']]) {
             const action=ui.actions.get(expected)

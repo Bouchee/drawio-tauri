@@ -100,3 +100,77 @@ window.installLibraries = (ui,handle) => {
     }
   }).catch(fail)
 }
+
+// Keep Fusion's factories and search index. Delay the hidden specialist libraries as one group.
+window.installDeferredPalettes = () => {
+  const proto = Sidebar.prototype
+  const show = proto.showPalette
+  const update = proto.updateSearchIndex
+  const matches = proto.getShapeMatches
+  const pending = new WeakMap()
+  const eager = new WeakSet()
+
+  proto.registerDesktopPalettes = function(register) {
+    pending.delete(this)
+    if (eager.has(this) || !Editor.isSimpleModern() || this.createdSearchIndex != null || this.customEntries != null ||
+        this.appendCustomLibraries || mxSettings.getLibraryOrder()?.length) {
+      register()
+    } else {
+      pending.set(this, register)
+    }
+  }
+
+  function load(sidebar) {
+    const register = pending.get(sidebar)
+    if (!register) return
+    pending.delete(sidebar)
+    const before = new Set(Object.keys(sidebar.palettes))
+    try {
+      register()
+    } catch (error) {
+      // A factory can fail after adding panels. Refresh clears partial DOM and indexes.
+      console.warn(error)
+      eager.add(sidebar)
+      sidebar.refresh()
+      return
+    }
+    // showEntries may already have visited these IDs. Only the caller decides what to reveal.
+    for (const id of Object.keys(sidebar.palettes)) {
+      if (!before.has(id)) show.call(sidebar,id,false)
+    }
+    if (sidebar.defaultPaletteOrder) {
+      const added = sidebar.getCurrentPaletteOrder().filter(id => !before.has(id))
+      sidebar.defaultPaletteOrder.push(...added)
+      sidebar.applyPaletteOrder()
+    }
+  }
+
+  proto.showPalette = function(id,visible) {
+    if (visible !== false && !this.palettes[id]) load(this)
+    return show.apply(this,arguments)
+  }
+  // A copied shape can come from an unopened library. Finish the style map
+  // before the editor decides whether to add it to Recent Shapes.
+  // A similar shape can hide an exact match in an unopened library.
+  proto.getShapeMatches = function(style) {
+    const found = matches.call(this,style)
+    if (!style || !pending.has(this)) return found
+    const key = this.getKeyStyle(style)
+    if (found?.[0]?.key === key || (!key && !this.getShapeName(style))) return found
+    if (!this.isStyleToLibsLoaded()) {
+      this.updateStyleToLibs()
+      const known = matches.call(this,style)
+      if (known?.[0]?.key === key) return known
+    }
+    load(this)
+    this.updateStyleToLibs()
+    return matches.call(this,style)
+  }
+
+  // Both search scopes share an index. Populate it in upstream order even if
+  // the first query only searches visible libraries.
+  proto.updateSearchIndex = function() {
+    load(this)
+    return update.apply(this,arguments)
+  }
+}

@@ -27,6 +27,18 @@ function patchScroll(code) {
 
 export function patchEditor(out) {
   const editor = out+'/js/app.min.js'
+  // Defer only App.start's default document while the native host opens a file.
+  let startup = 0
+  replace(editor, /(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g, create => {
+    assert.equal(++startup,1,'Duplicate startup document')
+    return 'window.desktopOpenPending?(window.desktopOpenPending=false,void(this.desktopBlank=()=>'+create+')):'+create
+  })
+  // Keep the captured stencil paths and the upstream registration order.
+  let libraries = 0
+  replace(editor, /this\.addAlibabaCloudPalette\(\);[\s\S]*?this\.addSignsPalette\([\w$]+,[\w$]+\);/g, factories => {
+    assert.equal(++libraries,1,'Duplicate specialist libraries')
+    return '{const register=()=>{'+factories+'};this.registerDesktopPalettes?this.registerDesktopPalettes(register):register()}'
+  })
   let scrollSections = 0
   replace(editor,/\.getUnclampedScroll=function[\s\S]*?(?=,"undefined"!==typeof ResizeObserver)/g,code => {
     assert.equal(++scrollSections,1,'Duplicate getUnclampedScroll')

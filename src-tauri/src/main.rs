@@ -273,11 +273,12 @@ fn build_editor(app: &tauri::AppHandle, files: Files, new_diagram: bool) -> Resu
     if n > 0 {
         config.label = format!("editor-{n}");
     }
+    let open_pending = files.pending.is_some();
     app.state::<Store>()
         .lock()
         .unwrap()
         .insert(config.label.clone(), files);
-    if let Err(e) = platform::build(app, &config, n, new_diagram) {
+    if let Err(e) = platform::build(app, &config, n, new_diagram, open_pending) {
         app.state::<Store>().lock().unwrap().remove(&config.label);
         return Err(e.to_string());
     }

@@ -35,6 +35,7 @@ pub fn build(
     config: &tauri::utils::config::WindowConfig,
     n: usize,
     new_diagram: bool,
+    open_pending: bool,
 ) -> tauri::Result<()> {
     let launch = app.state::<Launch>();
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
@@ -48,6 +49,9 @@ pub fn build(
     if let Some(language) = NSLocale::preferredLanguages().firstObject() {
         let locale = serde_json::Value::String(language.to_string());
         builder = builder.initialization_script(format!("window.desktopLocale={locale};"));
+    }
+    if open_pending {
+        builder = builder.initialization_script("window.desktopOpenPending=true;");
     }
     if n < launch.inputs {
         builder =
