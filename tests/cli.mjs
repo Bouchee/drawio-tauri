@@ -23,6 +23,7 @@ function run(args, expected = 0) {
   if (result.error) throw result.error
   assert.equal(result.status, expected, args.join(' ') + '\n' + result.stdout + result.stderr)
   console.log('PASS', args.join(' '), 'exit', expected)
+  return result.stderr
 }
 function convert(source, output, ...flags) {
   run([...flags,'-o',output,source])
@@ -78,6 +79,19 @@ try {
   assert.deepEqual([paper.readUInt32BE(16),paper.readUInt32BE(20)],[720,491])
   const boxed = convert('shadow.drawio','shadow-box.png','--width','448','--height','120')
   assert(boxed.readUInt32BE(16) <= 448 && boxed.readUInt32BE(20) === 120)
+  const remote = 'https://example.invalid/plot.png?token=private-link'
+  write('external.drawio',xml.replace('value="Visible-Two"',`style="shape=image;image=${remote};"`))
+  assert.match(convert('external.drawio','external.svg','-p','2').toString(),/plot\.png/)
+  convert('external.drawio','first.png','-p','1')
+  convert('external.drawio','hidden.pdf','-a','--layers','1')
+  for (const ext of ['png','jpg','pdf']) {
+    const output = 'external.'+ext
+    write(output,'previous')
+    const error = run([...(ext === 'pdf' ? ['-a'] : ['-p','2']),'-o',output,'external.drawio'],1)
+    assert.match(error,/Embed external images before exporting/)
+    assert.doesNotMatch(error,/private-link/)
+    assert.equal(readFileSync(join(dir,output),'utf8'),'previous')
+  }
   const icon = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">'+
     '<rect fill="#20765D" x="48" y="56" width="64" height="48"/></svg>').toString('base64')
   // The edge label moves above the image once its transparent margins have been traced.

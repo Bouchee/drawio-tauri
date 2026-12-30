@@ -118,11 +118,19 @@ window.renderCli = async (ui, job, jobId) => {
   await document.fonts.ready
   trace("fontsDone")
   const theme = job.theme === 'dark' ? 'dark' : 'light'
+  // Failed conversions can leave a local proxy URL. The final SVG must be self-contained.
+  function checkImages(root) {
+    for (const image of root.querySelectorAll('image, img, use')) {
+      const url = image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? image.getAttribute('src')
+      if (url && !/^\s*(?:data:|#)/i.test(url)) throw Error('Embed external images before exporting to PNG, JPEG or PDF')
+    }
+  }
+
   if (format === 'pdf') {
     const title = window.desktopMenus.getExportTitle(job.outputName)
     return ui.desktopPdf({title, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
       width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null,
-      pdfBatch:job.pdfBatch, jobId})
+      pdfBatch:job.pdfBatch, jobId, checkImages})
   }
 
   // Fit to the smaller requested dimension without changing the aspect ratio.
@@ -164,10 +172,12 @@ window.renderCli = async (ui, job, jobId) => {
     // exportToCanvas rounds up. Avoid a spurious pixel when 255/122 * 122 exceeds 255.
     rasterScale = fit(parseInt(svg.getAttribute('width')), parseInt(svg.getAttribute('height'))) * (1 - Number.EPSILON)
   }
-  const canvas = await new Promise((resolve, reject) => ui.editor.exportToCanvas(resolve, canvasWidth,
-    {}, null, reject, false, true, rasterScale, png && !!job.transparent, graph.shadowVisible,
+  const {canvas, root} = await new Promise((resolve, reject) => ui.editor.exportToCanvas(
+    (canvas, root) => resolve({canvas, root}), canvasWidth, {}, null, reject, false, true,
+    rasterScale, png && !!job.transparent, graph.shadowVisible,
     null, graph, border, false, false, theme, size))
   try {
+    checkImages(root)
     if ((width && canvas.width > width) || (height && canvas.height > height) ||
         ((width || height) && canvas.width !== width && canvas.height !== height)) {
       throw Error('Requested image dimensions exceed the canvas limit')

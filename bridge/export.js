@@ -167,6 +167,7 @@ window.installExports = ui => {
       }
     }
     await new Promise(resolve => ui.editor.convertImages(root, resolve))
+    options.checkImages?.(root)
     const drawingWidth = parseInt(root.getAttribute('width'))
     const drawingHeight = parseInt(root.getAttribute('height'))
     const width = crop ? drawingWidth : pageWidth
