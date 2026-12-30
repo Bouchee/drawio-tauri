@@ -330,18 +330,56 @@
         chooser.showRecoveryDialog(candidates,next.getTitle())
       })
     }
+    // Only the original untouched document can accept a file from the OS.
+    function offerInitial(blank) {
+      const {graph,undoManager} = ui.editor
+      const revision = blank?.lastChanged
+      const title = blank?.getTitle()
+      const model = graph.model
+      const invalidate = () => {
+        if (!blank) return
+        blank = null
+        // mxEventSource walks the live listener array during CHANGE.
+        queueMicrotask(() => model.removeListener(invalidate))
+      }
+      if (blank) model.addListener(mxEvent.CHANGE,invalidate)
+      const available = () => blank && blank === ui.getCurrentFile() &&
+        blank.lastChanged === revision && blank.getTitle() === title && !blank.fileHandle && !blank.savingFile &&
+        !window.desktopIsUnsaved(blank) && !ui.fileLoadedError && !ui.dialogs?.length &&
+        !graph.isEditing() && !graph.isMouseDown && graph.isEnabled() && !graph.model.updateLevel &&
+        !savePending() && !syncBusy() && !undoManager.history.length && ui.pages?.length === 1 &&
+        model === graph.model && model.getChildCount(model.getRoot()) === 1 &&
+        model.getChildCount(graph.getDefaultParent()) === 0
+
+      window.desktopOpenInitial = async () => {
+        delete window.desktopOpenInitial
+        const open = {canReuse:available,retry:false}
+        try {
+          if (closing || !available()) open.retry = true
+          else await window.desktopClose(true,null,open)
+        } finally {
+          invalidate()
+          await invoke('finish_initial',{retry:open.retry}).catch(report)
+        }
+      }
+    }
     window.desktopClose = async (keepWindow = false, confirmDiscard = null, open = null) => {
       if (closing || savePending()) return
       closing = true
       let paused, selected, draftChoice, recovery
       try {
-        ui.editor.graph.stopEditing(false)
+        if (!open?.canReuse) ui.editor.graph.stopEditing(false)
         const file = ui.getCurrentFile()
         if (file?.savingFile) return
         // DrawioFile replaces lastChanged on every edit, even when already dirty.
         const revision = file?.lastChanged
         const original = file?.fileHandle
         const finish = async (discard = false, replacement = null) => {
+          // A user edit during the asynchronous read wins. Cancel and read errors never retry.
+          if (open?.canReuse && !open.canReuse()) {
+            open.retry = true
+            return
+          }
           if (file !== ui.getCurrentFile()) return
           if (file?.savingFile || ui.editor.graph.isEditing() || (open && (savePending() || file?.fileHandle !== original)) ||
               file?.lastChanged !== revision || (!discard && file && window.desktopIsUnsaved(file))) {
@@ -398,8 +436,18 @@
         }
         if (open) {
           if (file !== ui.getCurrentFile() || file?.lastChanged !== revision) return
-          selected = open.path == null ? (await window.showOpenFilePicker())[0]
-            : handle(await invoke('open_recent',{path:open.path}))
+          if (open.canReuse) {
+            const entry = await invoke('claim_initial')
+            if (!entry) return
+            selected = handle(entry)
+            if (!open.canReuse()) {
+              open.retry = true
+              return
+            }
+          } else {
+            selected = open.path == null ? (await window.showOpenFilePicker())[0]
+              : handle(await invoke('open_recent',{path:open.path}))
+          }
           if (!selected) return
           if (selected.id != null && !foreign(selected.name)) {
             // Release candidate locks even if reading a chosen draft fails.
@@ -410,6 +458,11 @@
           }
           const next = draftChoice?.file || await readSelection(selected)
           const data = ui.validateFileData(next.getData())
+          // The normal window loader also recognizes foreign content such as GraphML in .xml files.
+          if (open.canReuse && !draftChoice && !/^\s*(?:<\?xml[^>]*>\s*)?<(?:mxfile|mxGraphModel|mxlibrary)\b/.test(data)) {
+            open.retry = true
+            return
+          }
           if (/^\s*(?:<\?xml[^>]*>\s*)?<mxlibrary\b/.test(data)) {
             if (foreign(selected.name)) {
               ui.loadLibrary(new LocalLibrary(ui,data,next.getTitle()))
@@ -454,7 +507,8 @@
     const syncBusy = window.installSync(ui,handle,invoke)
     window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
     window.installLibraries(ui,handle)
-    invoke('ready').then(async ({entry, draft, copy, pdfBatch, pdfSeries}) => {
+    invoke('ready').then(async ({initial, entry, draft, copy, pdfBatch, pdfSeries}) => {
+      if (initial) offerInitial(ui.getCurrentFile())
       ui.desktopPdfBatch = pdfBatch
       ui.desktopPdfSeries = pdfSeries
       if (copy) {

@@ -3,6 +3,7 @@ mod cli;
 mod company;
 mod document;
 mod export;
+mod initial;
 mod live;
 mod platform;
 
@@ -30,6 +31,7 @@ struct Entry {
 }
 #[derive(Default)]
 struct Files {
+    initial: initial::Initial,
     docs: HashMap<usize, Document>,
     next_id: usize,
     pending: Option<Entry>,
@@ -113,6 +115,7 @@ async fn pick(
 }
 #[derive(Serialize)]
 struct Startup {
+    initial: bool,
     entry: Option<Entry>,
     draft: Option<Snapshot>,
     copy: Option<Snapshot>,
@@ -141,8 +144,10 @@ fn ready(window: WebviewWindow, store: State<Store>) -> Result<Startup, String> 
     }
     let mut map = store.lock().unwrap();
     let files = editor(&mut map, &window)?;
+    let initial = !files.ready && matches!(files.initial, initial::Initial::Blank);
     files.ready = true;
     Ok(Startup {
+        initial,
         entry: files.pending.take(),
         draft: Draft::load(&mut files.draft).map_err(|e| e.to_string())?,
         copy: files.copy.take(),
@@ -339,9 +344,10 @@ fn main() {
                     eprintln!("{e}");
                 }
             }
+            let single = args.inputs.len() == 1;
             for input in args.inputs {
                 if let Err(e) = launch_path(&Path::new(&cwd).join(input))
-                    .and_then(|path| open_editor(&handle, Some(path), None))
+                    .and_then(|path| initial::open(&handle, path, single))
                 {
                     eprintln!("{e}");
                 }
@@ -377,7 +383,14 @@ fn main() {
                 open_editor(app.handle(), None, Some(draft))?;
             }
             if app.webview_windows().is_empty() {
-                open_editor(app.handle(), None, None)?;
+                build_editor(
+                    app.handle(),
+                    Files {
+                        initial: initial::Initial::Blank,
+                        ..Default::default()
+                    },
+                    false,
+                )?;
             }
             Ok(())
         })
@@ -396,6 +409,8 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            initial::claim_initial,
+            initial::finish_initial,
             platform::interface_zoom,
             platform::editor_fullscreen,
             platform::developer_tools,
@@ -471,7 +486,10 @@ fn main() {
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
-                    state.lock().unwrap().remove(window.label());
+                    let removed = state.lock().unwrap().remove(window.label());
+                    if let Some(path) = removed.and_then(|mut files| files.initial.take()) {
+                        initial::reopen(window.app_handle().clone(), path);
+                    }
                     window
                         .state::<live::Focus>()
                         .0
@@ -495,7 +513,10 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Opened { urls } => {
-                let paths = urls.into_iter().filter_map(|u| u.to_file_path().ok());
+                let paths: Vec<_> = urls
+                    .into_iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .collect();
                 // Finder can deliver openURLs before Tauri runs setup.
                 if app.try_state::<platform::Launch>().is_none() {
                     app.state::<StartupFiles>().0.lock().unwrap().extend(paths);
@@ -503,8 +524,9 @@ fn main() {
                 }
                 let handle = app.clone();
                 dialogs::after_picker(move || {
+                    let single = paths.len() == 1;
                     for path in paths {
-                        if let Err(e) = open_editor(&handle, Some(path), None) {
+                        if let Err(e) = initial::open(&handle, path, single) {
                             eprintln!("{e}")
                         }
                     }
