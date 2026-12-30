@@ -166,7 +166,7 @@ async function exportSheets(items, invoke, pdfBatch, editor) {
     }
   }
   window.installExports(ui)
-  return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch})
+  return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch,jobId:desktopCli ? 0 : undefined})
 }
 
 async function sharedFontPages(count, lastWidth = 100) {
@@ -183,11 +183,20 @@ async function sharedFontPages(count, lastWidth = 100) {
   return pdf.save()
 }
 
+test('only CLI jobs bypass the PDF writer timer, including job zero', async t => {
+  const sheet = await sharedFontPages(1)
+  const save = t.mock.method(PDFLib.PDFDocument.prototype,'save')
+  const items = [{svg:'a'}]
+  await exportSheets(items,()=>sheet)
+  await exportSheets(items,()=>sheet,null,{})
+  assert.deepEqual(save.mock.calls.map(call=>call.arguments[0].objectsPerTick),[Infinity,undefined])
+})
+
 test('one print can share a font without changing the intended radical on the next sheet', async () => {
   const items = [{svg:'a',label:'文',link:'b'},{svg:'b',label:'⽂',note:'批注'}]
   const bytes = await exportSheets(items, (command,args) => {
     assert.equal(command,'capture_pdf')
-    assert.deepEqual(args,{svg:'a',width:100,height:200,transparent:false,following:['b']})
+    assert.deepEqual(args,{svg:'a',jobId:0,width:100,height:200,transparent:false,following:['b']})
     return sharedFontPages(2)
   }, {sheets:2,bytes:2})
   const pdf = await PDFLib.PDFDocument.load(bytes)

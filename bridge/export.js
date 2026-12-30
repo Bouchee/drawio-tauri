@@ -123,7 +123,8 @@ window.installExports = ui => {
       }
     })
     // Draw.io reads the encoded subject from a PDF 1.7 object stream.
-    return pdf.save({useObjectStreams: true})
+    // Hidden CLI windows throttle the timers between PDF writer batches.
+    return pdf.save({useObjectStreams: true, objectsPerTick: jobId == null ? undefined : Infinity})
   }
 
   async function render(graph, tab, options, keepOnePage) {
