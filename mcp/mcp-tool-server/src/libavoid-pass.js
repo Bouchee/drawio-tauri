@@ -52,10 +52,13 @@ function loadShared()
       import("../../shared/route-choice.js"),
       import("../../shared/semantic/text-width.js"),
       import("../../shared/edge-end-room.js"),
+      import("../../shared/edge-version.js"),
+      import("../../shared/kept-routes.js"),
     ]).then(function(mods)
     {
       return { model: mods[0], xml: mods[1], choice: mods[2].createRouteChoice(), blockWidth: mods[3].blockWidth,
-        endRoom: mods[4].createEndRoom() };
+        endRoom: mods[4].createEndRoom(), versions: mods[5].createEdgeVersions(),
+        kept: mods[6].createKeptRoutes() };
     });
   }
 
@@ -83,6 +86,18 @@ function parentOffset(model, cell)
   }
 
   return { x: x, y: y };
+}
+
+// The waypoints of an edge in absolute coordinates.
+function lineOf(model, edge)
+{
+  var geo = model.getGeometry(edge);
+  var off = parentOffset(model, edge);
+
+  return ((geo != null && geo.points) || []).map(function(p)
+  {
+    return { x: p.x + off.x, y: p.y + off.y };
+  });
 }
 
 // Parse an mxGraph style string ("key=value;key2=value2;…") into a map.
@@ -123,11 +138,31 @@ function fixedConstraint(Routing, styleMap, source)
 // draws its connection point. Legacy stencilFlipH/V need to know whether the
 // shape is a stencil, which only a renderer does; they are ignored here. A
 // core from before rotation support has no shapeFrame: the shape then
-// routes unrotated, as it always did.
+// routes unrotated, as it always did. A rotation that is not finite is none,
+// as in the renderer and the newer cores.
 function shapeFrame(Routing, style)
 {
+  if (style != null && Math.abs(parseFloat(style.rotation)) === Infinity)
+  {
+    style = Object.assign({}, style, { rotation: 0 });
+  }
+
   return (typeof Routing.shapeFrame === "function") ?
     Routing.shapeFrame(style, false) : null;
+}
+
+// Largest absolute value in px of the coordinates and sizes of a shape that is
+// routed, as in the newer cores (AvoidRouting.maxCoordinate). Beyond it lie no
+// real diagrams, and coordinates are no longer exact.
+const MAX_COORDINATE = 1e9;
+
+// Whether the box {x, y, w, h} is in that range. Written so that NaN fails.
+function inRange(box)
+{
+  return [box.x, box.y, box.w, box.h].every(function(value)
+  {
+    return Math.abs(value) <= MAX_COORDINATE;
+  });
 }
 
 // Resolved jetty size (minimum first/last segment length, px) for one end,
@@ -256,9 +291,14 @@ function routeGraph(graph, Routing, Avoid, shared)
         // Unrotated bounds plus the style's transform (named styles
         // resolved by getCellStyle): the core turns them into the drawn box.
         var off = parentOffset(model, cell);
-        vertices.push({ id: id, x: geo.x + off.x, y: geo.y + off.y,
-          w: geo.width, h: geo.height,
-          frame: shapeFrame(Routing, graph.getCellStyle(cell)) });
+        var box = { id: id, x: geo.x + off.x, y: geo.y + off.y, w: geo.width, h: geo.height };
+
+        // One out of range is no obstacle, and its edges stay as written
+        if (inRange(box))
+        {
+          box.frame = shapeFrame(Routing, graph.getCellStyle(cell));
+          vertices.push(box);
+        }
       }
     }
     else if (model.isEdge(cell))
@@ -271,17 +311,30 @@ function routeGraph(graph, Routing, Avoid, shared)
         // Fixed connection points (exitX/entryX…) route via directed pins and
         // the per-end jettySize gives their minimum stub — like the editor.
         var sm = parseStyleMap(model.getStyle(cell));
+        var fixed = shared.versions.versionOf(model.getStyle(cell)) < 1;
         edges.push({ id: id, source: s.id, target: t.id,
           sourceConstraint: fixedConstraint(Routing, sm, true),
           targetConstraint: fixedConstraint(Routing, sm, false),
           sourceJetty: jettyFor(sm, true),
           targetJetty: jettyFor(sm, false),
-          room: { source: shared.endRoom.roomFor(sm, true, false), target: shared.endRoom.roomFor(sm, false, false) } });
+          room: { source: shared.endRoom.roomFor(sm, true, false), target: shared.endRoom.roomFor(sm, false, false) },
+          fixed: fixed,
+          line: (fixed && shared.kept.wasRouted(model.getStyle(cell))) ? lineOf(model, cell) : null });
       }
     }
   }
 
-  if (edges.length === 0) return;
+  // An edge of a diagram that was routed before keeps its line where that still
+  // fits the shapes (shared/kept-routes.js)
+  var asDrawn = (typeof Routing.toWorldFrame === "function") ? Routing.toWorldFrame(vertices, edges) :
+    { vertices: vertices, edges: edges };
+  var kept = shared.kept.keep(asDrawn.vertices, asDrawn.edges);
+
+  if (edges.every(function(e) { return kept[e.id]; })) return;
+
+  // A page with an edge that was there before the rules below were made
+  // (shared/edge-version.js) is routed once, as it always was.
+  var existing = edges.some(function(e) { return e.fixed; });
 
   // Routed twice, as before and with a connection point of its own for every
   // floating end, and the better one is kept (shared/route-choice.js). A
@@ -302,7 +355,7 @@ function routeGraph(graph, Routing, Avoid, shared)
   // can't be told: today's routes then stay.
   function sceneOf(routes)
   {
-    if (edges.length > shared.choice.maxEdges) return null;
+    if (existing || edges.length > shared.choice.maxEdges) return null;
 
     try
     {
@@ -344,10 +397,14 @@ function routeGraph(graph, Routing, Avoid, shared)
     }
 
     // The router keeps a constant distance to the shape where a line turns
-    // back beside it: out until the arrowhead has room
+    // back beside it: out until the arrowhead has room (not for existing edges)
     var drawnAs = (typeof Routing.toWorldFrame === "function") ? Routing.toWorldFrame(vertices, solve) :
       { vertices: vertices, edges: solve };
 
+    // Before that the kept lines take the place of their routes, and the
+    // others move off them
+    kept = shared.kept.keep(asDrawn.vertices, asDrawn.edges, routes);
+    routes = shared.kept.apart(drawnAs.vertices, drawnAs.edges, routes, kept);
     routes = shared.endRoom.widenRoutes(drawnAs.vertices, drawnAs.edges, routes);
 
     // A straight line gets two waypoints, so that its floating ends meet the
@@ -384,7 +441,7 @@ function routeGraph(graph, Routing, Avoid, shared)
 
   edges.forEach(function(e)
   {
-    if (!Object.prototype.hasOwnProperty.call(drawn.routes, e.id)) return;
+    if (kept[e.id] || !Object.prototype.hasOwnProperty.call(drawn.routes, e.id)) return;
 
     var edge = cells[e.id];
     var route = drawn.routes[e.id];

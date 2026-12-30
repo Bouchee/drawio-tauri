@@ -114,12 +114,9 @@
 	 * follow the mxGraph port-constraint vocabulary (N/S/E/W). Used by
 	 * computeRoutes' sourceSides/targetSides handling — the pins of all
 	 * allowed sides share one pin class, so libavoid picks the side AND the
-	 * position that route best. With centred (connectors in lanes) there is
-	 * always a pin at the midpoint, one more where their number is even, so
-	 * that a single connector can lie in the middle of the side and the lanes
-	 * on both sides of it.
+	 * position that route best.
 	 */
-	AvoidRouting.maskPinPoints = function(side, b, centred)
+	AvoidRouting.maskPinPoints = function(side, b)
 	{
 		var DIR = AvoidRouting.DIR;
 		var horizontal = (side == 'N' || side == 'S');
@@ -127,21 +124,9 @@
 		var n = Math.max(1, Math.min(9, Math.round(len / 20)));
 		var pts = [];
 
-		var at = [];
-
 		for (var i = 0; i < n; i++)
 		{
-			at.push((i + 0.5) / n);
-		}
-
-		if (centred && n % 2 == 0)
-		{
-			at.splice(n / 2, 0, 0.5);
-		}
-
-		for (i = 0; i < at.length; i++)
-		{
-			var f = at[i];
+			var f = (i + 0.5) / n;
 
 			pts.push((side == 'N') ? {x: f, y: 0, dir: DIR.up} :
 				(side == 'S') ? {x: f, y: 1, dir: DIR.down} :
@@ -154,34 +139,34 @@
 
 	/**
 	 * How far, in px, freePin moves a pin into its shape: gone when the
-	 * waypoints are rounded.
+	 * waypoints are rounded. Less where the shape is smaller than all the pins
+	 * at one point need.
 	 */
 	AvoidRouting.pinShift = 0.01;
 
 	/**
-	 * The point ({x, y}, relative to the bounds b) for the given pin so that it
-	 * lies on none of the taken ones, which it is added to: moved across the
-	 * side it is on, so that a straight line from it stays one.
+	 * The point ({x, y}, relative to the bounds b) for the given pin away from
+	 * the pins before it at the same point, which taken counts by the point:
+	 * moved across the side it is on, so that a straight line from it stays
+	 * one. Each is moved further than the last and none reaches the other side,
+	 * however small the shape is and however many there are, as libavoid only
+	 * takes proportional points from 0 to 1. An approximation: points that
+	 * differ by less than 1/1000 px count as one, and a moved pin can only meet
+	 * one of another point that is pinShift away.
 	 */
 	AvoidRouting.freePin = function(pin, b, taken)
 	{
+		var key = Math.round(pin.x * b.w * 1000) + ',' + Math.round(pin.y * b.h * 1000);
+		var count = taken[key] || 0;
+		taken[key] = count + 1;
+
 		var dx = (pin.y <= 0 || pin.y >= 1) ? 0 : ((pin.x <= 0.5) ? 1 : -1);
 		var dy = (dx != 0) ? 0 : ((pin.y <= 0) ? 1 : -1);
-		var point = {x: pin.x, y: pin.y};
+		var room = (dx != 0) ? ((dx > 0) ? 1 - pin.x : pin.x) * b.w :
+			((dy > 0) ? 1 - pin.y : pin.y) * b.h;
+		var shift = Math.min(count * AvoidRouting.pinShift, room * count / (count + 1));
 
-		while (taken.some(function(p)
-			{
-				return Math.abs(p.x - point.x) * b.w < AvoidRouting.pinShift / 2 &&
-					Math.abs(p.y - point.y) * b.h < AvoidRouting.pinShift / 2;
-			}))
-		{
-			point.x += dx * AvoidRouting.pinShift / b.w;
-			point.y += dy * AvoidRouting.pinShift / b.h;
-		}
-
-		taken.push(point);
-
-		return point;
+		return (count == 0) ? pin : {x: pin.x + dx * shift / b.w, y: pin.y + dy * shift / b.h};
 	};
 
 	/**
@@ -831,10 +816,10 @@
 	 * {x, y, dir}, by the renderer's precedence: a fixed constraint (just its
 	 * anchor) wins over a snap-point set (the shape's declared connection
 	 * points, dir defaulting to DIR.all), which wins over a side mask (pins
-	 * along every allowed side, maskPinPoints; centred is for connectors in lanes).
-	 * Returns null for a floating end (none of the three).
+	 * along every allowed side, maskPinPoints). Returns null for a floating
+	 * end (none of the three).
 	 */
-	AvoidRouting.endPins = function(b, constraint, sides, points, centred)
+	AvoidRouting.endPins = function(b, constraint, sides, points)
 	{
 		if (constraint != null && constraint.dir != null)
 		{
@@ -859,7 +844,7 @@
 		{
 			for (i = 0; i < sides.length; i++)
 			{
-				pins = pins.concat(AvoidRouting.maskPinPoints(sides[i], b, centred));
+				pins = pins.concat(AvoidRouting.maskPinPoints(sides[i], b));
 			}
 
 			return pins;
@@ -904,6 +889,1257 @@
 		}
 
 		return len;
+	};
+
+	// Waypoints are whole pixels, the ends of a route need not be
+	var tolerance = 0.5;
+
+	function near(a, b)
+	{
+		return Math.abs(a - b) < tolerance;
+	}
+
+	// Without repeated points and those on the way between their neighbours
+	function straighten(points)
+	{
+		var out = [];
+
+		points.forEach(function(p)
+		{
+			var a = out[out.length - 2];
+			var b = out[out.length - 1];
+
+			if (b != null && near(p.x, b.x) && near(p.y, b.y))
+			{
+				return;
+			}
+
+			if (a != null && ((near(a.x, b.x) && near(p.x, b.x) && (b.y - a.y) * (p.y - b.y) > 0) ||
+				(near(a.y, b.y) && near(p.y, b.y) && (b.x - a.x) * (p.x - b.x) > 0)))
+			{
+				out.pop();
+			}
+
+			out.push({x: p.x, y: p.y});
+		});
+
+		return out;
+	}
+
+	// The two ways with one bend from the one anchor to the other, which take the
+	// lines of both ends of an edge that the editor draws itself
+	function throughGap(anchors)
+	{
+		var a = anchors[0];
+		var b = anchors[1];
+
+		return [[a, {x: b.x, y: a.y}, b], [a, {x: a.x, y: b.y}, b]];
+	}
+
+	/**
+	 * What a lane that addEndRooms moves keeps free in front of a shape (more
+	 * where its route has a larger clearance), the distance to the lanes next
+	 * to it, how far beyond its corners a lane still counts as beside
+	 * something, and the comparisons one call may take (the lanes not reached
+	 * keep their place), so that a crafted diagram cannot make it run long. In
+	 * px, the last one a number.
+	 */
+	AvoidRouting.endRoomClearance = 16;
+	AvoidRouting.endRoomSpacing = 14;
+	AvoidRouting.endRoomPad = 8;
+	AvoidRouting.maxEndRoomWork = 20000000;
+
+	/**
+	 * The first or last point of an edge as a line for addEndRooms: the free
+	 * point of a dangling end, the fixed connection point, or else straight
+	 * across from the waypoint p next to it. Null where p is not beside the
+	 * shape.
+	 */
+	AvoidRouting.endBeside = function(box, constraint, freePoint, p)
+	{
+		if (box == null)
+		{
+			return (freePoint != null) ? {x: freePoint.x, y: freePoint.y} : null;
+		}
+
+		if (constraint != null)
+		{
+			var q = {x: box.x + constraint.x * box.w, y: box.y + constraint.y * box.h};
+
+			// Straight out to the first bend: the waypoint next to a connection
+			// point is rounded to whole pixels, and nudging moves the end of a
+			// connector in lanes along the side
+			var DIR = AvoidRouting.DIR;
+			var acrossX = (constraint.dir == DIR.right && p.x > q.x + 0.51) ||
+				(constraint.dir == DIR.left && p.x < q.x - 0.51);
+			var acrossY = (constraint.dir == DIR.down && p.y > q.y + 0.51) ||
+				(constraint.dir == DIR.up && p.y < q.y - 0.51);
+
+			return {x: (acrossY || Math.abs(q.x - p.x) <= 0.51) ? p.x : q.x,
+				y: (acrossX || Math.abs(q.y - p.y) <= 0.51) ? p.y : q.y};
+		}
+
+		// Outside on one axis: that side. The other one may lie on the edge of
+		// the shape, as next to a corner (0.51 for the rounded waypoint)
+		var besideX = p.x < box.x - 0.51 || p.x > box.x + box.w + 0.51;
+		var besideY = p.y < box.y - 0.51 || p.y > box.y + box.h + 0.51;
+
+		if (besideX === besideY)
+		{
+			besideX = p.x <= box.x || p.x >= box.x + box.w;
+			besideY = p.y <= box.y || p.y >= box.y + box.h;
+		}
+
+		if (besideX === besideY)
+		{
+			return null;
+		}
+
+		return (besideX) ? {x: (p.x <= box.x) ? box.x : box.x + box.w, y: p.y} :
+			{x: p.x, y: (p.y <= box.y) ? box.y : box.y + box.h};
+	};
+
+	/**
+	 * Gives the arrows room where an edge TURNS BACK at its shape (eg. a loop
+	 * back to an earlier step beside a column): the lane beside the shape moves
+	 * out until the first and the last segment are as long as sourceRoom and
+	 * targetRoom of the edge ask for, whether the end has a fixed connection
+	 * point or floats. libavoid itself keeps only the clearance there. A lane
+	 * is a segment whose two neighbours leave to the same side, so moving it
+	 * to the other side only makes them longer; edges that do not turn back
+	 * stay as they are. In a narrow gap the lane stops in the middle, or
+	 * endRoomClearance px in front of the next shape. Lanes further out that
+	 * turn the same way move along, so that a bundle keeps its spacing, but
+	 * not those of an edge with keepRoute; any other line in the way stops it,
+	 * as does a shape. A lane at an end with the room 0, or of an edge with 0
+	 * at both, stays where it is and stops others. The same rule as
+	 * createEndRoom in shared/edge-end-room.js of drawio-mcp. Without an edge
+	 * that asks for room, every route stays the very same object.
+	 *
+	 * parts: one or more solves of computeRoutes (its opts.parts), eg. those of
+	 * the clearances of the editor (LibavoidRouting.computeRoutes): the lanes
+	 * of all solves move along or stop each other, each among the shapes of its
+	 * own solve. vertices, edges: as solved (toWorldFrame). routes: the
+	 * waypoints by the id of the edge, replaced where a lane moved. lines: the
+	 * points of the routes with both ends, clearances: what each route was
+	 * found at, by the id of the edge. edgeSpacing: that of the whole solve.
+	 * all: the vertices with the containers around the terminals (before
+	 * filterEnclosing), which are no obstacles for the edges, but a lane inside
+	 * of one stays inside. skip (optional): the ids of the edges whose routes
+	 * are not used, as they are in another part. fixed (optional): the lines of
+	 * keepOffLines, which stop a lane too, one of an edge in no lane only where
+	 * the route of the moving one is in a lane.
+	 */
+	AvoidRouting.addEndRooms = function(parts, fixed)
+	{
+		var pad = AvoidRouting.endRoomPad;
+		var spacing = AvoidRouting.endRoomSpacing;
+		var work = 0;
+
+		if (!parts.some(function(part)
+		{
+			return part.edges.some(function(e)
+			{
+				return e != null && (e.sourceRoom > 0 || e.targetRoom > 0) &&
+					(part.skip == null || part.skip[e.id] !== true) &&
+					part.routes[e.id] != null && part.routes[e.id].length > 1;
+			});
+		}))
+		{
+			return;
+		}
+
+		// The lanes of a line by the index of their first point
+		function lanesOf(line)
+		{
+			var pts = line.pts;
+			var lanes = Object.create(null);
+
+			for (var k = 1; k < pts.length - 2; k++)
+			{
+				var a = pts[k];
+				var b = pts[k + 1];
+				var axis = near(a.x, b.x) ? 'x' : 'y';
+				var along = (axis == 'x') ? 'y' : 'x';
+				var before = pts[k - 1][axis] - a[axis];
+				var after = pts[k + 2][axis] - a[axis];
+
+				if (near(a[axis], b[axis]) && near(pts[k - 1][along], a[along]) &&
+					near(pts[k + 2][along], b[along]) && before * after > 0)
+				{
+					lanes[k] = {line: line, k: k, axis: axis, along: along,
+						out: (before > 0) ? -1 : 1,
+						lo: Math.min(a[along], b[along]), hi: Math.max(a[along], b[along]),
+						fixed: (k == 1 && line.sourceFixed) || (k == pts.length - 3 && line.targetFixed) ||
+							(line.sourceFixed && line.targetFixed),
+						first: k == 1 && line.hasSource,
+						last: k == pts.length - 3 && line.hasTarget};
+				}
+			}
+
+			return lanes;
+		}
+
+		function at(lane)
+		{
+			return lane.line.pts[lane.k][lane.axis];
+		}
+
+		// The shortest first or last segment at a lane, and what is missing
+		function lengths(lane)
+		{
+			var pts = lane.line.pts;
+			var first = (lane.first) ? Math.abs(pts[0][lane.axis] - at(lane)) : Infinity;
+			var last = (lane.last) ? Math.abs(pts[pts.length - 1][lane.axis] - at(lane)) : Infinity;
+
+			return {shortest: Math.min(first, last), missing: (lane.fixed) ? 0 : Math.max(0,
+				(lane.first) ? lane.line.sourceRoom - first : 0,
+				(lane.last) ? lane.line.targetRoom - last : 0)};
+		}
+
+		// Whether the segments on both sides of a lane start in the shape too
+		function holds(b, lane)
+		{
+			return [lane.line.pts[lane.k - 1], lane.line.pts[lane.k + 2]].every(function(p)
+			{
+				return p.x >= b.x - tolerance && p.x <= b.x + b.w + tolerance &&
+					p.y >= b.y - tolerance && p.y <= b.y + b.h + tolerance;
+			});
+		}
+
+		// Whether a lane itself lies in the shape
+		function contains(b, lane)
+		{
+			return [lane.line.pts[lane.k], lane.line.pts[lane.k + 1]].every(function(p)
+			{
+				return p.x >= b.x - tolerance && p.x <= b.x + b.w + tolerance &&
+					p.y >= b.y - tolerance && p.y <= b.y + b.h + tolerance;
+			});
+		}
+
+		// Whether the shapes let a lane move out by d
+		function shapesAllow(lane, d)
+		{
+			var size = (lane.axis == 'x') ? 'w' : 'h';
+			var length = (lane.axis == 'x') ? 'h' : 'w';
+			var shortest = lengths(lane).shortest;
+			var here = at(lane);
+			var boxes = lane.line.shapes.boxes;
+			var around = lane.line.shapes.around;
+
+			work += boxes.length + around.length;
+
+			function allows(b, held)
+			{
+				if (b[lane.along] > lane.hi + pad || b[lane.along] + b[length] < lane.lo - pad)
+				{
+					return true;
+				}
+
+				var one = (b[lane.axis] - here) * lane.out;
+				var other = (b[lane.axis] + b[size] - here) * lane.out;
+				var from = Math.min(one, other);
+				var to = Math.max(one, other);
+
+				if (to <= tolerance)
+				{
+					return true;
+				}
+
+				// Across it already: only to get out of it
+				if (from < -tolerance && !held)
+				{
+					return d >= to + pad;
+				}
+
+				// The side of the shape ahead, or of the container around the lane
+				var gap = (from >= -tolerance) ? from : to;
+
+				return d <= Math.max(gap - lane.line.clearance, (gap - shortest) / 2) + 1e-6;
+			}
+
+			return boxes.every(function(b)
+			{
+				return allows(b, holds(b, lane));
+			}) && around.every(function(b)
+			{
+				return (!holds(b, lane) && !contains(b, lane)) || allows(b, true);
+			});
+		}
+
+		// The lanes that have to move for one to move out by d, with how far
+		// each does. Null where a shape, or a line that cannot move, is in the
+		// way.
+		function moves(lane, d)
+		{
+			var plan = [{lane: lane, by: d}];
+
+			for (var i = 0; i < plan.length; i++)
+			{
+				var step = plan[i];
+				var own = step.lane;
+				var here = at(own);
+
+				if (work > AvoidRouting.maxEndRoomWork || !shapesAllow(own, step.by))
+				{
+					return null;
+				}
+
+				for (var l = 0; l < lines.length; l++)
+				{
+					var pts = lines[l].pts;
+					// Connectors in lanes keep the distance of their lanes, next to a line
+					// that stays the larger one, as keepOffLines left it
+					var apart = Math.max(spacing, (lines[l].stays) ? Math.max(own.line.spacing, lines[l].spacing) :
+						Math.min(own.line.spacing, lines[l].spacing));
+
+					work += pts.length;
+
+					if (lines[l].aside && own.line.spacing == 0)
+					{
+						continue;
+					}
+
+					for (var k = 0; k + 1 < pts.length; k++)
+					{
+						if (lines[l] === own.line && Math.abs(k - own.k) <= 1)
+						{
+							continue;
+						}
+
+						var a = pts[k];
+						var b = pts[k + 1];
+						var one = (a[own.axis] - here) * own.out;
+						var other = (b[own.axis] - here) * own.out;
+						var from = Math.min(one, other);
+
+						// Beside it, behind it, across it or far enough
+						if (Math.max(a[own.along], b[own.along]) < own.lo - pad ||
+							Math.min(a[own.along], b[own.along]) > own.hi + pad ||
+							from < -tolerance || from >= step.by + apart)
+						{
+							continue;
+						}
+
+						var free = from - Math.min(from, apart);
+
+						if (step.by <= free)
+						{
+							continue;
+						}
+
+						var next = (near(one, other) && !lines[l].keep) ? lines[l].lanes[k] : null;
+
+						if (next == null || next.fixed || next.axis != own.axis || next.out != own.out)
+						{
+							// It starts here, or lies on top already
+							if (from <= tolerance)
+							{
+								continue;
+							}
+
+							return null;
+						}
+
+						var by = step.by - free;
+						var index = -1;
+
+						work += plan.length;
+
+						for (var q = 0; q < plan.length; q++)
+						{
+							index = (plan[q].lane === next) ? q : index;
+						}
+
+						if (index < 0 || plan[index].by < by - 1e-6)
+						{
+							// Asked for more than before: looked at again with that
+							if (index >= 0)
+							{
+								plan.splice(index, 1);
+								i -= (index < i) ? 1 : 0;
+							}
+
+							plan.push({lane: next, by: by});
+						}
+					}
+				}
+			}
+
+			return plan;
+		}
+
+		// All that moves for a lane to get d, or the most it can get
+		function best(lane, d)
+		{
+			var plan = moves(lane, d);
+			var low = 1;
+			var high = (plan != null) ? 0 : d - 1;
+
+			while (low <= high)
+			{
+				var middle = Math.floor((low + high) / 2);
+				var tried = moves(lane, middle);
+
+				if (tried != null)
+				{
+					plan = tried;
+					low = middle + 1;
+				}
+				else
+				{
+					high = middle - 1;
+				}
+			}
+
+			return plan;
+		}
+
+		var lines = [];
+
+		// The shapes of each part, and its edges in the order of the solve,
+		// those of several parts by id as in a solve with lanes
+		var list = [];
+
+		parts.forEach(function(part)
+		{
+			var shapes = {boxes: [], byId: Object.create(null)};
+
+			part.vertices.forEach(function(v)
+			{
+				if (v != null)
+				{
+					shapes.boxes.push(v);
+					shapes.byId[v.id] = v;
+				}
+			});
+
+			shapes.around = (part.all || []).filter(function(v)
+			{
+				return v != null && shapes.byId[v.id] !== v;
+			});
+
+			part.edges.forEach(function(e)
+			{
+				if (e != null && (part.skip == null || part.skip[e.id] !== true))
+				{
+					list.push({edge: e, part: part, shapes: shapes});
+				}
+			});
+		});
+
+		if (parts.length > 1)
+		{
+			list.sort(function(a, b)
+			{
+				var ia = String(a.edge.id);
+				var ib = String(b.edge.id);
+
+				return (ia < ib) ? -1 : ((ia > ib) ? 1 : 0);
+			});
+		}
+
+		list.forEach(function(item)
+		{
+			var e = item.edge;
+			var part = item.part;
+			var byId = item.shapes.byId;
+			var route = part.routes[e.id];
+
+			if (route == null)
+			{
+				return;
+			}
+
+			var own = Math.max(AvoidRouting.laneSpacing(part.edgeSpacing) || 0,
+				AvoidRouting.laneSpacing(e.edgeSpacing) || 0);
+
+			// Without waypoints it has no lane, but is in the way of others
+			if (route.length == 0)
+			{
+				lines.push({pts: straighten(part.lines[e.id]), lanes: Object.create(null), spacing: own});
+
+				return;
+			}
+
+			var from = AvoidRouting.endBeside((e.source != null) ? byId[e.source] : null,
+				e.sourceConstraint, e.sourcePoint, route[0]);
+			var to = AvoidRouting.endBeside((e.target != null) ? byId[e.target] : null,
+				e.targetConstraint, e.targetPoint, route[route.length - 1]);
+			var line = {id: e.id, route: route.map(function(p) { return {x: p.x, y: p.y}; }),
+				pts: straighten(((from != null) ? [from] : []).concat(route, (to != null) ? [to] : [])),
+				hasSource: from != null, hasTarget: to != null,
+				sourceRoom: (e.sourceRoom > 0 && isFinite(e.sourceRoom)) ? e.sourceRoom : 0,
+				targetRoom: (e.targetRoom > 0 && isFinite(e.targetRoom)) ? e.targetRoom : 0,
+				sourceFixed: e.sourceRoom === 0, targetFixed: e.targetRoom === 0,
+				keep: e.keepRoute === true, shapes: item.shapes, routes: part.routes,
+				clearance: Math.max(AvoidRouting.endRoomClearance, part.clearances[e.id]),
+				spacing: own};
+
+			line.lanes = lanesOf(line);
+			lines.push(line);
+		});
+
+		// Moves a lane out by d, in its line and in the waypoints, and with it
+		// the ends of the lanes next to it
+		function move(lane, d)
+		{
+			var line = lane.line;
+			var pts = line.pts;
+			var here = at(lane);
+
+			line.route.forEach(function(p)
+			{
+				if (near(p[lane.axis], here) && p[lane.along] >= lane.lo - tolerance &&
+					p[lane.along] <= lane.hi + tolerance)
+				{
+					p[lane.axis] += lane.out * d;
+				}
+			});
+
+			pts[lane.k][lane.axis] += lane.out * d;
+			pts[lane.k + 1][lane.axis] += lane.out * d;
+			line.moved = true;
+
+			[lane.k - 1, lane.k + 1].forEach(function(k)
+			{
+				var next = line.lanes[k];
+
+				if (next != null)
+				{
+					next.lo = Math.min(pts[k][next.along], pts[k + 1][next.along]);
+					next.hi = Math.max(pts[k][next.along], pts[k + 1][next.along]);
+				}
+			});
+		}
+
+		(fixed || []).forEach(function(line)
+		{
+			lines.push({pts: line.pts, lanes: Object.create(null), spacing: line.spacing || 0, stays: true,
+				aside: !(line.spacing > 0) && !(line.nudge > 0)});
+		});
+
+		lines.forEach(function(line)
+		{
+			for (var k in line.lanes)
+			{
+				var missing = lengths(line.lanes[k]).missing;
+				var plan = (missing >= tolerance) ? best(line.lanes[k], Math.ceil(missing)) : null;
+
+				(plan || []).forEach(function(step)
+				{
+					move(step.lane, step.by);
+				});
+			}
+		});
+
+		lines.forEach(function(line)
+		{
+			if (line.moved)
+			{
+				line.routes[line.id] = line.route.map(function(p)
+				{
+					return {x: Math.round(p.x), y: Math.round(p.y)};
+				});
+			}
+		});
+	};
+
+	/**
+	 * How far keepOffLines moves a segment at most, in lanes, the clearance in
+	 * front of a shape and the distance of an end to the corner of its shape
+	 * where there is no room for more, in px, and the comparisons that one call
+	 * may take (the routes not reached stay as they are), so that a crafted
+	 * diagram cannot make it run long.
+	 */
+	AvoidRouting.maxLineShift = 20;
+	AvoidRouting.lineClearance = 8;
+	AvoidRouting.lineEnd = 4;
+	AvoidRouting.maxLineWork = 20000000;
+
+	/**
+	 * The lines of edges whose routes stay as they are, for keepOffLines, as an
+	 * array of {pts, spacing, nudge}. vertices and edges are the ones of
+	 * computeRoutes, routes the waypoints by the id of the edge. A route without
+	 * waypoints is drawn by the editor, straight or with a bend in the gap: it
+	 * takes the lines of both ends. nudge (optional) is the distance that edges
+	 * which are in no lane keep from the lines.
+	 */
+	AvoidRouting.linesOf = function(vertices, edges, routes, nudge)
+	{
+		var labels = AvoidRouting.withOutsideLabels(vertices, edges);
+		var world = AvoidRouting.toWorldFrame(labels.vertices, labels.edges);
+		var boxes = Object.create(null);
+		var result = [];
+
+		world.vertices.forEach(function(v)
+		{
+			if (v != null)
+			{
+				boxes[v.id] = v;
+			}
+		});
+
+		world.edges.forEach(function(e)
+		{
+			var route = (e != null) ? routes[e.id] : null;
+
+			if (route == null)
+			{
+				return;
+			}
+
+			var pts = AvoidRouting.lineOf((e.source != null) ? boxes[e.source] : null,
+				(e.target != null) ? boxes[e.target] : null, e, route).pts;
+
+			// Its shape is no obstacle (eg. without a size) and it has no waypoints
+			if (pts.some(function(p) { return p == null; }))
+			{
+				return;
+			}
+
+			((route.length > 0) ? [pts] : throughGap(pts)).forEach(function(path)
+			{
+				result.push({pts: straighten(path), spacing: AvoidRouting.laneSpacing(e.edgeSpacing), nudge: nudge});
+			});
+		});
+
+		return result;
+	};
+
+	/**
+	 * The points of a route with both ends as {pts, first, last}: first and last
+	 * are true where the end is known (endBeside). Without waypoints it goes from
+	 * the one anchor to the other, the connection points or the centres.
+	 */
+	AvoidRouting.lineOf = function(source, target, e, route)
+	{
+		if (route.length == 0)
+		{
+			var anchors = [[source, e.sourceConstraint, e.sourcePoint], [target, e.targetConstraint, e.targetPoint]].map(function(end)
+			{
+				return (end[0] == null) ? end[2] : {x: end[0].x + ((end[1] != null) ? end[1].x : 0.5) * end[0].w,
+					y: end[0].y + ((end[1] != null) ? end[1].y : 0.5) * end[0].h};
+			});
+
+			return {pts: anchors, first: true, last: true};
+		}
+
+		var from = AvoidRouting.endBeside(source, e.sourceConstraint, e.sourcePoint, route[0]);
+		var to = AvoidRouting.endBeside(target, e.targetConstraint, e.targetPoint, route[route.length - 1]);
+
+		return {pts: ((from != null) ? [from] : []).concat(route, (to != null) ? [to] : []), first: from != null, last: to != null};
+	};
+
+	/**
+	 * Moves the routes of the parts (as for addEndRooms) beside the lines that
+	 * stay where they are (linesOf): a route that was solved without them keeps
+	 * the distance of its lane, or of theirs if that is larger, instead of being
+	 * drawn on top of them. libavoid cannot do that: it has no connector that
+	 * others are nudged away from and that stays itself, so in one solve with new
+	 * edges the routes of the existing ones move. Without lines every route stays
+	 * the very same object, and so does each one that is far enough from them.
+	 *
+	 * A segment moves across its direction, all of a route to the left of its
+	 * way or all to the right, whatever leaves more distance and crosses less.
+	 * The first and the last one slide along the side of their shape, as with the
+	 * nudging of libavoid, or stay at a free end. A segment never passes a shape,
+	 * keeps its clearance to them (lineClearance where that leaves no room) and
+	 * the bends of its route, and moves by maxLineShift lanes at most. Without
+	 * room for the distance it takes the largest one there is. The routes that
+	 * are far enough stay and are in the way of the others, in the order of
+	 * their ids.
+	 *
+	 * lines: an array of {pts, spacing, nudge}, or a function that returns it for
+	 * a box {x, y, w, h}, called once with the one that the routes can reach.
+	 * Returns the lines, for addEndRooms.
+	 */
+	AvoidRouting.keepOffLines = function(parts, lines)
+	{
+		var spare = AvoidRouting.lineClearance;
+		var work = 0;
+		var region = null;
+		var found = [];
+
+		parts.forEach(function(part)
+		{
+			var byId = Object.create(null);
+			var boxes = part.vertices.filter(function(v) { return v != null; });
+
+			boxes.forEach(function(v)
+			{
+				byId[v.id] = v;
+			});
+
+			var around = (part.all || []).filter(function(v)
+			{
+				return v != null && byId[v.id] !== v;
+			});
+
+			part.edges.forEach(function(e)
+			{
+				var route = (e != null && (part.skip == null || part.skip[e.id] !== true)) ? part.routes[e.id] : null;
+
+				if (route == null)
+				{
+					return;
+				}
+
+				var source = (e.source != null) ? byId[e.source] : null;
+				var target = (e.target != null) ? byId[e.target] : null;
+				var line = AvoidRouting.lineOf(source, target, e, route);
+				var anchors = AvoidRouting.lineOf(source, target, e, []).pts;
+
+				if (anchors[0] == null || anchors[1] == null)
+				{
+					return;
+				}
+
+				found.push({id: String(e.id), edge: e, part: part, boxes: boxes, around: around, source: source, target: target,
+					pts: straighten(line.pts), first: line.first, last: line.last,
+					anchors: anchors, clearance: part.clearances[e.id],
+					jetties: [jettyOf(e.sourceJetty, e.sourceConstraint, source, target), jettyOf(e.targetJetty, e.targetConstraint, target, source)],
+					spacing: Math.max(AvoidRouting.laneSpacing(part.edgeSpacing) || 0, AvoidRouting.laneSpacing(e.edgeSpacing) || 0)});
+
+				line.pts.concat(part.lines[e.id]).forEach(function(p)
+				{
+					region = AvoidRouting.addToRegion(region, p);
+				});
+			});
+		});
+
+		if (found.length == 0)
+		{
+			return null;
+		}
+
+		if (typeof lines === 'function')
+		{
+			// The most that a segment moves, and the distance to a line there
+			var reach = found.reduce(function(max, line) { return Math.max(max, shiftOf(line)); }, 0) + AvoidRouting.maxEdgeSpacing;
+			lines = lines({x: region.x - reach, y: region.y - reach,
+				w: region.x2 - region.x + 2 * reach, h: region.y2 - region.y + 2 * reach});
+		}
+
+		if (lines == null || lines.length == 0)
+		{
+			return null;
+		}
+
+		// The segments in the way by their axis, the one that all points of a
+		// segment have in common
+		var taken = {x: [], y: []};
+
+		lines.forEach(function(line)
+		{
+			take(line.pts, line.spacing || 0, line.nudge || 0);
+		});
+
+		var close = [];
+		var clear = [];
+
+		found.sort(function(a, b)
+		{
+			return (a.id < b.id) ? -1 : ((a.id > b.id) ? 1 : 0);
+		});
+
+		// Half of the work at most is for finding the ones to move
+		found.forEach(function(line)
+		{
+			((work < AvoidRouting.maxLineWork / 2 && isClose(line)) ? close : clear).push(line);
+		});
+
+		clear.forEach(function(line)
+		{
+			((line.isBent) ? throughGap(line.anchors) : [line.pts]).forEach(function(path)
+			{
+				take(straighten(path), line.spacing, 0);
+			});
+		});
+
+		close.forEach(function(line)
+		{
+			if (work >= AvoidRouting.maxLineWork)
+			{
+				return;
+			}
+
+			var best = rated(line, line.pts, 0);
+
+			// To the left or to the right of its way, from the source and from the
+			// target, as a bend can be in the way of the one before it
+			[[1, 1], [-1, 1], [1, -1], [-1, -1]].forEach(function(way)
+			{
+				var other = moved(line, way[0], way[1]);
+
+				if (other.missing < best.missing || (other.missing == best.missing && (other.crossings < best.crossings ||
+					(other.crossings == best.crossings && other.shift < best.shift))))
+				{
+					best = other;
+				}
+			});
+
+			if (best.shift > 0 || line.isBent)
+			{
+				line.pts = best.pts;
+				store(line);
+			}
+
+			take(line.pts, line.spacing, 0);
+		});
+
+		return lines;
+
+		function shiftOf(line)
+		{
+			return AvoidRouting.maxLineShift * Math.max(line.spacing, AvoidRouting.endRoomSpacing);
+		}
+
+		// The length that the first segment of a fixed end has at least
+		function jettyOf(jetty, constraint, from, to)
+		{
+			var result = (constraint != null && from != null) ? AvoidRouting.cappedJetty(jetty, constraint, from, to) : 0;
+
+			return (result > 0 && isFinite(result)) ? result : 0;
+		}
+
+		function take(pts, spacing, nudge)
+		{
+			for (var k = 0; k + 1 < pts.length; k++)
+			{
+				var s = segment(pts, k);
+
+				if (s != null)
+				{
+					s.spacing = spacing;
+					s.nudge = nudge;
+					taken[s.axis].push(s);
+				}
+			}
+		}
+
+		// The segment from the point k on, null if it is neither level nor upright
+		function segment(pts, k)
+		{
+			var a = pts[k];
+			var b = pts[k + 1];
+			var axis = near(a.x, b.x) ? 'x' : (near(a.y, b.y) ? 'y' : null);
+			var along = (axis == 'x') ? 'y' : 'x';
+
+			return (axis == null) ? null : {axis: axis, along: along, at: a[axis], k: k, forward: b[along] > a[along],
+				lo: Math.min(a[along], b[along]), hi: Math.max(a[along], b[along])};
+		}
+
+		// The segments along the one of the line with the distance they ask for
+		function beside(line, pts, s)
+		{
+			var inner = s.k > 0 && s.k < pts.length - 2;
+			var result = [];
+			var all = taken[s.axis];
+			work += all.length;
+
+			for (var i = 0; i < all.length; i++)
+			{
+				var t = all[i];
+				var apart = Math.max(line.spacing, t.spacing) || (inner ? t.nudge : 0);
+
+				if (apart > 0 && Math.min(s.hi, t.hi) - Math.max(s.lo, t.lo) > 1)
+				{
+					result.push({at: t.at, apart: apart});
+				}
+			}
+
+			return result;
+		}
+
+		// What is missing to the distances at the place
+		function missing(others, at)
+		{
+			var result = 0;
+			work += others.length;
+
+			for (var i = 0; i < others.length; i++)
+			{
+				result = Math.max(result, others[i].apart - Math.abs(at - others[i].at));
+			}
+
+			return (result > tolerance) ? result : 0;
+		}
+
+		function missingOf(line, pts)
+		{
+			var result = 0;
+
+			for (var k = 0; k + 1 < pts.length; k++)
+			{
+				var s = segment(pts, k);
+				result += (s != null) ? missing(beside(line, pts, s), s.at) : 0;
+			}
+
+			return result;
+		}
+
+		// Whether a line in the way is too close to the route as it is drawn
+		function isClose(line)
+		{
+			var a = line.anchors[0];
+			var b = line.anchors[1];
+
+			if (line.part.routes[line.edge.id].length > 0)
+			{
+				return missingOf(line, line.pts) > 0;
+			}
+
+			// Without waypoints the editor draws it from the one anchor to the
+			// other: with a bend in the gap where they are not on one line, so
+			// that it gets the straight line that libavoid found
+			var raw = straighten(line.part.lines[line.edge.id]);
+			var level = AvoidRouting.straightLine(raw);
+
+			if (level == null)
+			{
+				return false;
+			}
+
+			var from = AvoidRouting.endBeside(line.source, null, line.edge.sourcePoint, raw[raw.length - 1]) || raw[0];
+			var to = AvoidRouting.endBeside(line.target, null, line.edge.targetPoint, raw[0]) || raw[raw.length - 1];
+			var axis = (level.vertical) ? 'x' : 'y';
+
+			line.pts = [from, to];
+			line.isBent = !near(a[axis], b[axis]);
+
+			return [a, b].some(function(anchor)
+			{
+				var pts = [from, to].map(function(p)
+				{
+					return (level.vertical) ? {x: anchor.x, y: p.y} : {x: p.x, y: anchor.y};
+				});
+
+				return missingOf(line, pts) > 0;
+			});
+		}
+
+		function rated(line, pts, shift)
+		{
+			var crossings = 0;
+
+			for (var k = 0; k + 1 < pts.length; k++)
+			{
+				var s = segment(pts, k);
+				var across = (s != null) ? taken[s.along] : [];
+				work += across.length;
+
+				for (var i = 0; i < across.length; i++)
+				{
+					var t = across[i];
+					crossings += (t.at > s.lo + tolerance && t.at < s.hi - tolerance &&
+						s.at > t.lo + tolerance && s.at < t.hi - tolerance) ? 1 : 0;
+				}
+			}
+
+			return {pts: pts, missing: Math.round(missingOf(line, pts)), crossings: crossings, shift: shift};
+		}
+
+		// The route with its segments moved to the one side of its way
+		function moved(line, side, order)
+		{
+			var pts = line.pts.map(function(p) { return {x: p.x, y: p.y}; });
+			var shift = 0;
+
+			for (var pass = 0, changed = true; pass < 3 && changed; pass++)
+			{
+				changed = false;
+
+				for (var i = 0; i + 1 < pts.length && work < AvoidRouting.maxLineWork; i++)
+				{
+					var s = segment(pts, (order > 0) ? i : pts.length - 2 - i);
+					var others = (s != null) ? beside(line, pts, s) : [];
+
+					if (others.length > 0 && missing(others, s.at) > 0)
+					{
+						var to = place(line, pts, s, others, (s.forward == (s.axis == 'x')) ? side : -side);
+
+						if (to != null && to != s.at)
+						{
+							pts[s.k][s.axis] = to;
+							pts[s.k + 1][s.axis] = to;
+							shift += Math.abs(to - s.at);
+							changed = true;
+						}
+					}
+				}
+			}
+
+			return rated(line, pts, shift);
+		}
+
+		// Where a segment has its distance: on the given side of its place, else
+		// on the other one, else where most of it is left. Null if it cannot move
+		function place(line, pts, s, others, side)
+		{
+			var clearances = [line.clearance, Math.min(line.clearance, spare)];
+			var room = null;
+
+			for (var i = 0; i < clearances.length; i++)
+			{
+				room = roomFor(line, pts, s, clearances[i]);
+
+				for (var way = side, n = 0; n < 2; n++, way = -way)
+				{
+					var to = nextFree(others, s.at, way);
+
+					if (to >= room.lo && to <= room.hi)
+					{
+						return to;
+					}
+				}
+			}
+
+			var places = others.map(function(other) { return other.at; }).concat([room.lo, room.hi]).filter(function(at)
+			{
+				return at >= room.lo && at <= room.hi;
+			}).sort(function(a, b) { return a - b; });
+			var best = null;
+			var least = missing(others, s.at) - tolerance;
+
+			for (i = 0; i < places.length && work < AvoidRouting.maxLineWork; i++)
+			{
+				[places[i], (i > 0) ? (places[i - 1] + places[i]) / 2 : places[i]].forEach(function(at)
+				{
+					at = Math.max(Math.ceil(room.lo), Math.min(Math.floor(room.hi), Math.round(at)));
+					var left = missing(others, at);
+
+					if (at >= room.lo && at <= room.hi && (left < least ||
+						(best != null && left == least && Math.abs(at - s.at) < Math.abs(best - s.at))))
+					{
+						best = at;
+						least = left;
+					}
+				});
+			}
+
+			return best;
+		}
+
+		// The next place in whole pixels, as those of waypoints, that has the
+		// distance to all of them
+		function nextFree(others, at, way)
+		{
+			var spans = others.map(function(other)
+			{
+				return {from: other.at * way - other.apart, to: other.at * way + other.apart};
+			}).sort(function(a, b) { return a.from - b.from; });
+			var result = at * way;
+			work += spans.length;
+
+			for (var i = 0; i < spans.length && spans[i].from + tolerance < result; i++)
+			{
+				if (spans[i].to - tolerance > result)
+				{
+					result = Math.ceil(spans[i].to - 1e-6);
+				}
+			}
+
+			return result * way;
+		}
+
+		// From where to where a segment can move
+		function roomFor(line, pts, s, clearance)
+		{
+			var size = (s.axis == 'x') ? 'w' : 'h';
+			var length = (s.axis == 'x') ? 'h' : 'w';
+			var lo = s.at - shiftOf(line);
+			var hi = s.at + shiftOf(line);
+			var last = pts.length - 2;
+
+			function within(from, to)
+			{
+				lo = Math.max(lo, Math.min(s.at, from));
+				hi = Math.min(hi, Math.max(s.at, to));
+			}
+
+			// Along the side of its shape
+			[[s.k == 0, line.first, line.source], [s.k == last, line.last, line.target]].forEach(function(end)
+			{
+				if (end[0] && end[1] && end[2] != null)
+				{
+					var corner = Math.min(AvoidRouting.lineEnd, end[2][size] / 4);
+					within(end[2][s.axis] + corner, end[2][s.axis] + end[2][size] - corner);
+				}
+				else if (end[0])
+				{
+					within(s.at, s.at);
+				}
+			});
+
+			// The segments next to it keep their direction and some length
+			[[pts[s.k - 1], pts[s.k], (s.k == 1) ? line.jetties[0] : 0],
+				[pts[s.k + 2], pts[s.k + 1], (s.k == last - 1) ? line.jetties[1] : 0]].forEach(function(next)
+			{
+				if (next[0] == null)
+				{
+					return;
+				}
+
+				var by = next[0][s.axis] - s.at;
+				var least = Math.max(clearance, next[2]);
+
+				if (!near(next[0][s.along], next[1][s.along]))
+				{
+					within(s.at, s.at);
+				}
+				else if (by < 0)
+				{
+					within(next[0][s.axis] + Math.min(-by, least), hi);
+				}
+				else
+				{
+					within(lo, next[0][s.axis] - Math.min(by, least));
+				}
+			});
+
+			work += line.boxes.length + line.around.length;
+
+			line.boxes.forEach(function(b)
+			{
+				var aside = Math.max(b[s.along] - s.hi, s.lo - b[s.along] - b[length]);
+				var ahead = b[s.axis] - s.at;
+				var behind = s.at - b[s.axis] - b[size];
+
+				if (aside >= clearance || (s.k == 0 && b === line.source) || (s.k == last && b === line.target))
+				{
+					return;
+				}
+
+				if (ahead >= 0)
+				{
+					within(lo, b[s.axis] - clearance);
+				}
+				else if (behind >= 0)
+				{
+					within(b[s.axis] + b[size] + clearance, hi);
+				}
+			});
+
+			// A segment inside of a container stays inside
+			line.around.forEach(function(b)
+			{
+				if (s.at >= b[s.axis] && s.at <= b[s.axis] + b[size] && s.lo >= b[s.along] && s.hi <= b[s.along] + b[length])
+				{
+					within(b[s.axis] + clearance, b[s.axis] + b[size] - clearance);
+				}
+			});
+
+			return {lo: lo, hi: hi};
+		}
+
+		function store(line)
+		{
+			var pts = line.pts;
+
+			line.part.lines[line.edge.id] = pts;
+			line.part.routes[line.edge.id] = (pts.length == 2) ?
+				(AvoidRouting.laneWaypoints(pts, line.anchors[0], line.anchors[1], line.source, line.target) || []) :
+				pts.slice((line.first) ? 1 : 0, (line.last) ? -1 : pts.length).map(function(p)
+				{
+					return {x: Math.round(p.x), y: Math.round(p.y)};
+				});
+		}
+	};
+
+	/**
+	 * Largest number of connectors, and of segments of their routes, that
+	 * computeRoutes looks for shared lines among (sharedLanes): the work grows
+	 * with the square of both.
+	 */
+	AvoidRouting.maxSharedLanes = 100;
+	AvoidRouting.maxSharedParts = 2000;
+
+	/**
+	 * Returns {count, edges}: how many pairs of the given edges run on the same
+	 * line, at least one of the two in a lane (inLane returns true for it), and
+	 * the edges in lanes in these pairs in the given order. lines: the points of
+	 * the routes by the id of the edge, an edge without a route counts in no
+	 * pair. An approximation: parts less than 1 px apart along more than 1 px.
+	 * The segments at one fixed connection point do not count, as all edges of
+	 * that point share its line. No pairs above maxSharedParts segments.
+	 */
+	AvoidRouting.sharedLanes = function(edges, lines, inLane)
+	{
+		var total = 0;
+		var parts = edges.map(function(e)
+		{
+			var pts = lines[e.id] || [];
+			var result = [];
+
+			for (var i = 1; i < pts.length; i++)
+			{
+				// The fixed connection points that it starts and ends at
+				var at = [];
+
+				if (i == 1 && e.sourceConstraint != null)
+				{
+					at.push(pts[0]);
+				}
+
+				if (i == pts.length - 1 && e.targetConstraint != null)
+				{
+					at.push(pts[i]);
+				}
+
+				result.push({at: at, x0: Math.min(pts[i - 1].x, pts[i].x), x1: Math.max(pts[i - 1].x, pts[i].x),
+					y0: Math.min(pts[i - 1].y, pts[i].y), y1: Math.max(pts[i - 1].y, pts[i].y)});
+			}
+
+			total += result.length;
+
+			return result;
+		});
+
+		if (total > AvoidRouting.maxSharedParts)
+		{
+			return {count: 0, edges: []};
+		}
+
+		// The parts of a line that both share, across and along it
+		function meet(a, b)
+		{
+			if (a.at.some(function(p)
+			{
+				return b.at.some(function(q) { return Math.abs(p.x - q.x) < 1 && Math.abs(p.y - q.y) < 1; });
+			}))
+			{
+				return false;
+			}
+
+			var x = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+			var y = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+			var vertical = Math.max(a.x1 - a.x0, b.x1 - b.x0) < 1;
+			var horizontal = Math.max(a.y1 - a.y0, b.y1 - b.y0) < 1;
+
+			return (vertical && y > 1 && x > -1) || (horizontal && x > 1 && y > -1);
+		}
+
+		var found = Object.create(null);
+		var count = 0;
+
+		for (var i = 0; i < edges.length; i++)
+		{
+			for (var k = i + 1; k < edges.length; k++)
+			{
+				if ((inLane(edges[i]) || inLane(edges[k])) && parts[i].some(function(a)
+				{
+					return parts[k].some(function(b) { return meet(a, b); });
+				}))
+				{
+					found[edges[i].id] = true;
+					found[edges[k].id] = true;
+					count++;
+				}
+			}
+		}
+
+		return {count: count, edges: edges.filter(function(e) { return found[e.id] === true && inLane(e); })};
 	};
 
 	/**
@@ -1110,752 +2346,6 @@
 	 * about 1000 times.
 	 */
 	AvoidRouting.maxShapeBufferDistance = 999;
-
-	/**
-	 * The lane of a connector of a bundle by its age: the index from the right
-	 * (seen along the bundle; the left on the screen where it runs down) of
-	 * the connector with the given age (0 is the oldest) among count lanes.
-	 * The driver, 22 December 2026: the lanes lie on both sides of the line of
-	 * a single connector, with an odd number the oldest one lies on it, with
-	 * an even number none, and the younger ones lie in turn on either side of
-	 * the older ones. A new connector, the youngest, takes the outermost lane,
-	 * so the others keep their sides and move by half a lane. Without an older
-	 * one all younger ones change their sides.
-	 */
-	AvoidRouting.laneIndex = function(age, count)
-	{
-		return Math.floor(count / 2) + ((age % 2 == 1) ? -(age + 1) / 2 : age / 2);
-	};
-
-	/**
-	 * Returns the given edges (from the youngest to the oldest) with those in
-	 * lanes (inLane(edge)) that run against the oldest one in lanes between
-	 * the same two ends turned round (source* and target* swapped), and sets
-	 * their ids in turned. libavoid orders the lanes of connectors with the
-	 * same direction only, and at the sides of a mask those of the other
-	 * direction end at other pins, so that the lanes were not even.
-	 */
-	AvoidRouting.alignLanes = function(edges, inLane, turned)
-	{
-		var starts = Object.create(null);
-		var out = edges.slice();
-
-		for (var i = edges.length - 1; i >= 0; i--)
-		{
-			var e = edges[i];
-
-			if (e == null || !inLane(e))
-			{
-				continue;
-			}
-
-			var ends = [AvoidRouting.endKey(e.source, e.sourcePoint),
-				AvoidRouting.endKey(e.target, e.targetPoint)];
-			var key = JSON.stringify(ends.slice().sort());
-
-			if (starts[key] == null)
-			{
-				starts[key] = ends[0];
-			}
-			else if (starts[key] != ends[0])
-			{
-				var copy = {};
-
-				for (var prop in e)
-				{
-					copy[(prop.indexOf('source') == 0) ? 'target' + prop.substring(6) :
-						((prop.indexOf('target') == 0) ? 'source' + prop.substring(6) : prop)] = e[prop];
-				}
-
-				turned[e.id] = true;
-				out[i] = copy;
-			}
-		}
-
-		return out;
-	};
-
-	/**
-	 * A string for the bundle of an edge (after alignLanes): edges between the
-	 * same two ends that can attach at the same points there, all others being
-	 * apart by themselves. A fixed end counts as a floating one, as both can
-	 * lead to the same line.
-	 */
-	AvoidRouting.bundleKey = function(e)
-	{
-		function pins(constraint, points, sides)
-		{
-			return (constraint != null) ? null : ((points != null && points.length > 0) ? points : sides);
-		}
-
-		return JSON.stringify([AvoidRouting.endKey(e.source, e.sourcePoint),
-			AvoidRouting.endKey(e.target, e.targetPoint),
-			pins(e.sourceConstraint, e.sourcePoints, e.sourceSides),
-			pins(e.targetConstraint, e.targetPoints, e.targetSides)]);
-	};
-
-	/**
-	 * The bundles (bundleKey) of the given edges with 2 to maxRetriedLanes of
-	 * them, as arrays. Edges from a shape to itself are left out.
-	 */
-	AvoidRouting.edgeBundles = function(edges)
-	{
-		var bundles = Object.create(null);
-
-		edges.forEach(function(e)
-		{
-			if (e.source == null || e.source !== e.target)
-			{
-				var key = AvoidRouting.bundleKey(e);
-
-				bundles[key] = bundles[key] || [];
-				bundles[key].push(e);
-			}
-		});
-
-		return Object.keys(bundles).map(function(key) { return bundles[key]; }).filter(function(bundle)
-		{
-			return bundle.length > 1 && bundle.length <= AvoidRouting.maxRetriedLanes;
-		});
-	};
-
-	/**
-	 * A string for the end of a connector: its shape, or its free point.
-	 */
-	AvoidRouting.endKey = function(id, point)
-	{
-		return (id != null) ? 'shape ' + id : ((point != null) ? 'point ' + point.x + ' ' + point.y : '');
-	};
-
-	/**
-	 * The parts of a route (pts, absolute) as {turns, corners, right}: turns
-	 * has the direction of each part between two corners (N, S, E or W),
-	 * corners its ends and bends, and right says how far right the route lies,
-	 * seen along it, as the sum over its parts, so that of two routes side by
-	 * side the right one has the larger number. Steps shorter than 0.5 px do
-	 * not count, nor do the first part at a free start and the last one at a
-	 * free end (freeStart, freeEnd) for turns and right: they only lead from a
-	 * lane to the point, from either side of it. Null for a route without
-	 * parts or with a part that is not orthogonal.
-	 */
-	AvoidRouting.routeTurns = function(pts, freeStart, freeEnd)
-	{
-		var turns = '';
-		var corners = [];
-		var rights = [];
-
-		for (var i = 1; pts != null && i < pts.length; i++)
-		{
-			var dx = pts[i].x - pts[i - 1].x;
-			var dy = pts[i].y - pts[i - 1].y;
-
-			if (Math.abs(dx) >= 0.5 && Math.abs(dy) >= 0.5)
-			{
-				return null;
-			}
-
-			var turn = (Math.abs(dy) >= 0.5) ? ((dy > 0) ? 'S' : 'N') : ((Math.abs(dx) >= 0.5) ?
-				((dx > 0) ? 'E' : 'W') : '');
-
-			if (turn != '' && turn != turns.charAt(turns.length - 1))
-			{
-				turns += turn;
-				corners.push(pts[i - 1]);
-				rights.push((turn == 'S') ? -pts[i].x : ((turn == 'N') ? pts[i].x :
-					((turn == 'E') ? pts[i].y : -pts[i].y)));
-			}
-		}
-
-		if (turns == '')
-		{
-			return null;
-		}
-
-		corners.push(pts[pts.length - 1]);
-
-		// Of two parts between two free points only the shorter one is left out
-		var skipStart = freeStart && turns.length > 1;
-		var skipEnd = freeEnd && turns.length > 1;
-
-		if (skipStart && skipEnd && turns.length == 2)
-		{
-			skipStart = AvoidRouting.endSegment(corners, true) < AvoidRouting.endSegment(corners, false);
-			skipEnd = !skipStart;
-		}
-
-		// The lane on the line of the point has no such part: an empty one, so
-		// that the corners of the lanes of a bundle go together
-		if (freeStart && !skipStart)
-		{
-			corners.unshift(corners[0]);
-		}
-
-		if (freeEnd && !skipEnd)
-		{
-			corners.push(corners[corners.length - 1]);
-		}
-
-		var from = (skipStart) ? 1 : 0;
-		var to = turns.length - ((skipEnd) ? 1 : 0);
-
-		return {turns: turns.substring(from, to), corners: corners,
-			right: rights.slice(from, to).reduce(function(a, b) { return a + b; }, 0)};
-	};
-
-	/**
-	 * The bundles of the given connectors in lanes of one solve, which are in
-	 * the order from the youngest to the oldest and aligned by alignLanes, as
-	 * {pts, conn} (their route and the entry of solveWith). Each bundle is an
-	 * array of {lane, turns, corners, right} (see routeTurns) from the oldest
-	 * to the youngest.
-	 *
-	 * A bundle are the connectors between the same two ends whose routes have
-	 * the same turns and end on the same line (a floating end and a fixed one
-	 * in the middle of its side do) or at the same pins (the sides of a mask,
-	 * the points of snapToPoint). Without the lanes they would lie on top of
-	 * each other, so each can have the lane of each other one.
-	 */
-	AvoidRouting.laneBundles = function(lanes)
-	{
-		var bundles = Object.create(null);
-
-		// The line that an end routes from, across the direction of its part
-		function line(pins, constraint, anchor, turn)
-		{
-			return (pins != null && constraint == null) ? pins :
-				Math.round(10 * ((turn == 'N' || turn == 'S') ? anchor.x : anchor.y));
-		}
-
-		for (var i = lanes.length - 1; i >= 0; i--)
-		{
-			var c = lanes[i].conn;
-			var e = c.edge;
-			var route = AvoidRouting.routeTurns(lanes[i].pts, e.source == null, e.target == null);
-
-			if (route != null)
-			{
-				var turns = route.turns;
-				var key = JSON.stringify([AvoidRouting.endKey(e.source, e.sourcePoint),
-					AvoidRouting.endKey(e.target, e.targetPoint), turns,
-					line(c.sourcePins, e.sourceConstraint, c.sourceAnchor, turns.charAt(0)),
-					line(c.targetPins, e.targetConstraint, c.targetAnchor, turns.charAt(turns.length - 1))]);
-
-				if (bundles[key] == null)
-				{
-					bundles[key] = [];
-				}
-
-				bundles[key].push({lane: lanes[i], turns: turns, corners: route.corners, right: route.right});
-			}
-		}
-
-		return Object.keys(bundles).map(function(key) { return bundles[key]; });
-	};
-
-	/**
-	 * The rule for the sides of masks: the connectors in lanes (as for
-	 * laneBundles) of a bundle (bundleKey) whose fixed ends are at the same
-	 * points share the sides at which the route of the oldest one leaves and
-	 * enters. Returns {sides, split}: sides has {source, target} by the id of
-	 * the edge (the given ones for an end without a mask), split is set by the
-	 * id of those whose bundle did not take the same sides by itself. Null if
-	 * all bundles did. Connectors that are alone are left out, and so are those
-	 * in ownSides (by id).
-	 */
-	AvoidRouting.bundleSides = function(lanes, ownSides)
-	{
-		var bundles = Object.create(null);
-		var result = {sides: Object.create(null), split: Object.create(null)};
-		var any = false;
-
-		function side(sides, constraint, points, turn)
-		{
-			return (sides == null || constraint != null || (points != null && points.length > 0)) ?
-				sides : [turn];
-		}
-
-		for (var i = lanes.length - 1; i >= 0; i--)
-		{
-			var e = lanes[i].conn.edge;
-			var route = ((e.sourceSides != null || e.targetSides != null) && ownSides[e.id] == null) ?
-				AvoidRouting.routeTurns(lanes[i].pts, e.source == null, e.target == null) : null;
-
-			if (route != null)
-			{
-				var turns = route.turns;
-				var key = AvoidRouting.bundleKey(e) + JSON.stringify([e.sourceConstraint, e.targetConstraint]);
-
-				bundles[key] = bundles[key] || [];
-				bundles[key].push({id: e.id, sides: {
-					source: side(e.sourceSides, e.sourceConstraint, e.sourcePoints, turns.charAt(0)),
-					target: side(e.targetSides, e.targetConstraint, e.targetPoints,
-						{N: 'S', S: 'N', E: 'W', W: 'E'}[turns.charAt(turns.length - 1)])}});
-			}
-		}
-
-		Object.keys(bundles).forEach(function(key)
-		{
-			var bundle = bundles[key];
-			var shared = bundle[0].sides;
-			var split = bundle.some(function(item)
-			{
-				return JSON.stringify(item.sides) != JSON.stringify(shared);
-			});
-
-			if (bundle.length > 1)
-			{
-				bundle.forEach(function(item)
-				{
-					result.sides[item.id] = shared;
-
-					if (split)
-					{
-						result.split[item.id] = true;
-						any = true;
-					}
-				});
-			}
-		});
-
-		return (any) ? result : null;
-	};
-
-	/**
-	 * Smallest distance in px to which fitLanes moves the lanes of a bundle
-	 * closer together.
-	 */
-	AvoidRouting.minLaneSpacing = 5;
-
-	/**
-	 * How often computeRoutes solves the bundles whose lanes libavoid left on
-	 * top of each other again: first with minRetrySpacing, then, only for those
-	 * with room there, from the largest distance down to it.
-	 */
-	AvoidRouting.maxLaneRetries = 4;
-
-	/**
-	 * Largest number of lanes in a bundle that is solved again (maxLaneRetries).
-	 * More have no room at most shapes, and the time of a solve of parallel
-	 * connectors grows with about the cube of their number: 200 took 40 s.
-	 */
-	AvoidRouting.maxRetriedLanes = 40;
-
-	/**
-	 * Smallest distance in px of the retries (maxLaneRetries): five lanes have
-	 * room at the 30 px high row of a table.
-	 */
-	AvoidRouting.minRetrySpacing = 3;
-
-	/**
-	 * The lanes of the given bundle (laneBundles) of a solve with the given
-	 * distance as {near, corners}. near is true if no two neighbours are
-	 * further apart than the distance (rounded by libavoid, 1 px), so that no
-	 * lane of another connector and no shape should lie between them (an
-	 * approximation). corners has the corners of each lane: those of libavoid,
-	 * or where near lanes that lie in the same order at each corner are uneven
-	 * by more than 1 px (at a corner of a shape, or in a channel with other
-	 * connectors), evenly between the two outermost ones.
-	 */
-	AvoidRouting.evenLanes = function(bundle, distance)
-	{
-		var sorted = bundle.slice().sort(function(a, b) { return a.right - b.right; });
-		var first = sorted[0].corners;
-		var last = sorted[sorted.length - 1].corners;
-		var near = true;
-		var ordered = true;
-		var uneven = false;
-
-		// The gap to the next lane if all are even
-		function step(k, axis)
-		{
-			return (last[k][axis] - first[k][axis]) / (sorted.length - 1);
-		}
-
-		for (var i = 1; i < sorted.length; i++)
-		{
-			for (var k = 0; k < first.length; k++)
-			{
-				['x', 'y'].forEach(function(axis)
-				{
-					var gap = sorted[i].corners[k][axis] - sorted[i - 1].corners[k][axis];
-
-					near = near && Math.abs(gap) <= distance + 1;
-					ordered = ordered && (Math.abs(gap) <= 1 || gap * step(k, axis) > 0);
-					uneven = uneven || Math.abs(gap - step(k, axis)) > 1;
-				});
-			}
-		}
-
-		return {near: near, corners: bundle.map(function(item)
-		{
-			var index = sorted.indexOf(item);
-
-			return (!near || !ordered || !uneven) ? item.corners : first.map(function(corner, k)
-			{
-				return {x: corner.x + index * step(k, 'x'), y: corner.y + index * step(k, 'y')};
-			});
-		})};
-	};
-
-	/**
-	 * The box {x1, y1, x2, y2} of the part of a lane from the corner k to the
-	 * next one.
-	 */
-	AvoidRouting.partBox = function(corners, k)
-	{
-		var from = corners[k];
-		var to = corners[k + 1];
-
-		return {x1: Math.min(from.x, to.x), y1: Math.min(from.y, to.y),
-			x2: Math.max(from.x, to.x), y2: Math.max(from.y, to.y)};
-	};
-
-	/**
-	 * The rule for the clearance of a part of a lane that is moved after
-	 * libavoid, from the box (partBox) where libavoid put it to the box after:
-	 * it comes no closer to a shape than the clearance, or, where libavoid put
-	 * this part closer already, no closer than that. A shape that the part
-	 * reaches already, such as the one that it ends at, does not count.
-	 * Tolerance: 0.5 px, which vanish in the rounding of the waypoints.
-	 */
-	AvoidRouting.keepsClear = function(before, after, shapes, clearance)
-	{
-		// The distance of a box to a shape, negative inside
-		function gap(box, v)
-		{
-			return Math.max(v.x - box.x2, box.x1 - v.x - v.w, v.y - box.y2, box.y1 - v.y - v.h);
-		}
-
-		return shapes.every(function(v)
-		{
-			var from = gap(before, v);
-
-			return from <= 0 || gap(after, v) >= Math.min(clearance, from) - 0.5;
-		});
-	};
-
-	/**
-	 * Moves the given lanes (evenLanes) of a bundle (laneBundles) that turn
-	 * back at an end (eg. from the bottom of a shape to the bottom of another
-	 * one) out from it, where the innermost one is shorter there than the
-	 * minimum of its connector, so that all keep their distance. Lanes that do
-	 * not turn back have no such side, as the one that is too short at one end
-	 * is the longest at the other. They stay where they are if the area that
-	 * one of them moves over has no room (see fitLanes).
-	 */
-	AvoidRouting.moveLanesOut = function(bundle, lanes, room)
-	{
-		var turns = bundle[0].turns;
-		var count = turns.length;
-		var last = lanes.corners[0].length - 1;
-
-		if (!lanes.near || count < 3)
-		{
-			return;
-		}
-
-		[true, false].forEach(function(atStart)
-		{
-			var turn = turns.charAt(atStart ? 0 : count - 1);
-
-			if (turn != {N: 'S', S: 'N', E: 'W', W: 'E'}[turns.charAt(atStart ? 2 : count - 3)])
-			{
-				return;
-			}
-
-			var missing = 0;
-
-			bundle.forEach(function(item, i)
-			{
-				var c = item.lane.conn;
-				var jetty = (atStart) ? ((c.scp != null) ? c.sourceJetty : 0) :
-					((c.tcp != null) ? c.targetJetty : 0);
-
-				missing = Math.max(missing, jetty - AvoidRouting.endSegment(lanes.corners[i], atStart));
-			});
-
-			// Tolerance as for the checkpoints
-			if (missing <= 0.5)
-			{
-				return;
-			}
-
-			// Out from the end: along the first part, against the last one
-			var axis = (turn == 'E' || turn == 'W') ? 'x' : 'y';
-			var by = ((turn == 'E' || turn == 'S') == atStart) ? missing : -missing;
-			var k = (atStart) ? 1 : last - 2;
-
-			// The outermost lane is not always the longest one
-			if (lanes.corners.every(function(corners, i)
-				{
-					var area = AvoidRouting.partBox(corners, k);
-					area[axis + ((by > 0) ? '2' : '1')] += by;
-
-					return room.isClear(AvoidRouting.partBox(bundle[i].corners, k), area) &&
-						room.isFree(area, axis == 'y', bundle);
-				}))
-			{
-				lanes.corners = lanes.corners.map(function(corners)
-				{
-					return corners.map(function(corner, i)
-					{
-						var moved = {x: corner.x, y: corner.y};
-
-						if (i == k || i == k + 1)
-						{
-							moved[axis] += by;
-						}
-
-						return moved;
-					});
-				});
-			}
-		});
-	};
-
-	/**
-	 * The routes (corners) of the lanes of the given bundle (laneBundles) of a
-	 * solve with the given distance of the lanes, or null where the line in the
-	 * middle of them is itself shorter at an end than the minimum of a
-	 * connector (sourceJetty, targetJetty). Where only the outer lanes are
-	 * shorter, all lanes are moved out from the end (moveLanesOut) or
-	 * evenly closer to the middle, so that they stay on both sides of it: a
-	 * checkpoint (see solveWith) would put the lane that is too short on the
-	 * other side of all others. Null also where they would have to move closer
-	 * but are not near each other (evenLanes) or would come too close to a
-	 * shape. Lanes that only evenLanes brought too close to a shape stay as
-	 * libavoid put them. An approximation: they are not moved closer than
-	 * minLaneSpacing, so that where even that has no room the minimum is not
-	 * kept, but the clearance is.
-	 *
-	 * room has the obstacles of the solve: isClear(before, after) is
-	 * keepsClear for its shapes and its clearance, and isFree(box, horizontal,
-	 * bundle) is true if no connector that is not in the bundle runs along the
-	 * box.
-	 */
-	AvoidRouting.fitLanes = function(bundle, distance, room)
-	{
-		var count = bundle.length;
-		var lanes = AvoidRouting.evenLanes(bundle, distance);
-
-		// Each lane is compared with the one that libavoid gave to its connector
-		function isClear(corners)
-		{
-			return bundle.every(function(item, i)
-			{
-				return item.corners.every(function(corner, k)
-				{
-					return k == 0 || room.isClear(AvoidRouting.partBox(item.corners, k - 1),
-						AvoidRouting.partBox(corners[i], k - 1));
-				});
-			});
-		}
-
-		if (!isClear(lanes.corners))
-		{
-			lanes.corners = bundle.map(function(item) { return item.corners; });
-		}
-
-		AvoidRouting.moveLanesOut(bundle, lanes, room);
-
-		var middle = lanes.corners[0].map(function(corner, i)
-		{
-			var x = 0;
-			var y = 0;
-
-			lanes.corners.forEach(function(corners)
-			{
-				x += corners[i].x / count;
-				y += corners[i].y / count;
-			});
-
-			return {x: x, y: y};
-		});
-		var factor = 1;
-
-		for (var k = 0; k < 2; k++)
-		{
-			var atStart = k == 0;
-			var length = AvoidRouting.endSegment(middle, atStart);
-			var jetty = 0;
-			var missing = 0;
-
-			bundle.forEach(function(item, i)
-			{
-				var c = item.lane.conn;
-
-				jetty = Math.max(jetty, (atStart) ? ((c.scp != null) ? c.sourceJetty : 0) :
-					((c.tcp != null) ? c.targetJetty : 0));
-				missing = Math.max(missing, length - AvoidRouting.endSegment(lanes.corners[i], atStart));
-			});
-
-			// Tolerance as for the checkpoints
-			if (length < jetty - 0.5)
-			{
-				return null;
-			}
-
-			if (count > 1 && length - missing < jetty - 0.5)
-			{
-				factor = Math.min(factor, Math.max((length - jetty) / missing,
-					AvoidRouting.minLaneSpacing * (count - 1) / (2 * missing)));
-			}
-		}
-
-		if (factor >= 1)
-		{
-			return lanes.corners;
-		}
-
-		var closer = lanes.corners.map(function(corners)
-		{
-			return corners.map(function(corner, i)
-			{
-				return {x: middle[i].x + factor * (corner.x - middle[i].x),
-					y: middle[i].y + factor * (corner.y - middle[i].y)};
-			});
-		});
-
-		return (lanes.near && isClear(closer)) ? closer : null;
-	};
-
-	/**
-	 * Gives the lanes of each bundle (laneBundles) to its connectors by their
-	 * age (laneIndex): changes the pts of the given lanes. The lines drawn
-	 * stay as libavoid put them, with the same crossings (but evenly apart, and
-	 * closer together or further out where fitLanes needs it, see room there).
-	 * Lanes of connectors with other ends keep the order of libavoid,
-	 * which follows from where they turn off, and so does a bundle without room
-	 * for the first and last parts whose connectors have different minimums, if
-	 * the order by age made more of them too short.
-	 */
-	AvoidRouting.orderLanes = function(lanes, distance, room)
-	{
-		// By how much the first and last part are too short
-		function missing(item, pts)
-		{
-			var c = item.lane.conn;
-
-			return ((c.scp != null) ? Math.max(0, c.sourceJetty - AvoidRouting.endSegment(pts, true)) : 0) +
-				((c.tcp != null) ? Math.max(0, c.targetJetty - AvoidRouting.endSegment(pts, false)) : 0);
-		}
-
-		AvoidRouting.laneBundles(lanes).forEach(function(bundle)
-		{
-			if (bundle.length < 2)
-			{
-				return;
-			}
-
-			var routes = AvoidRouting.fitLanes(bundle, distance, room);
-			var sorted = bundle.map(function(item, i)
-			{
-				return {right: item.right, pts: (routes != null) ? routes[i] : item.corners};
-			}).sort(function(a, b)
-			{
-				return b.right - a.right;
-			});
-
-			var given = bundle.map(function(item, age)
-			{
-				return sorted[AvoidRouting.laneIndex(age, bundle.length)].pts;
-			});
-			var more = 0;
-
-			bundle.forEach(function(item, age)
-			{
-				more += missing(item, given[age]) - missing(item, item.corners);
-			});
-
-			// Tolerance as for the checkpoints
-			if (routes != null || more <= 0.5)
-			{
-				bundle.forEach(function(item, age)
-				{
-					item.lane.pts = given[age];
-				});
-			}
-		});
-	};
-
-	/**
-	 * The parts of the final route (pts, absolute with both ends) of an edge in
-	 * a lane for lanesOnTop: boxes (partBox) with the point that a part leads
-	 * to, if its end is a fixed or a free point.
-	 */
-	AvoidRouting.laneParts = function(e, pts)
-	{
-		var route = AvoidRouting.routeTurns(pts, e.source == null, e.target == null);
-		var corners = (route != null) ? route.corners : [];
-
-		return corners.slice(1).map(function(corner, k)
-		{
-			var box = AvoidRouting.partBox(corners, k);
-
-			box.from = (k == 0 && (e.source == null || e.sourceConstraint != null)) ? corners[0] : null;
-			box.to = (k == corners.length - 2 && (e.target == null || e.targetConstraint != null)) ? corner : null;
-
-			return box;
-		});
-	};
-
-	/**
-	 * The rule for lanes on top of each other: returns those of the given edges
-	 * of which a part runs along a part of another one of the given others (which
-	 * may have the edges too), closer than the given distance and for more than
-	 * 1 px, whatever turns their routes have. parts has the laneParts by the id
-	 * of the edge; edges without them are left out. Two parts that lead to the
-	 * same point do not count, as they cannot be apart.
-	 */
-	AvoidRouting.lanesOnTop = function(edges, others, parts, distance)
-	{
-		function isSame(p, q)
-		{
-			return p != null && q != null && Math.abs(p.x - q.x) < 1 && Math.abs(p.y - q.y) < 1;
-		}
-
-		function isOnTop(a, b)
-		{
-			// What they share, negative for a gap. Only parts in the same
-			// direction share more than 1 px along it
-			var width = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
-			var height = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
-
-			return ((width > 1 && height > -distance) || (height > 1 && width > -distance)) &&
-				!isSame(a.from, b.from) && !isSame(a.from, b.to) && !isSame(a.to, b.from) && !isSame(a.to, b.to);
-		}
-
-		// The box around all parts of an edge: most pairs of a large diagram are
-		// apart as a whole
-		function bounds(e)
-		{
-			return (parts[e.id] != null && parts[e.id].length > 0) ? parts[e.id].reduce(function(box, part)
-			{
-				return {x1: Math.min(box.x1, part.x1), y1: Math.min(box.y1, part.y1),
-					x2: Math.max(box.x2, part.x2), y2: Math.max(box.y2, part.y2)};
-			}) : null;
-		}
-
-		var boxes = others.map(bounds);
-
-		return edges.filter(function(e)
-		{
-			var own = bounds(e);
-
-			return own != null && others.some(function(other, i)
-			{
-				var box = boxes[i];
-
-				return box != null && other.id !== e.id &&
-					box.x1 < own.x2 + distance && box.x2 > own.x1 - distance &&
-					box.y1 < own.y2 + distance && box.y2 > own.y1 - distance &&
-					parts[e.id].some(function(a)
-					{
-						return parts[other.id].some(function(b) { return isOnTop(a, b); });
-					});
-			});
-		});
-	};
 
 	/**
 	 * Largest distance in px between the lanes of computeRoutes (its
@@ -2077,10 +2567,10 @@
 	 * @param {Array<{id,source,target,sourcePoint?,targetPoint?,
 	 *        sourceConstraint?,targetConstraint?,
 	 *        sourcePoints?,targetPoints?,sourceSides?,targetSides?,
-	 *        sourceJetty?,targetJetty?,edgeSpacing?,order?}>} edges
+	 *        sourceJetty?,targetJetty?,sourceRoom?,targetRoom?,keepRoute?,
+	 *        edgeSpacing?}>} edges
 	 *        Edges referencing vertex ids. edgeSpacing puts the edge in a lane
-	 *        (see opts.edgeSpacing); order (a number, lower is older) gives
-	 *        its place among them (laneIndex). An end may instead be a DANGLING free
+	 *        (see opts.edgeSpacing). An end may instead be a DANGLING free
 	 *        point — sourcePoint/targetPoint {x,y} in absolute coords, used when
 	 *        that terminal has no vertex (an unconnected endpoint): it routes to
 	 *        a plain Point ConnEnd (no shape, no direction), matching the
@@ -2107,9 +2597,29 @@
 	 *        minimum; snapped and masked ends behave like floating ones here
 	 *        (their first bend naturally sits ~shapeBufferDistance out).
 	 *        Ends with the same candidate pins on one shape share them.
+	 *        *Room = the minimum length of the first/last segment in px where
+	 *        the edge turns back beside that shape, for every kind of end, so
+	 *        that its arrow has room (addEndRooms). 0 keeps the end as
+	 *        libavoid found it, also where the lane of another edge would push
+	 *        it; without it the lane only moves along with others, unless
+	 *        keepRoute is true: every lane of this edge then stays, and the
+	 *        lane of another edge stops in front of it. Without a room above 0
+	 *        in the solve, all routes are as before.
+	 *        keepRoute: false of every edge of the solve (new connectors)
+	 *        keeps pins of different ends at one point apart (freePin) and
+	 *        lanes off one line in a narrow corridor (sharedLanes).
 	 * @param {{shapeBufferDistance?:number,idealNudgingDistance?:number,
-	 *        nudgeShapeSegments?:boolean,edgeSpacing?:number}} [opts]
-	 *        Defaults: 16 / 14 / false / none. nudgeShapeSegments nudges apart the
+	 *        nudgeShapeSegments?:boolean,edgeSpacing?:number,
+	 *        parts?:Array,skip?:Object,lines?:Array|Function}} [opts]
+	 *        Defaults: 16 / 14 / false / none. parts: an array that takes this
+	 *        solve for addEndRooms with other solves, which the caller runs:
+	 *        the routes lack the room for the arrows until then; skip has the
+	 *        ids of its edges whose routes the caller does not use. lines: the
+	 *        lines of edges that are not in the solve and stay where they are
+	 *        (linesOf), which the routes keep off (keepOffLines); with parts it
+	 *        is the caller who runs that too. Without it the routes are as
+	 *        before.
+	 *        nudgeShapeSegments nudges apart the
 	 *        segments that attach to a shape, so that ends sharing a pin
 	 *        (a side midpoint) don't share their first segment; always on when
 	 *        a vertex has an outside label. A connector libavoid finds no route for is
@@ -2121,15 +2631,8 @@
 	 *        that one: segments of different connectors that would lie on top
 	 *        of each other are nudged apart by that distance (the largest of the
 	 *        solve; it replaces idealNudgingDistance, turns nudgeShapeSegments
-	 *        on and orders the connectors from the youngest to the oldest, by
-	 *        order, then id, also those without lanes in the same solve).
-	 *        libavoid spreads the lanes of a shared segment evenly on both sides
-	 *        of the line they share: two lie half the distance off it, the middle
-	 *        one of three on it. Of connectors between the same two ends, in
-	 *        either direction, the oldest gets the middle lane (with an even
-	 *        number one of the two next to the line) and the younger ones the
-	 *        lanes in turn on both sides of it, see orderLanes. A straight route
-	 *        of a connector in a lane
+	 *        on and orders the connectors by id, also those without lanes in
+	 *        the same solve), and a straight route of a connector in a lane
 	 *        that libavoid nudged off the line between its ends keeps its lane
 	 *        as two waypoints (laneWaypoints). Without lanes in the solve the
 	 *        routes are as before.
@@ -2163,18 +2666,22 @@
 		var lanes = allLanes != null;
 		var laneNudge = (allLanes != null) ? allLanes : 0;
 
-		// The connectors in lanes that are solved from their target to their
-		// source (alignLanes), by id
-		var turned = Object.create(null);
-
-		function inLanes(e)
+		// Only new connectors, as the caller says (keepRoute: false of every one):
+		// what is new here is for these alone, the others route as ever
+		var fresh = edges.length > 0 && edges.every(function(e)
 		{
-			return allLanes != null || laneIds[e.id] === true;
-		}
+			return e == null || e.keepRoute === false;
+		});
 
 		for (var li = 0; li < edges.length; li++)
 		{
 			var ls = (edges[li] != null) ? AvoidRouting.laneSpacing(edges[li].edgeSpacing) : null;
+
+			// A loop has no route (see solveWith), so it asks new lanes for no distance
+			if (fresh && ls != null && edges[li].source != null && edges[li].source === edges[li].target)
+			{
+				continue;
+			}
 
 			if (ls != null)
 			{
@@ -2188,31 +2695,16 @@
 		{
 			nudge = laneNudge;
 
-			// From the youngest to the oldest (order, then id; without an order
-			// the oldest), so that the lanes do not depend on the order in
-			// which the connectors are given: orderLanes gives the lanes of a
-			// bundle by this age, and libavoid breaks ties between others by
-			// the order in the solve
-			var age = function(e)
-			{
-				return (e != null && typeof e.order === 'number' && isFinite(e.order)) ? e.order : -Infinity;
-			};
-
+			// libavoid puts the first connector of a group of lanes on the
+			// right or bottom: in the order of the ids, so that the lanes do not
+			// depend on the order in which the connectors are given
 			edges = edges.slice().sort(function(a, b)
 			{
-				var d = age(b) - age(a);
-
-				if (d < 0 || d > 0)
-				{
-					return d;
-				}
-
 				var ia = (a != null) ? String(a.id) : '';
 				var ib = (b != null) ? String(b.id) : '';
 
-				return (ia < ib) ? 1 : ((ia > ib) ? -1 : 0);
+				return (ia < ib) ? -1 : ((ia > ib) ? 1 : 0);
 			});
-			edges = AvoidRouting.alignLanes(edges, inLanes, turned);
 		}
 
 		// Half of an infinite clearance is infinite, so the retry of the
@@ -2259,7 +2751,13 @@
 
 		// Containers the terminals live in are not obstacles (also feeds the
 		// jettyStub checks below, so stubs inside a container are preserved).
+		var withContainers = vertices;
 		vertices = AvoidRouting.filterEnclosing(vertices, edges);
+
+		// The routes with both ends as libavoid gave them, and the clearance
+		// that each was found at (addEndRooms)
+		var lines = Object.create(null);
+		var clearances = Object.create(null);
 
 		function collinear(a, b, c)
 		{
@@ -2361,17 +2859,13 @@
 				{x: b.x + b.w / 2, y: b.y + b.h / 2};
 		}
 
-		// One libavoid solve of batch at the given clearance and distance of the
-		// nudging around the given obstacles. Returns {routes, points, parts,
-		// failed}: the routed edges' bends by edge id, every route's points
-		// (endpoints included), those in lanes as laneParts by edge id, and the
-		// edges libavoid found NO route for (isFallbackRoute), in batch order.
-		// pass is the one of routeAll; sides are those that the masks of
-		// connectors are limited to (bundleSides), null for the first solve of a
-		// batch.
-		function solveWith(batch, clearance, distance, obstacles, pass, sides)
+		// One libavoid solve of batch at the given clearance around the given
+		// obstacles. Returns {routes, points, failed}: the routed edges' bends
+		// by edge id, every route's points (endpoints included) and the edges
+		// libavoid found NO route for (isFallbackRoute), in batch order.
+		function solveWith(batch, clearance, obstacles)
 		{
-			var result = {routes: Object.create(null), points: [], parts: Object.create(null), failed: []};
+			var result = {routes: Object.create(null), points: [], failed: []};
 			var bounds = Object.create(null);
 			var shapes = [];
 			var routable = [];
@@ -2388,6 +2882,13 @@
 				}
 			}
 
+			// The shape of an end. A new connector without one there has none, also
+			// where a shape has the id null or undefined
+			function boundsOf(id)
+			{
+				return (fresh && id == null) ? null : bounds[id];
+			}
+
 			for (i = 0; i < batch.length; i++)
 			{
 				var e = batch[i];
@@ -2400,8 +2901,8 @@
 				// shape. Skipping leaves the caller's loop styling and waypoints
 				// untouched (an edge with no route entry is never written), e.g.
 				// draw.io's inner-loop-waypoint self-loops.
-				if (e != null && (bounds[e.source] != null || e.sourcePoint != null) &&
-					(bounds[e.target] != null || e.targetPoint != null) &&
+				if (e != null && (boundsOf(e.source) != null || e.sourcePoint != null) &&
+					(boundsOf(e.target) != null || e.targetPoint != null) &&
 					(e.source == null || e.source !== e.target))
 				{
 					routable.push(e);
@@ -2422,7 +2923,7 @@
 			var router = new Avoid.Router(Avoid.RouterFlag.OrthogonalRouting.value);
 
 			try { router.setRoutingParameter(Avoid.RoutingParameter.shapeBufferDistance, clearance); } catch (e) {}
-			try { router.setRoutingParameter(Avoid.RoutingParameter.idealNudgingDistance, distance); } catch (e) {}
+			try { router.setRoutingParameter(Avoid.RoutingParameter.idealNudgingDistance, nudge); } catch (e) {}
 
 			if (routable.length > AvoidRouting.maxUnifyingEdges)
 			{
@@ -2463,9 +2964,10 @@
 			// builds): the connector registered second got no route at all —
 			// every fan-out/fan-in on one fixed connection point, snap-point
 			// set or side mask. The key is order-free; the pins are registered
-			// in the first end's order. With lanes, a pin at the point of
-			// another class (the middle of a side as a fixed point and in a
-			// mask) is moved into the shape by pinShift, which keeps its line.
+			// in the first end's order. Among new connectors only (fresh), a pin
+			// at the point of another class (the middle of a side as a fixed
+			// point and in a mask) is moved into the shape by pinShift, which
+			// keeps its line; the others keep the route that they have without.
 			function pinClassFor(vid, pins)
 			{
 				var parts = [];
@@ -2481,12 +2983,24 @@
 				{
 					pinClasses[key] = ++pinClass;
 
+					// A pin that the set of a new connector has twice is one
+					var known = Object.create(null);
+
 					for (k = 0; k < pins.length; k++)
 					{
+						var name = pins[k].x + ',' + pins[k].y + ',' + pins[k].dir;
+
+						if (fresh && known[name] === true)
+						{
+							continue;
+						}
+
+						known[name] = true;
+
 						// Registers itself with the ShapeRef (freed with the
 						// router); the wrapper is only kept to make it shareable.
-						var at = (lanes) ? AvoidRouting.freePin(pins[k], bounds[vid],
-							pinPoints[vid] = pinPoints[vid] || []) : pins[k];
+						var at = (fresh) ? AvoidRouting.freePin(pins[k], bounds[vid],
+							pinPoints[vid] = pinPoints[vid] || Object.create(null)) : pins[k];
 						var pin = new Avoid.ShapeConnectionPin(shapeRefs[vid], pinClass,
 							at.x, at.y, true, 0, pins[k].dir);
 						pin.setExclusive(false);
@@ -2554,13 +3068,12 @@
 			for (i = 0; i < routable.length; i++)
 			{
 				e = routable[i];
-				var sb = bounds[e.source];
-				var tb = bounds[e.target];
-				var only = (sides != null) ? sides[e.id] : null;
-				var sPins = (sb != null) ? AvoidRouting.endPins(sb, e.sourceConstraint,
-					(only != null) ? only.source : e.sourceSides, e.sourcePoints, inLanes(e)) : null;
-				var tPins = (tb != null) ? AvoidRouting.endPins(tb, e.targetConstraint,
-					(only != null) ? only.target : e.targetSides, e.targetPoints, inLanes(e)) : null;
+				var sb = boundsOf(e.source);
+				var tb = boundsOf(e.target);
+				var sPins = (sb != null) ? AvoidRouting.endPins(sb,
+					e.sourceConstraint, e.sourceSides, e.sourcePoints) : null;
+				var tPins = (tb != null) ? AvoidRouting.endPins(tb,
+					e.targetConstraint, e.targetSides, e.targetPoints) : null;
 
 				// ConnRef copies the ConnEnds, so free them after construction
 				// (they are not owned by the router).
@@ -2628,85 +3141,6 @@
 
 			router.processTransaction();
 
-			// The connectors that libavoid found a route for, with their route
-			// (and the others in failed, where given)
-			function readRoutes(failed)
-			{
-				var read = [];
-
-				for (var i = 0; i < conns.length; i++)
-				{
-					var pts = readRoute(conns[i].conn);
-
-					if (!AvoidRouting.isFallbackRoute(pts, conns[i].sourcePins, conns[i].targetPins,
-						conns[i].sourceCentre, conns[i].targetCentre))
-					{
-						read.push({conn: conns[i], pts: pts, inLane: inLanes(conns[i].edge)});
-					}
-					else if (failed != null)
-					{
-						failed.push(conns[i].edge);
-					}
-				}
-
-				return read;
-			}
-
-			function onlyLanes(read)
-			{
-				return read.filter(function(r) { return r.inLane; });
-			}
-
-			// The room of fitLanes among the given routes. No part of a connector
-			// that is not in the bundle runs along a free box closer than
-			// minLaneSpacing; connectors that cross it cross the lanes anyway.
-			function roomIn(read)
-			{
-				return {isClear: function(before, after)
-				{
-					return AvoidRouting.keepsClear(before, after, shapes, clearance);
-				}, isFree: function(box, horizontal, bundle)
-				{
-					var gap = AvoidRouting.minLaneSpacing;
-
-					return read.every(function(r)
-					{
-						return bundle.some(function(item) { return item.lane == r; }) ||
-							r.pts.every(function(p, i)
-							{
-								var q = r.pts[Math.max(0, i - 1)];
-
-								return Math.abs(p[horizontal ? 'y' : 'x'] - q[horizontal ? 'y' : 'x']) >= 0.5 ||
-									Math.max(p.x, q.x) <= box.x1 - gap || Math.min(p.x, q.x) >= box.x2 + gap ||
-									Math.max(p.y, q.y) <= box.y1 - gap || Math.min(p.y, q.y) >= box.y2 + gap;
-							});
-					});
-				}};
-			}
-
-			// Of two ways of the same length libavoid takes either one for each
-			// connector. A bundle whose connectors took different sides of their
-			// masks is solved again with the sides of the oldest one. The pass
-			// takes a note of it, whichever solve it is (the first one, one at a
-			// smaller clearance or a smaller distance), as computeRoutes gives
-			// them their own sides back where that leaves them no room
-			if (lanes && sides == null)
-			{
-				var shared = AvoidRouting.bundleSides(onlyLanes(readRoutes()), pass.ownSides);
-
-				if (shared != null)
-				{
-					router.delete();
-
-					for (var id in shared.split)
-					{
-						pass.limited[id] = true;
-					}
-
-					return solveWith(batch, clearance, distance, obstacles, pass, shared.sides);
-				}
-			}
-
 			// LAZY jetty enforcement: the first solve runs WITHOUT the stub
 			// checkpoints; they are requested only for edges whose natural route
 			// violates a jetty minimum, and the transaction re-processed once. A
@@ -2720,29 +3154,13 @@
 			// checkpointed solve only where it does not. A connector without a
 			// route gets no checkpoints: they cannot give it one, only
 			// "skipping checkpoint" warnings.
-			// Lanes are spread around the line of a single connector, so only
-			// that line decides for them: fitLanes makes room for the ends.
 			var dirty = false;
-			var stubs = conns.filter(function(c) { return c.scp != null || c.tcp != null; });
 
-			if (lanes && stubs.length > 0)
+			for (i = 0; i < conns.length; i++)
 			{
-				var first = readRoutes();
+				var c = conns[i];
 
-				AvoidRouting.laneBundles(onlyLanes(first)).forEach(function(bundle)
-				{
-					if (bundle.length > 1 && AvoidRouting.fitLanes(bundle, nudge, roomIn(first)) != null)
-					{
-						bundle.forEach(function(item) { item.lane.conn.fits = true; });
-					}
-				});
-			}
-
-			for (i = 0; i < stubs.length; i++)
-			{
-				var c = stubs[i];
-
-				if (c.fits)
+				if (c.scp == null && c.tcp == null)
 				{
 					continue;
 				}
@@ -2782,17 +3200,20 @@
 			// connector in a lane is drawn on that line (taken): libavoid gives
 			// the middle one of three the line between the centres, and the two
 			// next to it would be drawn on top of it
-			var read = readRoutes(result.failed);
+			var read = [];
 			var taken = [];
 
-			// The lanes of each bundle by the age of its connectors
-			AvoidRouting.orderLanes(onlyLanes(read), nudge, roomIn(read));
-
-			for (i = 0; i < read.length; i++)
+			for (i = 0; i < conns.length; i++)
 			{
-				var pts = read[i].pts;
-				var conn2 = read[i].conn;
-				var inLane = read[i].inLane;
+				var pts = readRoute(conns[i].conn);
+
+				if (AvoidRouting.isFallbackRoute(pts, conns[i].sourcePins, conns[i].targetPins,
+					conns[i].sourceCentre, conns[i].targetCentre))
+				{
+					result.failed.push(conns[i].edge);
+					continue;
+				}
+
 				var wps = [];
 
 				for (var k = 1; k < pts.length - 1; k++)
@@ -2805,9 +3226,10 @@
 					wps.push({x: Math.round(pts[k].x), y: Math.round(pts[k].y)});
 				}
 
+				var inLane = allLanes != null || laneIds[conns[i].edge.id] === true;
 				var lane = (lanes && wps.length == 0) ? AvoidRouting.laneWaypoints(pts,
-					conn2.sourceAnchor, conn2.targetAnchor, bounds[conn2.edge.source],
-					bounds[conn2.edge.target]) : null;
+					conns[i].sourceAnchor, conns[i].targetAnchor, boundsOf(conns[i].edge.source),
+					boundsOf(conns[i].edge.target)) : null;
 
 				if (inLane && lane != null)
 				{
@@ -2824,8 +3246,7 @@
 					}
 				}
 
-				read[i].wps = wps;
-				read[i].lane = lane;
+				read.push({conn: conns[i], pts: pts, wps: wps, lane: lane});
 			}
 
 			for (i = 0; i < read.length; i++)
@@ -2840,11 +3261,8 @@
 
 				result.routes[r.conn.edge.id] = r.wps;
 				result.points.push(r.pts);
-
-				if (r.inLane)
-				{
-					result.parts[r.conn.edge.id] = AvoidRouting.laneParts(r.conn.edge, r.pts);
-				}
+				lines[r.conn.edge.id] = r.pts;
+				clearances[r.conn.edge.id] = clearance;
 			}
 
 			router.delete();
@@ -2871,8 +3289,9 @@
 			}
 		}
 
-		// One solve of batch at the given clearance and distance in the given
-		// pass: the result of solveWith. The obstacles are limited to a region
+		// One solve of batch at the given clearance. Writes the routed edges
+		// into out; returns the edges libavoid found NO route for, in batch
+		// order, for the retry below. The obstacles are limited to a region
 		// around the batch's ends: the cost of a solve grows with the number
 		// of obstacles (~400ms for one edge among 2600 shapes), not with the
 		// distance the routes cover. A route that keeps the clearance from
@@ -2881,7 +3300,7 @@
 		// all obstacles. Routes closer to the border are solved again in a
 		// larger region. A connector without a route in the region has none
 		// with all obstacles either, as more obstacles never open up a route.
-		function solve(batch, clearance, distance, pass)
+		function solve(batch, clearance)
 		{
 			var margin = AvoidRouting.regionMargin;
 			var region = null;
@@ -2903,13 +3322,18 @@
 
 			while (true)
 			{
-				var result = solveWith(batch, clearance, distance, (region != null) ?
-					AvoidRouting.obstaclesIn(vertices, region) : vertices, pass);
+				var result = solveWith(batch, clearance, (region != null) ?
+					AvoidRouting.obstaclesIn(vertices, region) : vertices);
 
 				if (region == null || AvoidRouting.routesInside(
 					result.points, region, clearance))
 				{
-					return result;
+					for (var id in result.routes)
+					{
+						out[id] = result.routes[id];
+					}
+
+					return result.failed;
 				}
 
 				for (i = 0; i < result.points.length; i++)
@@ -2934,177 +3358,99 @@
 		// like the editor's per-buffer buckets. Whatever still fails has no
 		// entry: callers leave such an edge as authored instead of writing
 		// the fallback's straight line over its waypoints.
-		//
-		// Then the bundles whose lanes lie on top of each other are solved again
-		// (spreadLanes). Returns the pass, by the id of the connectors: routes
-		// and parts (as solveWith), clearances (at which each has its route),
-		// limited (true for those whose bundle was limited to the sides of its
-		// oldest connector in any of the solves) and affected (true for those
-		// with a route only at a smaller clearance, or none, or on top of
-		// another lane), with the numbers of connectors without a route
-		// (missing) and in affected (losses, each connector once). Those in
-		// ownSides are never limited.
-		function routeAll(ownSides)
+		var failed = solve(edges, buffer);
+
+		for (var retry = Math.floor(buffer / 2); failed.length > 0 && retry >= 2;
+			retry = Math.floor(retry / 2))
 		{
-			var pass = {ownSides: ownSides, limited: Object.create(null),
-				routes: Object.create(null), parts: Object.create(null),
-				clearances: Object.create(null), affected: Object.create(null)};
-			var failed = edges;
-			var clearance = buffer;
-
-			do
-			{
-				var result = solve(failed, clearance, nudge, pass);
-
-				takeRoutes(pass, result, failed, clearance);
-				failed = result.failed;
-				failed.forEach(function(e) { pass.affected[e.id] = true; });
-				clearance = Math.floor(clearance / 2);
-			}
-			while (failed.length > 0 && clearance >= 2);
-
-			spreadLanes(pass);
-
-			onTop(inLane, inLane, pass.parts).forEach(function(e) { pass.affected[e.id] = true; });
-
-			pass.missing = failed.length;
-			pass.losses = Object.keys(pass.affected).length;
-
-			return pass;
+			failed = solve(failed, retry);
 		}
 
-		// Gives the routes of a solve to the given edges of the pass
-		function takeRoutes(pass, result, list, clearance)
+		// New lanes that lie on the same line all the same, as the clearance
+		// leaves no room to nudge them in a narrow corridor, are solved again on
+		// their own in the same way, each time only kept if fewer share a line,
+		// also with the connectors without a lane, which stay.
+		function inLane(e)
 		{
-			list.forEach(function(e)
+			return allLanes != null || laneIds[e.id] === true;
+		}
+
+		// The lines that the editor draws the routes with: without waypoints from
+		// the one anchor to the other, with a step half way, not where libavoid
+		// had them
+		function drawnLines()
+		{
+			var result = Object.create(null);
+			var shapeOf = function(id)
 			{
-				if (e != null && result.routes[e.id] != null)
+				return (id != null) ? terminals[id] : null;
+			};
+
+			checked.forEach(function(e)
+			{
+				var pts = (out[e.id] != null) ? AvoidRouting.lineOf(shapeOf(e.source), shapeOf(e.target), e, out[e.id]).pts : [];
+
+				if (pts.length > 1 && pts.every(function(p) { return p != null; }))
 				{
-					pass.routes[e.id] = result.routes[e.id];
-					pass.parts[e.id] = result.parts[e.id];
-					pass.clearances[e.id] = clearance;
+					var level = (out[e.id].length == 0) ? AvoidRouting.straightLine(lines[e.id]) : null;
+
+					if (level != null)
+					{
+						var x = (pts[0].x + pts[1].x) / 2;
+						var y = (pts[0].y + pts[1].y) / 2;
+
+						pts = [pts[0], (level.vertical) ? {x: pts[0].x, y: y} : {x: x, y: pts[0].y},
+							(level.vertical) ? {x: pts[1].x, y: y} : {x: x, y: pts[1].y}, pts[1]];
+					}
+
+					result[e.id] = straighten(pts);
 				}
 			});
+
+			return result;
 		}
 
-		// Those of list that lie on top of one of others with the given parts.
-		// Tolerance: the waypoints are rounded to whole pixels, so that lanes
-		// less than 1 px apart can be drawn on one line.
-		function onTop(list, others, parts)
-		{
-			return AvoidRouting.lanesOnTop(list, others, parts, 1);
-		}
+		var checked = (lanes && fresh) ? edges.filter(function(e) { return e != null; }) : [];
+		var shared = (checked.length > 1 && checked.length <= AvoidRouting.maxSharedLanes) ?
+			AvoidRouting.sharedLanes(checked, drawnLines(), inLane) : null;
 
-		// The bundles with lanes on top of each other, as libavoid has no room
-		// for their distance (eg. three connectors between the 30 px high rows
-		// of two tables), are solved again without the other connectors at
-		// smaller distances, at the smallest clearance that one of them has its
-		// route at. An approximation: they are not nudged against the others.
-		// The smallest distance comes first: lanes that have no room even there
-		// have none at a larger one, the others take the largest distance with
-		// room. A bundle takes the routes of a solve all together, and only
-		// where that leaves no more of them on top of any other connector than
-		// before: where it does not, a smaller distance is tried.
-		function spreadLanes(pass)
+		for (retry = Math.floor(buffer / 2); shared != null && shared.count > 0 && retry >= 2;
+			retry = Math.floor(retry / 2))
 		{
-			var stuck = Object.create(null);
-
-			// Returns the bundles with room for the distance, with taken only
-			// those that also took the routes
-			function spread(list, distance, clearance, taken)
+			var before = shared.edges.map(function(e)
 			{
-				var result = solve(edges.filter(function(e)
+				return {id: e.id, route: out[e.id], line: lines[e.id], clearance: clearances[e.id]};
+			});
+
+			var unrouted = solve(shared.edges, retry).length;
+			var after = AvoidRouting.sharedLanes(checked, drawnLines(), inLane);
+
+			if (unrouted == 0 && after.count < shared.count)
+			{
+				shared = after;
+			}
+			else
+			{
+				before.forEach(function(item)
 				{
-					return list.some(function(bundle) { return bundle.indexOf(e) >= 0; });
-				}), clearance, distance, pass);
-
-				return list.filter(function(bundle)
-				{
-					if (bundle.some(function(e) { return result.parts[e.id] == null; }))
-					{
-						return false;
-					}
-
-					var parts = Object.assign(Object.create(null), pass.parts);
-					bundle.forEach(function(e) { parts[e.id] = result.parts[e.id]; });
-
-					var better = onTop(bundle, inLane, parts).length <= onTop(bundle, inLane, pass.parts).length;
-
-					if (better)
-					{
-						takeRoutes(pass, result, bundle, clearance);
-					}
-
-					return (better || !taken) && onTop(bundle, bundle, parts).length == 0;
+					out[item.id] = item.route;
+					lines[item.id] = item.line;
+					clearances[item.id] = item.clearance;
 				});
 			}
-
-			bundles.forEach(function(bundle)
-			{
-				if (nudge > AvoidRouting.minRetrySpacing && onTop(bundle, bundle, pass.parts).length > 0)
-				{
-					var routed = bundle.filter(function(e) { return pass.parts[e.id] != null; });
-					var clearance = Math.min.apply(null, routed.map(function(e) { return pass.clearances[e.id]; }));
-
-					stuck[clearance] = stuck[clearance] || [];
-					stuck[clearance].push(routed);
-				}
-			});
-
-			Object.keys(stuck).forEach(function(key)
-			{
-				var clearance = Number(key);
-				var rest = spread(stuck[key], AvoidRouting.minRetrySpacing, clearance, false);
-
-				for (var tries = 1; rest.length > 0 && tries < AvoidRouting.maxLaneRetries; tries++)
-				{
-					var done = spread(rest, nudge * Math.pow(AvoidRouting.minRetrySpacing / nudge,
-						tries / AvoidRouting.maxLaneRetries), clearance, true);
-
-					rest = rest.filter(function(bundle) { return done.indexOf(bundle) < 0; });
-				}
-			});
 		}
 
-		// The connectors in lanes, and their bundles whatever way they take
-		var inLane = edges.filter(function(e) { return e != null && inLanes(e); });
-		var bundles = AvoidRouting.edgeBundles(inLane);
-		var routed = routeAll(Object.create(null));
+		var part = {vertices: vertices, edges: edges, routes: out, all: withContainers,
+			lines: lines, clearances: clearances, edgeSpacing: allLanes,
+			skip: (opts != null) ? opts.skip : null};
 
-		// The one place where the sides of the oldest connector are given up:
-		// the bundles that were limited to them and have a connector in affected
-		// are routed once more, each connector on its own sides. That stays
-		// where fewer connectors have no route or, with as many, fewer are
-		// affected.
-		var ownSides = Object.create(null);
-
-		bundles.forEach(function(bundle)
+		if (opts != null && opts.parts != null)
 		{
-			if (bundle.some(function(e) { return routed.limited[e.id] && routed.affected[e.id]; }))
-			{
-				bundle.forEach(function(e) { ownSides[e.id] = true; });
-			}
-		});
-
-		if (Object.keys(ownSides).length > 0)
-		{
-			var again = routeAll(ownSides);
-
-			if (again.missing < routed.missing ||
-				(again.missing == routed.missing && again.losses < routed.losses))
-			{
-				routed = again;
-			}
+			opts.parts.push(part);
 		}
-
-		out = routed.routes;
-
-		for (var id in turned)
+		else
 		{
-			if (out[id] != null)
-			{
-				out[id].reverse();
-			}
+			AvoidRouting.addEndRooms([part], AvoidRouting.keepOffLines([part], (opts != null) ? opts.lines : null));
 		}
 
 		return out;

@@ -7,7 +7,7 @@ pub fn catalog() -> Result<Vec<Tool>> {
     let essentials = include_str!("../../shared/xml-essentials.md")
         .trim()
         .replace("\r\n", "\n")
-        .replace("defaultLabelBackgroundColor=page;", "");
+        .replace("defaultLabelBackgroundColor=page;", "edgeVersion=1;");
     let mut entries: Vec<Value> = serde_json::from_str(include_str!("tools.json"))?;
     for entry in &mut entries {
         if let Some(Value::String(description)) = entry.get_mut("description") {
@@ -55,12 +55,16 @@ mod tests {
             ) {
                 assert!(desc.contains("get_drawio_reference"));
             }
+            if matches!(tool.name.as_ref(), "open_drawio_xml" | "create_drawio_file") {
+                let content = &tool.input_schema["properties"]["content"]["description"];
+                assert!(content.as_str().unwrap().contains("edgeVersion=1"));
+            }
             if tool.name == "open_drawio_xml" {
                 assert!(desc.contains(
                     &include_str!("../../shared/xml-essentials.md")
                         .trim()
                         .replace("\r\n", "\n")
-                        .replace("defaultLabelBackgroundColor=page;", "")
+                        .replace("defaultLabelBackgroundColor=page;", "edgeVersion=1;")
                 ));
             }
         }

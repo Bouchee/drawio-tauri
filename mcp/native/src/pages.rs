@@ -160,6 +160,37 @@ impl<'a> Drawing<'a> {
     fn replace(&self, index: usize, xml: &str) -> Result<String> {
         // XML declarations belong to the document, never inside a diagram body.
         let xml = model_root(xml.trim())?;
+        // set_page skips the drawing worker. Match shared/edge-version.js without
+        // serializing the model again or changing labels, entities or waypoints.
+        let mut cleaned = String::new();
+        let mut start = 0;
+        if xml.contains("edgeVersion") {
+            for cell in parse(xml)?
+                .descendants()
+                .filter(|n| n.has_tag_name("mxCell"))
+            {
+                if let Some(style) = cell.attribute_node("style") {
+                    let range = style.range_value();
+                    let raw = &xml[range.clone()];
+                    if raw.contains("edgeVersion") {
+                        cleaned.push_str(&xml[start..range.start]);
+                        cleaned.push_str(
+                            &raw.split(';')
+                                .filter(|s| s.split('=').next().unwrap().trim() != "edgeVersion")
+                                .collect::<Vec<_>>()
+                                .join(";"),
+                        );
+                        start = range.end;
+                    }
+                }
+            }
+        }
+        let xml = if start == 0 {
+            xml
+        } else {
+            cleaned.push_str(&xml[start..]);
+            &cleaned
+        };
         let page = &self.pages[index];
         let mut result = self.text.to_owned();
         if let Some(range) = &page.body {
@@ -295,6 +326,22 @@ mod tests {
     const MODEL: &str = r#"<mxGraphModel><root><mxCell id="0"/></root></mxGraphModel>"#;
     const NEW: &str =
         r#"<mxGraphModel><root><mxCell id="1" value="中文 &amp; '"/></root></mxGraphModel>"#;
+
+    #[test]
+    fn set_page_only_strips_internal_style_keys() {
+        let original = "<mxfile><diagram/></mxfile>";
+        let model = "<mxGraphModel><root><mxCell value='edgeVersion=1' style='a=&amp;; edgeVersion =1;edgeVersionX=2;edgeVersion;'/></root></mxGraphModel>";
+        let result = Drawing::parse(original).unwrap().replace(0, model).unwrap();
+        assert_eq!(
+            result,
+            format!(
+                "<mxfile><diagram>{}</diagram></mxfile>",
+                model
+                    .replace(" edgeVersion =1;", "")
+                    .replace("edgeVersion;", "")
+            )
+        );
+    }
 
     #[test]
     fn direct_children_and_numeric_names() {
