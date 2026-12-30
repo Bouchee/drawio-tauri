@@ -114,13 +114,16 @@ window.installLibraries = (ui,handle) => {
 window.installDeferredPalettes = () => {
   const proto = Sidebar.prototype
   const show = proto.showPalette
+  const title = proto.getPaletteTitle
   const update = proto.updateSearchIndex
   const matches = proto.getShapeMatches
   const pending = new WeakMap()
+  const panels = new WeakMap()
   const eager = new WeakSet()
 
   proto.registerDesktopPalettes = function(register) {
     pending.delete(this)
+    panels.delete(this)
     if (eager.has(this) || !Editor.isSimpleModern() || this.createdSearchIndex != null || this.customEntries != null ||
         this.appendCustomLibraries || mxSettings.getLibraryOrder()?.length) {
       register()
@@ -129,14 +132,40 @@ window.installDeferredPalettes = () => {
     }
   }
 
-  proto.loadDesktopPalettes = function() {
+  // Factories index their entries before building panels. Replay both builders to preserve virtual sizing.
+  function indexEntries(sidebar,register) {
+    const jobs = []
+    const restore = []
+    try {
+      for (const method of ['addPalette','addPaletteFunctions']) {
+        const original = sidebar[method]
+        const own = Object.hasOwn(sidebar,method)
+        restore.push(() => {
+          if (own) sidebar[method] = original
+          else delete sidebar[method]
+        })
+        sidebar[method] = (...args) => { jobs.push({method,args}) }
+      }
+      register()
+    } finally {
+      for (const reset of restore) reset()
+    }
+    panels.set(sidebar,jobs)
+  }
+
+  proto.loadDesktopPalettes = function(indexOnly=false) {
     const sidebar = this
     const register = pending.get(sidebar)
-    if (!register) return
+    const jobs = panels.get(sidebar)
+    if (!register && (indexOnly || !jobs)) return
     pending.delete(sidebar)
+    panels.delete(sidebar)
     const before = new Set(Object.keys(sidebar.palettes))
     try {
-      register()
+      if (indexOnly) return indexEntries(sidebar,register)
+      if (jobs) {
+        for (const {method,args} of jobs) sidebar[method](...args)
+      } else register()
     } catch (error) {
       // A factory can fail after adding panels. Refresh clears partial DOM and indexes.
       console.warn(error)
@@ -153,6 +182,15 @@ window.installDeferredPalettes = () => {
       sidebar.defaultPaletteOrder.push(...added)
       sidebar.applyPaletteOrder()
     }
+  }
+
+  // Shape search and the inline toolbar read library names before a panel is visible.
+  proto.getPaletteTitle = function(id) {
+    if (!this.palettes[id]) {
+      const job = panels.get(this)?.find(({args}) => args[0] === id)
+      if (job) return mxUtils.trim(job.args[1])
+    }
+    return title.call(this,id)
   }
 
   proto.showPalette = function(id,visible) {
@@ -180,7 +218,7 @@ window.installDeferredPalettes = () => {
   // Both search scopes share an index. Populate it in upstream order even if
   // the first query only searches visible libraries.
   proto.updateSearchIndex = function() {
-    this.loadDesktopPalettes()
+    this.loadDesktopPalettes(true)
     return update.apply(this,arguments)
   }
 }

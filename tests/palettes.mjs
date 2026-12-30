@@ -156,6 +156,7 @@ export async function exercise(ui,stage,baseline=false) {
     return
   }
   if (stage==='refresh') {
+    await search('bpmn data object',true)
     sidebar.refresh()
     if (!baseline) check(!sidebar.palettes[hidden],'refresh eagerly loaded BPMN')
     sidebar.showEntries('general;bpmn2',false,true)
@@ -180,6 +181,9 @@ export async function exercise(ui,stage,baseline=false) {
     check(!(await search('bpmn data object',false)).some(bpmnResult),'closed library in open-only search')
     check((await search('rectangle',false)).length,'search open libraries')
     check(sidebar.getShownPalettes().join()===visible.join(),'search changed visibility')
+    const title = sidebar.getPaletteTitle(hidden)
+    check(title && title!==hidden,'missing title for BPMN search results')
+    if (!baseline) check(!sidebar.palettes[hidden],'search built hidden panels')
     const drop = drag(results.find(bpmnResult))
     drop(120)
     check(shapes().length===1 && shapes()[0].style.includes('mxgraph.bpmn.'),'missing BPMN shape')
@@ -189,6 +193,14 @@ export async function exercise(ui,stage,baseline=false) {
     check(shapes().length===1,'redo')
     drop(360)
     check(shapes().length===2,'second drop')
+    const panels = ui.getSimpleLibraryPalettes('bpmn2')
+    check(panels.some(p=>p.id===hidden && p.elts[0].isConnected),'BPMN preview after search')
+    check(sidebar.getPaletteTitle(hidden)===title,'BPMN title changed after preview')
+    check(!ui.isSimpleLibraryOn('bpmn2'),'preview enabled library after search')
+    sidebar.showEntries('general;bpmn2',false,true)
+    check(sidebar.getShownPalettes().includes(hidden),'show BPMN after search')
+    check(sidebar.getCurrentPaletteOrder().filter(id=>id===hidden).length===1,'duplicate BPMN panel')
+    check((await search('bpmn data object',true)).length===results.length,'duplicate entries after reveal')
     graph.insertEdge(parent(),null,'',...shapes())
     check(await ui.saveFile(false),'save')
     return
