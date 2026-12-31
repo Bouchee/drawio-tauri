@@ -1,6 +1,61 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 
+test('startup restore respects explicit library opens and closes', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const script = readFileSync(new URL('../bridge/library.js',import.meta.url),'utf8')
+  const xml = '<mxlibrary>[]</mxlibrary>'
+  for (const order of ['restore-first','open-first','closed','closing']) {
+    const loaded = [], released = []
+    const source = id => ({id,release:()=>released.push(id)})
+    const reading = Promise.withResolvers(), resume = Promise.withResolvers()
+    const restored = {...source(1),getFile:async () => ({
+      text() { reading.resolve(); return resume.promise }
+    })}
+    const forget = Promise.withResolvers()
+    const invoke = async command => {
+      if (command === 'restore_libraries') return [[restored,'Fa']]
+      if (command === 'forget_library' && order === 'closing') return forget.promise
+      return 'Fa'
+    }
+    const window = {__TAURI__:{core:{invoke}}}
+    runInNewContext(script,{
+      window, mxResources:{get:key=>key}, LocalLibrary:class { isModified(){return this.modified} },
+      mxUtils:{parseXml:()=>({documentElement:{nodeName:'mxlibrary',getAttribute:()=>null}}),getTextContent:()=>'[]'}
+    })
+    const ui = {
+      pickLibrary(){}, saveLibrary(){}, closeLibrary(){ this.openLibraries = [] }, showSidebar(){},
+      loadLibrary(file) { this.libraryLoaded(file) },
+      libraryLoaded(file) { loaded.push(file.desktopSource.id); this.openLibraries = [{file}] }
+    }
+    const pending = window.installLibraries(ui,entry=>entry)
+    await reading.promise
+    if (order !== 'restore-first') await ui.openDesktopLibrary(source(2),xml)
+    // The sidebar close button removes its entry before calling closeLibrary.
+    const closing = order === 'closed' || order === 'closing' ? ui.closeLibrary(ui.openLibraries.shift().file) : null
+    if (order === 'closed') await closing
+    resume.resolve(xml)
+    await pending
+    if (order === 'restore-first') await ui.openDesktopLibrary(source(2),xml)
+    assert.deepEqual(loaded,order === 'restore-first' ? [1,2] : [2])
+    if (closing) {
+      forget.resolve()
+      await closing
+      assert.deepEqual(released,order === 'closing' ? [1,2] : [2,1])
+      assert.equal(ui.openLibraries.length,0)
+      await ui.openDesktopLibrary(source(3),xml)
+      assert.deepEqual(loaded,[2,3])
+      continue
+    }
+    assert.deepEqual(released,[1])
+    ui.openLibraries[0].file.modified = true
+    await assert.rejects(ui.openDesktopLibrary(source(3),xml),/unsavedChanges/)
+    await ui.closeLibrary(ui.openLibraries[0].file)
+    assert.deepEqual(released,[1,3,2])
+  }
+})
+
 test('a delayed URL image cannot open in another document', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')

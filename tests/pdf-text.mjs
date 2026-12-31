@@ -155,14 +155,15 @@ async function exportSheets(items, invoke, pdfBatch, editor, options) {
     editor:{addFontCss(){},convertImages:(_,done)=>done()},
     getPagesForNode:()=>items.map(({svg})=>({getId:()=>svg,getName:()=>svg})),
     createPageGraph(_,i) {
-      const {svg,label='⽂',width=100,link,note} = items[i]
-      const size = {width,height:200}
-      const root = {get xml(){return typeof svg==='function' ? svg(this.viewBox) : svg},
-        setAttribute(key,value){if(key==='viewBox')this.viewBox=value},
-        getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
-        querySelectorAll:key=>key==='foreignObject'?[]:[{textContent:label}]}
+      const {svg,label='⽂',width=100,height=200,pageScale=1,link,note,image} = items[i]
+      const size = {width,height}
+      const root = {get xml(){return typeof svg==='function' ? svg(this) : svg},
+        setAttribute(key,value){this[key]=value},getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
+        querySelectorAll:selector=>selector === 'foreignObject' ? [] : selector === 'image, img, use'
+          ? (image ? [{getAttribute:key=>key === 'href' ? image : null}] : [])
+          : [{textContent:label}]}
       const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20})}
-      return {container:{remove(){}},pageFormat:size,pageScale:1,hasPendingOutlines:()=>false,
+      return {container:{remove(){}},pageFormat:size,pageScale,hasPendingOutlines:()=>false,
         getPageLayout:()=>items[i].layout,getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
         getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
     }
@@ -171,14 +172,14 @@ async function exportSheets(items, invoke, pdfBatch, editor, options) {
   return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch,jobId:desktopCli ? 0 : undefined,...options})
 }
 
-async function sharedFontPages(count, lastWidth = 100) {
+async function sharedFontPages(count, lastWidth = 100, height = 200) {
   const pdf = await PDFLib.PDFDocument.create()
   const ctx = pdf.context
   const ToUnicode = ctx.register(ctx.flateStream('begincmap\n1 begincodespacerange\n<00><ff>\n'+
     'endcodespacerange\n1 beginbfchar\n<22> <2F42>\nendbfchar\nendcmap'))
   const font = ctx.register(ctx.obj({Type:'Font',Subtype:'Type1',BaseFont:'Helvetica',ToUnicode}))
   for (let i=0;i<count;i++) {
-    const page = pdf.addPage([i===count-1 ? lastWidth : 100,200]).node
+    const page = pdf.addPage([i===count-1 ? lastWidth : 100,height]).node
     page.setFontDictionary(PDFLib.PDFName.of('F'),font)
     page.addContentStream(ctx.register(ctx.flateStream('BT /F 12 Tf <22> Tj ET')))
   }
@@ -188,7 +189,7 @@ async function sharedFontPages(count, lastWidth = 100) {
 test('CLI tiles serialize one drawing per tab and only change its outer viewBox', async () => {
   let serializations = 0
   const draw = (tab,box) => `<svg viewBox="${box}"><svg viewBox="0 0 100 200"><text>${tab}</text></svg></svg>`
-  const items = ['甲','乙'].map(tab=>({svg:box=>{serializations++;return draw(tab,box)}}))
+  const items = ['甲','乙'].map(tab=>({svg:({viewBox:box})=>{serializations++;return draw(tab,box)}}))
   const groups = []
   const bytes = await exportSheets(items,(_, {svg,following,viewBoxes})=>{
     assert.equal(following,undefined)
@@ -203,7 +204,7 @@ test('CLI tiles serialize one drawing per tab and only change its outer viewBox'
 
 test('Mac CLI crops one bounded drawing in row order and keeps editable or oversized pages separate', async () => {
   const page = await sharedFontPages(1)
-  const item = {layout:{x:0,y:0,width:2,height:2},svg:box=>`<svg viewBox="${box}"/>`}
+  const item = {layout:{x:0,y:0,width:2,height:2},svg:({viewBox:box})=>`<svg viewBox="${box}"/>`}
   const options = {crop:false,mac:true,to:1,embed:false}
   const requests = []
   const capture = (_,args)=>{requests.push(args);return page}
@@ -221,6 +222,40 @@ test('Mac CLI crops one bounded drawing in row order and keeps editable or overs
     await exportSheets([{...item,width}],capture,null,null,{...options,...extra})
     assert.equal(requests.length,4)
     assert(requests.every(r=>!r.tile && r.svg))
+  }
+})
+
+test('fractional A4 sheets keep their viewBoxes and PDF sizes through integer capture', async () => {
+  for (const [pageScale,editor] of [[0.5,null],[1.25,{pdfSeries:{series:true,sheets:8,bytes:8192}}]]) {
+    const w = 827*pageScale, h = 1169*pageScale
+    const sheet = await sharedFontPages(1,Math.ceil(w),Math.ceil(h))
+    const item = {width:827,height:1169,pageScale,layout:{x:0,y:0,width:2,height:1},label:'文',
+      svg:root=>[root.width,root.height,root.preserveAspectRatio,root.viewBox].join(' ')}
+    const views = []
+    const bytes = await exportSheets([item],(_, {width,height,svg,following=[]})=>{
+      assert.deepEqual([width,height],[Math.ceil(w),Math.ceil(h)])
+      views.push(svg,...following)
+      return following.length ? seriesPacket(sheet,sheet) : sheet
+    },null,editor,{crop:false})
+    assert.deepEqual(views,[0,w].map(x=>[Math.ceil(w),Math.ceil(h),'none',x,0,w,h].join(' ')))
+    const pages = (await PDFLib.PDFDocument.load(bytes)).getPages()
+    assert.equal(pages.length,2)
+    for (const page of pages) {
+      assert(Math.abs(page.getWidth()-w*0.72)<1e-9 && Math.abs(page.getHeight()-h*0.72)<1e-9)
+      assert.equal(page.extractContents().find(c=>c.kind==='text').getText(),'文')
+    }
+  }
+})
+
+test('rejects unresolved images before capturing a desktop or CLI PDF', async () => {
+  const capture = () => assert.fail('unexpected PDF capture')
+  const items = [{svg:'page',image:'https://example.invalid/chart.png'}]
+  for (const editor of [{embed:false},{embed:true},undefined]) {
+    await assert.rejects(exportSheets(items,capture,null,editor), /Embed external images/)
+  }
+  const sheet = await sharedFontPages(1)
+  for (const image of ['#local','data:image/png;base64,AA==']) {
+    await exportSheets([{svg:'page',image}],()=>sheet,null,{})
   }
 })
 

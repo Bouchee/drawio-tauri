@@ -1,3 +1,11 @@
+// Failed conversions can leave a local proxy URL. The final SVG must be self-contained.
+window.checkExportImages = root => {
+  for (const image of root.querySelectorAll('image, img, use')) {
+    const url = image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? image.getAttribute('src')
+    if (url && !/^\s*(?:data:|#)/i.test(url)) throw Error('Embed external images before exporting')
+  }
+}
+
 window.installExports = ui => {
   const invoke = window.__TAURI__.core.invoke
   const fail = error => ui.handleError({message: error?.message || String(error)})
@@ -59,8 +67,8 @@ window.installExports = ui => {
     const encoder = batch && new TextEncoder()
     const sheetLimit = jobId != null && batch?.cliSheets || batch?.sheets
     for (let i = 0; i < sheets.length;) {
-      const {svg, width, height, transparent, tileSvg, box} = sheets[i]
-      const args = {svg, width, height, transparent}
+      const {svg, width, height, capture, transparent, tileSvg, box} = sheets[i]
+      const args = {svg, ...capture, transparent}
       if (jobId != null) args.jobId = jobId
       if (sheets[i].tile) args.tile = sheets[i].tile
       let count = 1
@@ -109,7 +117,7 @@ window.installExports = ui => {
           const document = await PDFLib.PDFDocument.load(bytes.subarray(offset,offset+size))
           const [page] = document.getPages()
           if (document.getPageCount() !== 1 || !Number.isFinite(width + height) ||
-              page.getWidth() !== width || page.getHeight() !== height) throw Error('Invalid PDF sheet')
+              page.getWidth() !== capture.width || page.getHeight() !== capture.height) throw Error('Invalid PDF sheet')
           await append(document,0,sheets[i++])
           offset += size
         }
@@ -187,7 +195,7 @@ window.installExports = ui => {
       }
     }
     await new Promise(resolve => ui.editor.convertImages(root, resolve))
-    options.checkImages?.(root)
+    window.checkExportImages(root)
     const drawingWidth = parseInt(root.getAttribute('width'))
     const drawingHeight = parseInt(root.getAttribute('height'))
     const width = crop ? drawingWidth : pageWidth
@@ -239,8 +247,11 @@ window.installExports = ui => {
       !options.embed && options.to === 1 && !tight && !preview && !options.grid && cols * rows > 1 &&
       cols * rows <= 12 && Number.isInteger(width) && Number.isInteger(height) &&
       width * cols <= 16384 && height * rows <= 16384 && width * cols * height * rows <= 16777216
-    root.setAttribute('width', tiled ? width * cols : width)
-    root.setAttribute('height', tiled ? height * rows : height)
+    // Native capture needs integer pixels. Fill that viewport before scaling back to the exact paper size.
+    const capture = options.printSvg ? {width, height} : {width:Math.ceil(width), height:Math.ceil(height)}
+    root.setAttribute('width', tiled ? width * cols : capture.width)
+    root.setAttribute('height', tiled ? height * rows : capture.height)
+    if (capture.width !== width || capture.height !== height) root.setAttribute('preserveAspectRatio', 'none')
     if (tiled) root.setAttribute('viewBox', [0, 0, width * cols, height * rows].join(' '))
     // WebView2 rasterizes each SVG separately. Keep uncertain or referenced groups on every sheet.
     const parts = []
@@ -324,7 +335,7 @@ window.installExports = ui => {
         sheets.push({title:tab.getName(), pageId:tab.getId(), labels, tileSvg, box,
           get svg() { return this.tileSvg ? this.tileSvg(this.box) : svg },
           tile:tiled ? [sheets.length, cols, rows] : undefined,
-          width, height, factor, transparent, notes:pageNotes, links:pageLinks})
+          width, height, capture, factor, transparent, notes:pageNotes, links:pageLinks})
         lines?.remove()
       }
     }
@@ -473,7 +484,7 @@ window.installExports = ui => {
     if (![pageSize.width,pageSize.height].every(n => Number.isFinite(n) && n > 0) ||
         margins.marginType !== 'none' || scaleFactor !== 100) throw Error(mxResources.get('invalidInput'))
     const paper = landscape ? [pageSize.height,pageSize.width] : [pageSize.width,pageSize.height]
-    const {sheets} = await prepare(options)
+    const {sheets} = await prepare({...options, printSvg:!mxClient.IS_MAC})
     if (!sheets.length) throw Error(mxResources.get('pageIsEmpty'))
     // WKWebView can print an empty page for the editor's hidden SVG images.
     if (mxClient.IS_MAC) {

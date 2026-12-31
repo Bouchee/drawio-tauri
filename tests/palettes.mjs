@@ -7,7 +7,9 @@ export function checkPalettes(dir, initial, run) {
   for (const stage of ['flow','reopen','search','refresh','note','recent','retry','toggle','restore']) {
     const file = join(home,'palette-'+stage+'.drawio')
     writeFileSync(file,stage==='search' ? initial : xml)
-    run([file],new RegExp('PASS palette '+stage),home)
+    // A saved recent shape can load its library before the failure hook is installed.
+    const fresh = ['note','recent','retry'].includes(stage)
+    run([file],new RegExp('PASS palette '+stage),fresh ? mkdtempSync(join(dir,'fresh-')) : home)
     xml = readFileSync(file)
   }
 }
@@ -145,17 +147,20 @@ export async function exercise(ui,stage,baseline=false) {
     return
   }
   if (stage==='retry') {
+    let attempted = false
     const add = sidebar.addBpmn2Palette
     sidebar.addBpmn2Palette = function() {
+      attempted = true
       this.addBpmn2Palette = add
       throw Error('simulated palette failure')
     }
     check((await search('bpmn data object',true)).length,'failed search after retry')
-    check(sidebar.palettes[hidden] && !sidebar.getShownPalettes().includes(hidden),'failed recovery')
+    check(attempted && sidebar.palettes[hidden] && !sidebar.getShownPalettes().includes(hidden),'failed recovery')
     check(new Set(sidebar.getCurrentPaletteOrder()).size===sidebar.getCurrentPaletteOrder().length,'partial registration')
     return
   }
   if (stage==='refresh') {
+    check(sidebar.getRecentShapes('bpmn2')?.some(item=>item.name==='mxgraph.bpmn.data2'),'missing recent BPMN after reopening')
     await search('bpmn data object',true)
     sidebar.refresh()
     if (!baseline) check(!sidebar.palettes[hidden],'refresh eagerly loaded BPMN')
@@ -187,6 +192,7 @@ export async function exercise(ui,stage,baseline=false) {
     const drop = drag(results.find(bpmnResult))
     drop(120)
     check(shapes().length===1 && shapes()[0].style.includes('mxgraph.bpmn.'),'missing BPMN shape')
+    check(sidebar.getRecentShapes('bpmn2')?.some(item=>item.name==='mxgraph.bpmn.data2'),'missing recent BPMN search result')
     ui.actions.get('undo').funct()
     check(!shapes().length,'undo')
     ui.actions.get('redo').funct()
