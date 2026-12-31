@@ -107,9 +107,15 @@
     window.installMac(ui,invoke)
     editorUi = ui
     window.installSaveFilters(ui)
-    // WebView2 can anchor the initial Fusion layout below the search field.
-    if (mxClient.IS_WIN && Editor.isSimpleModern() && ui.sidebar?.wrapper) {
-      requestAnimationFrame(() => {
+    if (mxClient.IS_WIN && Editor.isSimpleModern()) {
+      // WebView2 stalls when it first blurs the canvas. Only X/Y hints have adjacent pairs.
+      const style = document.createElement('style')
+      style.textContent = `.geDiagramContainer > .geHint.geSmHint:has(> .geSmHintPair + .geSmHintPair) {
+        background:var(--sm-surface); backdrop-filter:none;
+      }`
+      document.head.appendChild(style)
+      // WebView2 can anchor the initial Fusion layout below the search field.
+      if (ui.sidebar?.wrapper) requestAnimationFrame(() => {
         const panel = ui.sidebar.wrapper
         const input = panel.querySelector('#geOmniSearch')
         if (mxSettings.settings.search && panel.scrollTop > 0 && input?.offsetWidth &&

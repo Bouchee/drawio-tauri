@@ -9,6 +9,16 @@ export async function testMenu(ui, invoke) {
   check(ui.smShareBtn && !ui.smShareBtn.classList.contains('geSmWarning'), 'local share button')
   check(!isLocalStorage && ui.menus.get('language'), 'language menu enabled')
   check(ui.actions.get('scratchpad') && ui.isScratchpadEnabled(), 'scratchpad available')
+  if (mxClient.IS_WIN && Editor.isSimpleModern()) {
+    const hint = document.createElement('div')
+    hint.className = 'geHint'
+    graph.container.appendChild(hint)
+    try {
+      graph.setHintValues(hint,'position',{x:12,y:34})
+      check(hint.textContent.includes('12') && hint.textContent.includes('34') &&
+        getComputedStyle(hint).backdropFilter === 'none','solid Fusion drag coordinates')
+    } finally { hint.remove() }
+  }
   const menuLabels = id => {
     const popup = new mxPopupMenu(() => {})
     popup.showDisabled = true
