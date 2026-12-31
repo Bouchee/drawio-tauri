@@ -7,6 +7,7 @@ window.installLibraries = (ui,handle) => {
   const save = ui.saveLibrary.bind(ui)
   const close = ui.closeLibrary.bind(ui)
   const existing = hash => ui.openLibraries?.find(item => item.file.getHash() === hash)?.file
+  let skippedRestores = new Set()
 
   // Fusion looks up panels to build preview buttons and restore an open preview after refresh.
   if (ui.getSimpleLibraryPalettes && ui.sidebar?.loadDesktopPalettes) {
@@ -28,6 +29,8 @@ window.installLibraries = (ui,handle) => {
   async function open(source,hash,data) {
     try {
       const xml = data ?? await (await source.getFile(true)).text()
+      // Only startup restores already have a hash.
+      if (hash != null && (existing(hash) || skippedRestores.has(hash))) return source.release()
       const root = mxUtils.parseXml(xml).documentElement
       if (root.nodeName !== 'mxlibrary' || !Array.isArray(JSON.parse(mxUtils.getTextContent(root)))) {
         throw Error(mxResources.get('notALibraryFile'))
@@ -59,6 +62,8 @@ window.installLibraries = (ui,handle) => {
     const source = file?.desktopSource
     if (!source) return close(file)
     try {
+      // The close button already removed the entry from openLibraries.
+      skippedRestores?.add(file.getHash())
       await invoke('forget_library',{id:source.id})
       close(file)
       await source.release()
@@ -107,7 +112,7 @@ window.installLibraries = (ui,handle) => {
       try { await open(handle(entry),hash) }
       catch (e) { console.warn(entry.name,e) }
     }
-  }).catch(fail)
+  }).catch(fail).finally(() => { skippedRestores = null })
 }
 
 // Keep Fusion's factories and search index. Delay the hidden specialist libraries as one group.
