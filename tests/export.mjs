@@ -53,6 +53,13 @@ export async function testExports(ui, invoke) {
       check(file.name === 'embed.html' && pattern.test(await file.text()),action)
       await invoke('report',{message:'PASS '+action+' '+file.size})
     }
+    const linked = graph.insertVertex(graph.getDefaultParent(), null, '', 240, 40, 80, 60,
+      'shape=image;image=https://example.invalid/plot.png;')
+    ui.exportImage(1, false, true, false, false, 0, false, true, 'png')
+    const blocked = await output().then(() => false, e => /Embed external images/.test(e.message))
+    check(blocked && !results.length, 'unresolved image reached the PNG writer')
+    error = null
+    graph.removeCells([linked])
     ui.exportImage(2, true, true, false, true, 10, false, false, 'png', false, 300, 'light', 'diagram')
     const png = await output()
     const data = await url(png)
@@ -242,8 +249,14 @@ export async function testExports(ui, invoke) {
     direct.addPage()
     direct.setSubject(encodeURIComponent(xml))
     const directPdf = new Blob([await direct.save({useObjectStreams:false})],{type:'application/pdf'})
-    const reopened = await window.readDesktopFile({getFile:async () => new File([directPdf],'direct.pdf',{type:directPdf.type})})
-    check(reopened.getData() === xml, 'top-level PDF subject')
+    for (const permission of ['denied','granted']) {
+      const reopened = await window.readDesktopFile({
+        getFile:async () => new File([directPdf],'direct.pdf',{type:directPdf.type}),
+        queryPermission:async ({mode}) => mode === 'readwrite' ? permission : 'granted'
+      })
+      check(reopened.getData() === xml, 'top-level PDF subject')
+      check(reopened.isEditable() === (permission === 'granted'), 'PDF permission '+permission)
+    }
     await invoke('report', {message:'PASS top-level PDF subject'})
     ui.setFileData(xml)
     const saved = ui.getFileData(true)

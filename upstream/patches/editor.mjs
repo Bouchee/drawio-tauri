@@ -27,6 +27,26 @@ function patchScroll(code) {
 
 export function patchEditor(out) {
   const editor = out+'/js/app.min.js'
+  // Keep the original listener identity and order, including selection and text editing events.
+  let format = 0
+  replace(editor, /(Format\.prototype\.init=function\(\)\{var [^;]+,([\w$]+)=[\w$]+\.graph;this\.update=mxUtils\.bind\(this,function\(([\w$]+),([\w$]+)\)\{)this\.refresh\(\)/g,
+    (_, start, graph, sender, event) => {
+      assert.equal(++format,1,'Duplicate format update handler')
+      return start+'if ('+sender+'!=='+graph+'.model||!'+graph+'.desktopKeepFormat?.('+event+'))this.refresh()'
+    })
+  // Check the rendered labels before the upstream change listener hides the canvas.
+  let math = 0
+  replace(editor, /(function\(([\w$]+),([\w$]+)\)\{if\(null!=this\.graph\.container&&this\.graph\.mathEnabled\))(Editor\.mathOutputSize&&\(this\.graph\.container\.style\.visibility="hidden"\),Editor\.MathJaxRender\(this\.graph\.container\))/g,
+    (_, start, source, event, render) => {
+      assert.equal(++math,1,'Duplicate math refresh handler')
+      return start+'this.graph.desktopMathCurrent?.('+source+','+event+')||('+render+')'
+    })
+  // exportImage receives the converted SVG alongside the canvas. Fail inside its save error handler.
+  let imageExport = 0
+  replace(editor, /this\.editor\.exportToCanvas\(mxUtils\.bind\(this,function\([\w$]+\)\{if\(![\w$]+\)\{[\w$]+\|\|this\.spinner\.stop\(\);try\{/g, start => {
+    assert.equal(++imageExport,1,'Duplicate image export callback')
+    return start+'window.checkExportImages(arguments[1]);'
+  })
   // Defer only App.start's default document while the native host opens a file.
   let startup = 0
   replace(editor, /(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g, create => {
@@ -119,6 +139,20 @@ export function patchEditor(out) {
   replace(editor,/(\.lastPrintIcons:!1;null!=\w+&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
   replace(editor,/(\.icons=\w+\.checked&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
   const fusion = out+'/js/fusion.min.js'
+  // Use Fusion's existing read/write pass once across tabs. Touch hit areas need the original order.
+  replace(fusion,/this\.applyControls\((\w+\[\w+\]\.elt)\)/,'this.applyControls($1,!EditorUi.prototype.isCoarsePointer())')
+  replace(fusion,/this\.addSimpleFillOpacity\((\w+\[\w+\]\.elt,\w+\[\w+\]\.panel)\)/,
+    'this.addSimpleFillOpacity($1,!EditorUi.prototype.isCoarsePointer())')
+  replace(fusion,/this\.applySimpleSteppers\(\w+\)(?=};Format\.prototype\.applySimpleSteppers=)/,'arguments[1]||$&')
+  replace(fusion,/this\.applySimpleSteppers\(\w+\)(?=\),\w+\.appendChild\()/,'arguments[2]||$&')
+  replace(fusion,/(\.classList\.toggle\("geSmMoreOpen",this\.isSimpleMoreExpanded\(\)\);)SimpleUi\.updateScrollThumb\((\w+)\)/,
+    '$1EditorUi.prototype.isCoarsePointer()||this.applySimpleSteppers($2);SimpleUi.updateScrollThumb($2)')
+  // Preserve Fusion's font and checkbox measurements, then write the two widths before grid layout.
+  replace(fusion,/(Format\.prototype\.fitSimpleEffectLabels=function\(\)\{)([\s\S]*?)((\w+)\.style\.setProperty\("--sm-effect-text",Math\.floor\((\w+)\)\+"px"\),\4\.style\.setProperty\("--sm-effect-bold",Math\.ceil\((\w+)\+(\w+)\)\+1\+"px"\))([\s\S]*?)(?=this\.layoutSimpleEffectGrids\(\)\};)/,
+    (_, start, measure, write, label, width, bold, lead, rest) => {
+      const fields = [label,width,bold,lead].join(',')
+      return start+'const widths=[];'+measure+'widths.push(['+fields+'])'+rest+'for(const ['+fields+'] of widths){'+write+'}'
+    })
   // Fusion uses this flag to remember library switches across restarts.
   replace(fusion,/(\.setSimpleLibraryOn=function\([^)]*\)\{var [^;]*?=)isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP;)/,'$1'+allowDesktop)
   replace(fusion,/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItems\(\w+,\["plugins"\],)/,'!window.desktopCli')

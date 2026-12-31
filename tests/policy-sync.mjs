@@ -152,13 +152,13 @@ test('keep local links inside WebView2 and ignore late font results', async () =
   const events = {}, reads = [], links = [], Editor = {}
   const listen = (name,fn) => { events[name] = fn }
   const window = {addEventListener:listen,installPreferences(){},loadDesktopPlugins(){}}
-  const document = {addEventListener:listen,querySelector(){}}
+  const document = {addEventListener:listen,fonts:{addEventListener:listen},querySelector(){}}
   const location = new URL('http://tauri.localhost/index.html')
   const graph = {addListener(){},openLink:href=>href}
   const Graph = {}
   runInNewContext(app.match(/Graph\.getUrlScheme=function[^}]+}/)[0],{Graph})
   runInNewContext(script('environment'),{window,document,location,URL,Editor,Graph,mxClient:{language:'en'},mxEvent:{}})
-  window.installMac({editor:{graph}},(command,args) => {
+  window.installMac({editor:{graph,addListener(){}}},(command,args) => {
     if (command === 'local_fonts') return new Promise(resolve=>reads.push(resolve))
     links.push(args.url)
   })
@@ -185,4 +185,174 @@ test('keep local links inside WebView2 and ignore late font results', async () =
   reads[0](['Old'])
   await new Promise(setImmediate)
   assert.deepEqual(Editor.localFonts,['New'])
+})
+
+test('only ordinary edits with unchanged rendered formulas skip the bundled MathJax call', () => {
+  const listeners = {}
+  const addListener = (name,fn) => { listeners[name] = fn }
+  const window = {DrawioMathJax:{typeset(){}}}
+  const cell = {style:'fontSize=14',value:'$$x$$ $$y$$'}
+  const svg = [{isConnected:true},{isConnected:true}]
+  const text = {node:{querySelectorAll:()=>svg},boundingBox:{x:1,y:2,width:50,height:18}}
+  const graph = {
+    container:{style:{}}, mathEnabled:true, model:{getRoot:()=>cell}, isEditing:()=>false,
+    view:{scale:1,states:{visit:fn=>fn(null,{cell,text})}},cellRenderer:{getLabelValue:()=>cell.value},
+    addListener,fireEvent:event=>listeners[event.name]()
+  }
+  const ui = {editor:{graph,addListener},currentPage:{}}
+  let renders = 0
+  const Editor = {containsMath:()=>true,mathOutputSize:true,MathJaxRender:()=>renders++}
+  class Value {}
+  runInNewContext(script('environment'),{
+    window, Editor, document:{fonts:{addEventListener:addListener}}, mxEvent:{ROOT:'root'},
+    mxEventObject:class {constructor(name){this.name=name}}, mxValueChange:Value
+  })
+  const gate = app.indexOf('this.graph.desktopMathCurrent?.(')
+  assert(gate>0)
+  const body = app.slice(app.lastIndexOf('function(',gate),app.indexOf(';else if',gate))
+  const render = runInNewContext('('+body+'})',{Editor})
+  function edit(expected,source=graph.model) {
+    graph.container.style.visibility=''
+    const before = renders
+    render.call(ui.editor,source,{getProperty:()=>({changes:[new Value()]})})
+    assert.equal(renders-before,Number(expected))
+    assert.equal(graph.container.style.visibility,expected ? 'hidden' : '')
+  }
+  edit(true)
+  window.installDesktopMath(ui)
+  edit(true)
+  listeners.mathRefreshed()
+  edit(false)
+  edit(true,graph)
+  for (const change of [
+    ()=>{cell.value='$$x$$ $$z$$'}, ()=>{cell.style='fontSize=18'}, ()=>{text.boundingBox.width++},
+    ()=>{svg[1]={isConnected:true}}, ()=>{ui.currentPage={}}, listeners.root, listeners.loading,
+    listeners.loadingdone, listeners.loadingerror, ()=>{svg[1].isConnected=false}
+  ]) {
+    listeners.mathRefreshed()
+    edit(false)
+    change()
+    edit(true)
+  }
+  listeners.mathRefreshed()
+  edit(true)
+})
+
+test('Fusion keeps the format panel only for a pure drag of the selected top-level shape', () => {
+  class GeometryChange {}
+  const noop = () => {}
+  const window = {addEventListener:noop,installPreferences:noop,loadDesktopPlugins:noop}
+  const document = {addEventListener:noop,fonts:{addEventListener:noop},querySelector:noop}
+  const mxEvent = {CHANGE:'change'}
+  const Editor = {isSimpleModern:()=>true}
+  runInNewContext(script('environment'),{window,document,Editor,mxEvent,mxGeometryChange:GeometryChange})
+  const parent = {}, cell = {parent,vertex:true}
+  let count = 1, refreshes = 0, update
+  const model = {addListener:(name,fn)=>{ update = fn }}
+  const graph = {
+    model, graphHandler:{cell}, addListener:noop, getModel:()=>model, getSelectionModel:()=>graph,
+    getView:()=>graph,getDefaultParent:()=>parent,getSelectionCount:()=>count,getSelectionCell:()=>cell,
+    isEditing:()=>false,isContainer:()=>false
+  }
+  const ui = {editor:{graph,addListener:noop},addListener:noop}
+  window.installMac(ui,async()=>[])
+  const Format = {prototype:{}}
+  runInNewContext(app.match(/Format\.prototype\.init=function\(\)\{[\s\S]*?this\.refresh\(\)\};/)[0],
+    {Format,mxUtils:{bind:(self,fn)=>fn.bind(self)},mxEvent})
+  const panel = {editorUi:ui,refresh(){refreshes++}}
+  Format.prototype.init.call(panel)
+  assert.equal(update,panel.update)
+  const previous = {x:1,y:2,width:40,clone(){return {...this}},
+    equals(b){return this.x===b.x && this.y===b.y && this.width===b.width}}
+  const move = Object.assign(new GeometryChange(),{cell,previous,geometry:{...previous,x:10}})
+  const send = (changes=[move],sender=model) => {
+    const before = refreshes
+    update(sender,{getProperty:()=>changes})
+    assert.equal(refreshes,before+1)
+  }
+  update(model,{getProperty:()=>[move]})
+  assert.equal(refreshes,1)
+  assert.equal(previous.x,1)
+  send([move],graph)
+  send([move,move])
+  send([{cell}])
+  count=2; send(); count=1
+  cell.parent={}; send(); cell.parent=parent
+  cell.children=[{}]; send(); cell.children=[]
+  move.geometry.relative=true; send(); move.geometry.relative=false
+  move.geometry.width++; send(); move.geometry.width--
+  graph.graphHandler.cell=null; send()
+})
+
+const fusion = readFileSync(new URL('../dist/js/fusion.min.js',import.meta.url),'utf8')
+
+function fusionFormat(names,context) {
+  const Format = class {}
+  for (const name of names) {
+    const start = fusion.indexOf('Format.prototype.'+name+'=')
+    assert.notEqual(start,-1,name)
+    runInNewContext(fusion.slice(start).match(/^[\s\S]*?}(?=;\s*Format\.)/)[0],{...context,Format})
+  }
+  return new Format()
+}
+
+test('Fusion reads steppers across tabs before wrapping and updates the scrollbar last', () => {
+  const events = [], noop = () => {}
+  let coarse = false
+  const tabs = [1,2].map(id => {
+    const step = {parentNode:{},previousElementSibling:{id,nodeName:'INPUT',type:'text',isConnected:true}}
+    const elt = {classList:{add:noop},setAttribute:noop,querySelectorAll:q=>q.startsWith('.geBtnStepper')?[step]:[]}
+    return {step,elt}
+  })
+  const format = fusionFormat(['applySimpleModern','applyControls','applySimpleSteppers'],{
+    ArrangePanel:class {}, StyleFormatPanel:class {}, TextFormatPanel:class {},
+    DiagramFormatPanel:class {}, DiagramStylePanel:class {},
+    EditorUi:{prototype:{isCoarsePointer:()=>coarse}}, mxResources:{get:noop},
+    SimpleUi:{
+      getHitAreaLayout:input=>events.push('read'+input.id),
+      wrapHitArea:(input,layout)=>{
+        events.push('wrap'+input.id)
+        return {classList:{remove:noop,add:noop},appendChild:noop}
+      },
+      updateScrollThumb:()=>events.push('scroll')
+    }
+  })
+  Object.assign(format,{
+    container:{querySelector:noop,setAttribute:noop,insertBefore:noop,classList:{toggle:noop},
+      querySelectorAll:()=>tabs.map(tab=>tab.step)},
+    getSelectionTitle:()=>({}),createHeader:noop,getSimplePanelBack:noop,getTabPanels:()=>tabs,
+    addSimpleActionMenus:noop,nameControls:noop,isSimpleMoreExpanded:noop,
+    initSimpleStepper:(step,input)=>events.push('init'+input.id)
+  })
+  format.applySimpleModern()
+  assert.deepEqual(events.splice(0),['read1','read2','wrap1','init1','wrap2','init2','scroll'])
+  coarse=true
+  format.applySimpleModern()
+  assert.deepEqual(events,['read1','wrap1','init1','read2','wrap2','init2','scroll'])
+})
+
+test('Fusion batches effect widths without losing the checkbox state or grid measurements', () => {
+  const events=[]
+  const labels=[true,false].map((checked,id)=>{
+    const box={checked}
+    return {textContent:'Line type',box,
+      parentNode:{querySelector:q=>q.includes('checkbox')?box:null},
+      style:{setProperty:(key,value)=>events.push([id,key,value])}}
+  })
+  const ctx={measureText:text=>({width:text===' '?3:ctx.font.includes('bold')?21.6:18.7})}
+  const format=fusionFormat(['fitSimpleEffectLabels'],{
+    mxUtils:{trim:s=>s.trim()},document:{createElement:()=>({getContext:()=>ctx})},
+    window:{getComputedStyle:(label,pseudo)=>({
+      fontStyle:'normal',fontSize:'12px',fontFamily:'Arial',
+      get fontWeight(){events.push(label.box.checked);return pseudo?'bold':'normal'}
+    })}
+  })
+  format.container={querySelectorAll:()=>labels}
+  format.layoutSimpleEffectGrids=()=>events.push('grid')
+  format.fitSimpleEffectLabels()
+  assert.deepEqual(events,[false,true,false,false,
+    [0,'--sm-effect-text','18px'],[0,'--sm-effect-bold','23px'],
+    [1,'--sm-effect-text','18px'],[1,'--sm-effect-bold','23px'],'grid'])
+  assert.deepEqual(labels.map(label=>label.box.checked),[true,false])
+  assert.deepEqual(labels.map(label=>label.parentNode.smEffectNeed.space),[3,3])
 })

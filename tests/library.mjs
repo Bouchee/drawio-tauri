@@ -5,7 +5,7 @@ import {readFileSync,writeFileSync} from 'node:fs'
 
 export function checkLibraries(dir,run) {
   const library = join(dir,'测试库.xml')
-  const initial = '<mxlibrary>[]</mxlibrary>'
+  const initial = '<mxlibrary title="aPI 测试" tags="工艺 装配">[]</mxlibrary>'
   const index = dir+'/libraries.json'
   writeFileSync(library,initial)
   run([library],/PASS A8 open library/)
@@ -45,6 +45,7 @@ export async function testLibrary(ui,invoke) {
   if (!ext && !item) return false
   if (!item?.file.desktopSource || !ui.sidebar.palettes[item.file.getHash()]) throw Error('palette missing')
   if (!/^F[0-9a-f]+$/.test(item.file.getHash())) throw Error('library hash exposes filename')
+  if (ext !== 'mermaid' && (item.title !== 'aPI 测试' || item.tags !== '工艺 装配')) throw Error('library metadata')
   if (!ext) {
     const result = window.desktopLive('get_active_document',{})
     if (result.error || !result.revision) throw Error('live library startup: '+JSON.stringify(result))

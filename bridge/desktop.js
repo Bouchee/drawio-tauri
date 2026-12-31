@@ -85,6 +85,12 @@
       : purpose === 'export' ? window.desktopExportFilters(ext) : editorUi.createFileSystemFilters(ext)
     return handle(await invoke('pick',{purpose,source:source(),name,filters}))
   }
+  // Both launch paths consume the same first job, including job zero.
+  let firstJob
+  if (window.cliViewer) window.preloadViewerJob = async () => {
+    firstJob = await invoke('cli_job',{jobId:window.cliJobId})
+    return firstJob
+  }
   window.desktopReady = ui => {
     if (window.desktopCli) {
       let jobId = window.cliJobId
@@ -93,7 +99,9 @@
         do {
           const profile = window.cliProfile
           if (profile) profile.ready = Date.now()
-          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}), jobId)
+          const job = firstJob ?? await invoke('cli_job',{jobId})
+          firstJob = null
+          const result = await window.renderCli(ui, job, jobId)
           const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
           if (profile) profile.encoded = Date.now()
           jobId = await invoke('cli_done',{jobId,data,profile,reuse:window.canReuseCli?.(ui)})
@@ -107,9 +115,15 @@
     window.installMac(ui,invoke)
     editorUi = ui
     window.installSaveFilters(ui)
-    // WebView2 can anchor the initial Fusion layout below the search field.
-    if (mxClient.IS_WIN && Editor.isSimpleModern() && ui.sidebar?.wrapper) {
-      requestAnimationFrame(() => {
+    if (mxClient.IS_WIN && Editor.isSimpleModern()) {
+      // WebView2 stalls when it first blurs the canvas. Only X/Y hints have adjacent pairs.
+      const style = document.createElement('style')
+      style.textContent = `.geDiagramContainer > .geHint.geSmHint:has(> .geSmHintPair + .geSmHintPair) {
+        background:var(--sm-surface); backdrop-filter:none;
+      }`
+      document.head.appendChild(style)
+      // WebView2 can anchor the initial Fusion layout below the search field.
+      if (ui.sidebar?.wrapper) requestAnimationFrame(() => {
         const panel = ui.sidebar.wrapper
         const input = panel.querySelector('#geOmniSearch')
         if (mxSettings.settings.search && panel.scrollTop > 0 && input?.offsetWidth &&
@@ -172,10 +186,14 @@
         await file?.release?.()
       }
     }
+    async function boundFile(source,desc,xml) {
+      const editable = await source.queryPermission({mode:'readwrite'}) === 'granted'
+      return new LocalFile(ui,xml,desc.name,false,source,desc,editable)
+    }
     window.readDesktopFile = async fileHandle => {
       const desc = await fileHandle.getFile()
       const xml = window.diagramImport.pdf(await asUrl(desc))
-      return new LocalFile(ui,xml,desc.name,false,fileHandle,desc,true)
+      return boundFile(fileHandle,desc,xml)
     }
     const {foreign} = window.diagramImport
     const openFileHandle = ui.openFileHandle.bind(ui)
@@ -242,8 +260,7 @@
         const xml = list[index].data
         window.diagramImport.model(xml,source.name)
         const desc = await source.getFile()
-        const file = new LocalFile(ui,xml,source.name,false,source,desc,
-          await source.queryPermission({mode:'readwrite'}) === 'granted')
+        const file = await boundFile(source,desc,xml)
         return {index,restore,file}
       }
       return {index,restore}

@@ -221,8 +221,59 @@ type PdfOutput = mpsc::Sender<Result<Vec<u8>, String>>;
 type PdfView = MainThreadBound<Retained<WKWebView>>;
 
 #[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq)]
+struct Sheet {
+    width: u32,
+    height: u32,
+    transparent: bool,
+    index: u32,
+    cols: u32,
+    rows: u32,
+}
+
+#[cfg(target_os = "macos")]
+impl Sheet {
+    fn tile(self, [index, cols, rows]: [u32; 3], empty: bool) -> Result<Self, String> {
+        let count = cols.checked_mul(rows).ok_or("Invalid PDF grid")?;
+        if !(2..=12).contains(&count)
+            || index >= count
+            || empty != (index > 0)
+            || self.width * cols > 16384
+            || self.height * rows > 16384
+            || self.width * self.height * count > 16 * 1024 * 1024
+        {
+            return Err("Invalid PDF grid".into());
+        }
+        Ok(Self {
+            index,
+            cols,
+            rows,
+            ..self
+        })
+    }
+
+    fn crop(self) -> NSRect {
+        NSRect::new(
+            NSPoint::new(
+                ((self.index % self.cols) * self.width).into(),
+                ((self.index / self.cols) * self.height).into(),
+            ),
+            NSSize::new(self.width.into(), self.height.into()),
+        )
+    }
+
+    fn next(self) -> Option<Self> {
+        (self.index + 1 < self.cols * self.rows).then_some(Self {
+            index: self.index + 1,
+            ..self
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(super) struct PdfSession {
+    next_tile: Option<Sheet>,
     view: Option<PdfView>,
     output: Option<PdfOutput>,
 }
@@ -234,10 +285,16 @@ impl PdfSession {
         self.output.as_ref().filter(|tx| !tx.is_closed())
     }
 
-    fn reserve(&mut self, output: &PdfOutput) -> Result<Option<PdfView>, String> {
+    fn reserve(&mut self, output: &PdfOutput, sheet: Sheet) -> Result<Option<PdfView>, String> {
         if self.active().is_some() {
             return Err("PDF capture in progress".into());
         }
+        if self.next_tile != (sheet.index > 0).then_some(sheet)
+            || (sheet.index > 0 && self.view.is_none())
+        {
+            return Err("Unexpected PDF sheet".into());
+        }
+        self.next_tile = None;
         self.output = Some(output.clone());
         Ok(self.view.take())
     }
@@ -253,6 +310,7 @@ impl PdfSession {
 
 #[cfg(target_os = "macos")]
 struct Capture {
+    crop: NSRect,
     output: PdfOutput,
     transparent: bool,
     navigation: std::cell::OnceCell<Retained<WKNavigation>>,
@@ -282,32 +340,7 @@ define_class!(
             if !self.ivars().accepts(navigation) {
                 return;
             }
-            let output = self.ivars().output.clone();
-            let done = RcBlock::new(move |data: *mut NSData, error: *mut NSError| {
-                // WebKit owns both pointers for the duration of this completion block.
-                let result = match unsafe { (data.as_ref(), error.as_ref()) } {
-                    (_, Some(e)) => Err(e.to_string()),
-                    (Some(pdf), None) => Ok(pdf.to_vec()),
-                    _ => Err("WebKit returned no PDF".into()),
-                };
-                let _ = output.try_send(result);
-            });
-            // Delegate callbacks execute on the main thread. Transparency requires macOS 14.
-            unsafe {
-                let config = WKPDFConfiguration::new(self.mtm());
-                config.setRect(view.bounds());
-                if self.ivars().transparent {
-                    if !config.respondsToSelector(sel!(setAllowTransparentBackground:)) {
-                        let _ = self
-                            .ivars()
-                            .output
-                            .try_send(Err("Transparent PDF requires macOS 14".into()));
-                        return;
-                    }
-                    config.setAllowTransparentBackground(true);
-                }
-                view.createPDFWithConfiguration_completionHandler(Some(&config), &done);
-            }
+            self.capture(view);
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -327,7 +360,43 @@ define_class!(
 );
 
 #[cfg(target_os = "macos")]
+impl DrawioPdfDelegate {
+    fn capture(&self, view: &WKWebView) {
+        let output = self.ivars().output.clone();
+        let done = RcBlock::new(move |data: *mut NSData, error: *mut NSError| {
+            // WebKit owns both pointers for the duration of this completion block.
+            let result = match unsafe { (data.as_ref(), error.as_ref()) } {
+                (_, Some(e)) => Err(e.to_string()),
+                (Some(pdf), None) => Ok(pdf.to_vec()),
+                _ => Err("WebKit returned no PDF".into()),
+            };
+            let _ = output.try_send(result);
+        });
+        // Delegate callbacks execute on the main thread. Transparency requires macOS 14.
+        unsafe {
+            let config = WKPDFConfiguration::new(self.mtm());
+            config.setRect(self.ivars().crop);
+            if self.ivars().transparent {
+                if !config.respondsToSelector(sel!(setAllowTransparentBackground:)) {
+                    let _ = self
+                        .ivars()
+                        .output
+                        .try_send(Err("Transparent PDF requires macOS 14".into()));
+                    return;
+                }
+                config.setAllowTransparentBackground(true);
+            }
+            view.createPDFWithConfiguration_completionHandler(Some(&config), &done);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the existing capture_pdf IPC keys for desktop and CLI callers"
+)]
 pub async fn capture_pdf(
     window: WebviewWindow,
     svg: String,
@@ -336,14 +405,29 @@ pub async fn capture_pdf(
     transparent: bool,
     job_id: Option<usize>,
     following: Option<Vec<String>>,
+    tile: Option<[u32; 3]>,
 ) -> Result<tauri::ipc::Response, String> {
     use tauri::Manager;
     if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
         return Err("Invalid PDF page dimensions".into());
     }
     let following = following.unwrap_or_default();
+    let mut sheet = Sheet {
+        width,
+        height,
+        transparent,
+        index: 0,
+        cols: 1,
+        rows: 1,
+    };
+    if let Some(tile) = tile {
+        if job_id.is_none() || !following.is_empty() {
+            return Err("Invalid PDF grid".into());
+        }
+        sheet = sheet.tile(tile, svg.is_empty())?;
+    }
     if following.is_empty() {
-        return capture_sheet(&window, svg, width, height, transparent, job_id, None)
+        return capture_sheet(&window, svg, sheet, job_id, None)
             .await
             .map(tauri::ipc::Response::new);
     }
@@ -355,7 +439,7 @@ pub async fn capture_pdf(
     if job_id.is_some() || !active() {
         return Err("Expired job".into());
     }
-    check_pdf_group(&svg, &following)?;
+    check_pdf_group(&svg, &following, MAX_PDF_SHEETS)?;
     if svg.is_empty() || following.iter().any(String::is_empty) {
         return Err("Invalid PDF layout".into());
     }
@@ -363,16 +447,7 @@ pub async fn capture_pdf(
         let mut cached = None;
         let mut bytes = Vec::new();
         for svg in std::iter::once(svg).chain(following) {
-            let page = capture_sheet(
-                &window,
-                svg,
-                width,
-                height,
-                transparent,
-                None,
-                Some(&mut cached),
-            )
-            .await?;
+            let page = capture_sheet(&window, svg, sheet, None, Some(&mut cached)).await?;
             if !active() {
                 return Err("Editor closed".to_string());
             }
@@ -396,9 +471,7 @@ pub async fn capture_pdf(
 async fn capture_sheet(
     window: &WebviewWindow,
     svg: String,
-    width: u32,
-    height: u32,
-    transparent: bool,
+    sheet: Sheet,
     job_id: Option<usize>,
     mut desktop: Option<&mut Option<PdfView>>,
 ) -> Result<Vec<u8>, String> {
@@ -406,11 +479,13 @@ async fn capture_sheet(
     let session = if let Some(slot) = &mut desktop {
         Some(slot.take())
     } else {
-        super::cli::with_pdf_session(window, job_id, |job| job.reserve(&output))?
+        super::cli::with_pdf_session(window, job_id, |job| job.reserve(&output, sheet))?
     };
     let reuse = session.is_some();
     let cached = session.flatten();
     let reply = output.clone();
+    let width = sheet.width * sheet.cols;
+    let height = sheet.height * sheet.rows;
     // An SVG image cannot run diagram scripts or reach the editor's IPC context.
     let html = format!(
         r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"><body style="margin:0;overflow:hidden"><img style="display:block" width="{width}" height="{height}" src="data:image/svg+xml;base64,{}">"#,
@@ -420,13 +495,19 @@ async fn capture_sheet(
     let capture = run_on_main(move |main| unsafe {
         let delegate = main.alloc::<DrawioPdfDelegate>().set_ivars(Capture {
             output,
-            transparent,
+            crop: sheet.crop(),
+            transparent: sheet.transparent,
             navigation: Default::default(),
         });
         let delegate: Retained<DrawioPdfDelegate> = msg_send![super(delegate), init];
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(width.into(), height.into()));
         let view = if let Some(view) = cached {
             let view = view.into_inner(main);
+            if sheet.index > 0 {
+                // Only the next rectangle of this job's successfully loaded image can reuse it.
+                delegate.capture(&view);
+                return Ok(MainThreadBound::new((view, delegate), main));
+            }
             view.setFrame(rect);
             view
         } else {
@@ -471,6 +552,7 @@ async fn capture_sheet(
             }
             job.output = None;
             job.view = view.take();
+            job.next_tile = sheet.next();
             Ok(())
         })?
         .ok_or("Expired job")?;
@@ -480,6 +562,8 @@ async fn capture_sheet(
 
 #[cfg(any(windows, target_os = "macos"))]
 const MAX_PDF_SHEETS: usize = 8;
+#[cfg(any(windows, test))]
+const MAX_CLI_PDF_SHEETS: usize = 12;
 #[cfg(any(windows, target_os = "macos"))]
 const MAX_PDF_SVG_BYTES: usize = 8 * 1024 * 1024;
 
@@ -490,14 +574,14 @@ pub(super) fn pdf_series() -> serde_json::Value {
 
 #[cfg(windows)]
 pub(super) fn pdf_batch() -> serde_json::Value {
-    serde_json::json!({"sheets":MAX_PDF_SHEETS,"bytes":MAX_PDF_SVG_BYTES})
+    serde_json::json!({"sheets":MAX_PDF_SHEETS,"cliSheets":MAX_CLI_PDF_SHEETS,"bytes":MAX_PDF_SVG_BYTES})
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn check_pdf_group(svg: &str, following: &[String]) -> Result<(), String> {
+fn check_pdf_group(svg: &str, following: &[String], limit: usize) -> Result<(), String> {
     // Bound a group without restricting the existing single-image path.
     if !following.is_empty()
-        && (following.len() >= MAX_PDF_SHEETS
+        && (following.len() >= limit
             || svg.len() + following.iter().map(String::len).sum::<usize>() > MAX_PDF_SVG_BYTES)
     {
         return Err("PDF sheet group too large".into());
@@ -505,9 +589,41 @@ fn check_pdf_group(svg: &str, following: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn expand_views(svg: &str, boxes: &[String]) -> Result<Vec<String>, String> {
+    let invalid = "Invalid PDF viewports";
+    let (head, rest) = svg.split_once(" viewBox=\"").ok_or(invalid)?;
+    let (_, tail) = rest.split_once('"').ok_or(invalid)?;
+    if head.contains('>') || boxes.len() >= MAX_CLI_PDF_SHEETS || svg.len() > MAX_PDF_SVG_BYTES {
+        return Err(invalid.into());
+    }
+    let mut remaining = MAX_PDF_SVG_BYTES - svg.len();
+    let mut sheets = Vec::with_capacity(boxes.len());
+    for rect in boxes {
+        if rect.len() > 96
+            || rect.split(' ').count() != 4
+            || !rect
+                .split(' ')
+                .all(|v| v.parse::<f64>().is_ok_and(f64::is_finite))
+        {
+            return Err(invalid.into());
+        }
+        remaining = remaining
+            .checked_sub(head.len() + " viewBox=\"\"".len() + rect.len() + tail.len())
+            .ok_or(invalid)?;
+        sheets.push(format!(r#"{head} viewBox="{rect}"{tail}"#));
+    }
+    Ok(sheets)
+}
+
 #[cfg(windows)]
-fn pdf_html(svg: String, following: Vec<String>, transparent: bool) -> Result<String, String> {
-    check_pdf_group(&svg, &following)?;
+fn pdf_html(
+    svg: String,
+    following: Vec<String>,
+    transparent: bool,
+    limit: usize,
+) -> Result<String, String> {
+    check_pdf_group(&svg, &following, limit)?;
     let background = if transparent { "transparent" } else { "white" };
     let (layout, open, close) = if following.is_empty() {
         ("", "", "")
@@ -534,6 +650,10 @@ fn pdf_html(svg: String, following: Vec<String>, transparent: bool) -> Result<St
 
 #[cfg(windows)]
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the existing capture_pdf IPC keys for desktop and CLI callers"
+)]
 pub async fn capture_pdf(
     window: WebviewWindow,
     svg: String,
@@ -541,6 +661,7 @@ pub async fn capture_pdf(
     height: u32,
     transparent: bool,
     following: Option<Vec<String>>,
+    view_boxes: Option<Vec<String>>,
     job_id: Option<usize>,
 ) -> Result<tauri::ipc::Response, String> {
     if !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
@@ -551,7 +672,17 @@ pub async fn capture_pdf(
         return Err("Expired job".into());
     }
     // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.
-    let html = pdf_html(svg, following, transparent)?;
+    let limit = if job_id.is_some() {
+        MAX_CLI_PDF_SHEETS
+    } else {
+        MAX_PDF_SHEETS
+    };
+    let following = match view_boxes {
+        None => following,
+        Some(boxes) if job_id.is_some() && following.is_empty() => expand_views(&svg, &boxes)?,
+        Some(_) => return Err("Invalid PDF viewports".into()),
+    };
+    let html = pdf_html(svg, following, transparent, limit)?;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let source = dir.path().join("page.html");
     let output = dir.path().join("page.pdf");
@@ -571,31 +702,96 @@ mod win_pdf;
 #[cfg(all(test, windows))]
 #[test]
 fn grouped_print_preserves_single_pages_and_bounds_inert_images() {
-    let single = pdf_html("<svg/>".into(), vec![], false).unwrap();
+    let group = vec!["<svg/>".to_owned(); MAX_CLI_PDF_SHEETS - 1];
+    assert!(pdf_html("<svg/>".into(), group.clone(), false, MAX_CLI_PDF_SHEETS).is_ok());
+    assert!(pdf_html("<svg/>".into(), group, false, MAX_PDF_SHEETS).is_err());
+    let single = pdf_html("<svg/>".into(), vec![], false, MAX_PDF_SHEETS).unwrap();
     assert!(!single.contains("section"));
     assert!(single.ends_with(r#"<img src="data:image/svg+xml;base64,PHN2Zy8+">"#));
     let extra = r#"><script>alert(1)</script>"#.to_owned();
-    let html = pdf_html("<svg/>".into(), vec![extra.clone()], true).unwrap();
+    let html = pdf_html("<svg/>".into(), vec![extra.clone()], true, MAX_PDF_SHEETS).unwrap();
     assert_eq!(html.matches("<section><img").count(), 2);
     assert!(html.contains("width:100vw;height:100vh") && html.contains("break-before:page"));
     assert!(html.contains("background:transparent") && html.contains("default-src 'none'"));
     assert!(html.find("PHN2Zy8+").unwrap() < html.find(&STANDARD.encode(&extra)).unwrap());
     assert!(!html.contains("<script>"));
-    assert!(pdf_html("".into(), vec![String::new(); MAX_PDF_SHEETS], true).is_err());
-    assert!(pdf_html("x".repeat(MAX_PDF_SVG_BYTES), vec![extra], false).is_err());
+    assert!(pdf_html(
+        "".into(),
+        vec![String::new(); MAX_CLI_PDF_SHEETS],
+        true,
+        MAX_CLI_PDF_SHEETS
+    )
+    .is_err());
+    assert!(pdf_html(
+        "x".repeat(MAX_PDF_SVG_BYTES),
+        vec![extra],
+        false,
+        MAX_CLI_PDF_SHEETS
+    )
+    .is_err());
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn pdf_tiles_are_bounded_and_follow_the_active_job() {
+    let first = Sheet {
+        width: 900,
+        height: 660,
+        transparent: false,
+        index: 0,
+        cols: 1,
+        rows: 1,
+    };
+    let mut tile = first.tile([0, 4, 3], false).unwrap();
+    for index in 1..12 {
+        tile = tile.next().unwrap();
+        assert!(tile == first.tile([index, 4, 3], true).unwrap());
+    }
+    assert!(tile.next().is_none());
+    assert_eq!(tile.crop().origin, NSPoint::new(2700.0, 1320.0));
+    for bad in [
+        [0, 0, 1],
+        [0, 1, 13],
+        [0, u32::MAX, 3],
+        [1, 2, 1],
+        [12, 4, 3],
+    ] {
+        assert!(first.tile(bad, false).is_err());
+    }
+    assert!(Sheet {
+        width: 8192,
+        ..first
+    }
+    .tile([0, 2, 2], false)
+    .is_err());
+    let mut job = PdfSession::default();
+    let (out, _rx) = mpsc::channel(1);
+    assert!(job.reserve(&out, tile).is_err());
+    job.next_tile = Some(tile);
+    assert!(job.reserve(&out, first).is_err());
+    assert!(job.reserve(&out, Sheet { width: 899, ..tile }).is_err());
+    assert!(job.reserve(&out, tile).is_err());
 }
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn pdf_cancellation_releases_the_slot_and_keeps_late_replies_separate() {
+    let sheet = Sheet {
+        width: 100,
+        height: 200,
+        transparent: false,
+        index: 0,
+        cols: 1,
+        rows: 1,
+    };
     let mut job = PdfSession::default();
     let (first, wait) = mpsc::channel(1);
     let (next, mut receiver) = mpsc::channel(1);
-    assert!(job.reserve(&first).unwrap().is_none());
-    assert!(job.reserve(&next).is_err());
+    assert!(job.reserve(&first, sheet).unwrap().is_none());
+    assert!(job.reserve(&next, sheet).is_err());
     drop(wait);
     assert!(!job.cancel());
-    assert!(job.reserve(&next).unwrap().is_none());
+    assert!(job.reserve(&next, sheet).unwrap().is_none());
     assert!(first.try_send(Ok(vec![1])).is_err());
     assert!(job.cancel());
     assert_eq!(receiver.try_recv().unwrap(), Err("Expired job".into()));
@@ -648,4 +844,17 @@ fn print_paper_uses_points_without_changing_shared_defaults() {
         false
     )
     .is_err());
+}
+
+#[test]
+fn pdf_viewports_only_replace_the_outer_box() {
+    let svg = r#"<svg viewBox="0 0 2 4"><svg viewBox="0 0 2 4"/></svg>"#;
+    let rect = "2 0 2 4".to_string();
+    assert_eq!(
+        expand_views(svg, std::slice::from_ref(&rect)).unwrap(),
+        [svg.replacen("0 0 2 4", &rect, 1)]
+    );
+    assert!(expand_views(svg, &["0 0 NaN 4".into()]).is_err());
+    assert!(expand_views(svg, &vec![rect.clone(); MAX_CLI_PDF_SHEETS]).is_err());
+    assert!(expand_views(&svg.repeat(MAX_PDF_SVG_BYTES / svg.len()), &[rect]).is_err());
 }

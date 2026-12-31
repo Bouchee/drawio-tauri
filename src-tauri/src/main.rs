@@ -326,11 +326,25 @@ fn main() {
         }
         return;
     }
+    #[cfg(target_os = "macos")]
+    let context = {
+        let mut context = context;
+        context.assets = Box::new(platform::macos::assets::EditorAssets::new(context.assets));
+        context
+    };
     args.inputs = args
         .inputs
         .into_iter()
         .filter_map(|path| launch_path(&path).inspect_err(|e| eprintln!("{e}")).ok())
         .collect();
+    // Keep GPU compositing and Wry defaults. Respect explicit WebView2 settings.
+    #[cfg(windows)]
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--disable-gpu-rasterization",
+        );
+    }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {

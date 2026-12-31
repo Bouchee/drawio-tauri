@@ -118,19 +118,16 @@ window.renderCli = async (ui, job, jobId) => {
   await document.fonts.ready
   trace("fontsDone")
   const theme = job.theme === 'dark' ? 'dark' : 'light'
-  // Failed conversions can leave a local proxy URL. The final SVG must be self-contained.
-  function checkImages(root) {
-    for (const image of root.querySelectorAll('image, img, use')) {
-      const url = image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? image.getAttribute('src')
-      if (url && !/^\s*(?:data:|#)/i.test(url)) throw Error('Embed external images before exporting to PNG, JPEG or PDF')
-    }
-  }
 
   if (format === 'pdf') {
     const title = window.desktopMenus.getExportTitle(job.outputName)
-    return ui.desktopPdf({title, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
+    // Check the original page count before relying on the filtered document.
+    const reusePage = /\.(drawio|dio|xml)$/i.test(name) && pages.length === 1 && !job.embed &&
+      job.from == null && job.to == null && !job.allPages && !layers && !job.allLayersBounds &&
+      !job.normalize && !job.layout && size === 'diagram'
+    return ui.desktopPdf({title, reusePage, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
       width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null,
-      pdfBatch:job.pdfBatch, jobId, checkImages})
+      pdfBatch:job.pdfBatch, jobId})
   }
 
   // Fit to the smaller requested dimension without changing the aspect ratio.
@@ -177,7 +174,7 @@ window.renderCli = async (ui, job, jobId) => {
     rasterScale, png && !!job.transparent, graph.shadowVisible,
     null, graph, border, false, false, theme, size))
   try {
-    checkImages(root)
+    window.checkExportImages(root)
     if ((width && canvas.width > width) || (height && canvas.height > height) ||
         ((width || height) && canvas.width !== width && canvas.height !== height)) {
       throw Error('Requested image dimensions exceed the canvas limit')

@@ -1,6 +1,61 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 
+test('startup restore respects explicit library opens and closes', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const script = readFileSync(new URL('../bridge/library.js',import.meta.url),'utf8')
+  const xml = '<mxlibrary>[]</mxlibrary>'
+  for (const order of ['restore-first','open-first','closed','closing']) {
+    const loaded = [], released = []
+    const source = id => ({id,release:()=>released.push(id)})
+    const reading = Promise.withResolvers(), resume = Promise.withResolvers()
+    const restored = {...source(1),getFile:async () => ({
+      text() { reading.resolve(); return resume.promise }
+    })}
+    const forget = Promise.withResolvers()
+    const invoke = async command => {
+      if (command === 'restore_libraries') return [[restored,'Fa']]
+      if (command === 'forget_library' && order === 'closing') return forget.promise
+      return 'Fa'
+    }
+    const window = {__TAURI__:{core:{invoke}}}
+    runInNewContext(script,{
+      window, mxResources:{get:key=>key}, LocalLibrary:class { isModified(){return this.modified} },
+      mxUtils:{parseXml:()=>({documentElement:{nodeName:'mxlibrary',getAttribute:()=>null}}),getTextContent:()=>'[]'}
+    })
+    const ui = {
+      pickLibrary(){}, saveLibrary(){}, closeLibrary(){ this.openLibraries = [] }, showSidebar(){},
+      loadLibrary(file) { this.libraryLoaded(file) },
+      libraryLoaded(file) { loaded.push(file.desktopSource.id); this.openLibraries = [{file}] }
+    }
+    const pending = window.installLibraries(ui,entry=>entry)
+    await reading.promise
+    if (order !== 'restore-first') await ui.openDesktopLibrary(source(2),xml)
+    // The sidebar close button removes its entry before calling closeLibrary.
+    const closing = order === 'closed' || order === 'closing' ? ui.closeLibrary(ui.openLibraries.shift().file) : null
+    if (order === 'closed') await closing
+    resume.resolve(xml)
+    await pending
+    if (order === 'restore-first') await ui.openDesktopLibrary(source(2),xml)
+    assert.deepEqual(loaded,order === 'restore-first' ? [1,2] : [2])
+    if (closing) {
+      forget.resolve()
+      await closing
+      assert.deepEqual(released,order === 'closing' ? [1,2] : [2,1])
+      assert.equal(ui.openLibraries.length,0)
+      await ui.openDesktopLibrary(source(3),xml)
+      assert.deepEqual(loaded,[2,3])
+      continue
+    }
+    assert.deepEqual(released,[1])
+    ui.openLibraries[0].file.modified = true
+    await assert.rejects(ui.openDesktopLibrary(source(3),xml),/unsavedChanges/)
+    await ui.closeLibrary(ui.openLibraries[0].file)
+    assert.deepEqual(released,[1,3,2])
+  }
+})
+
 test('a delayed URL image cannot open in another document', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')
@@ -153,4 +208,188 @@ test('only an untouched startup document accepts a system open', async () => {
     assert.equal(errors,mode==='failure' ? 1 : 0)
   }
   for (const mode of ['explicit','blank','foreign','library','renamed','redo','edited','dialog','replaced','race','cancel','failure']) await trial(mode)
+})
+
+test('desktopLive issues revisions on demand and loses undo ownership after a user edit', async () => {
+  const {createContext,runInContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  let calls = 0
+  const context = createContext({
+    window:{},document:{},mxClient:{},navigator:{},
+    mxUtils:{isNumeric:n=>!isNaN(n),indexOf:(a,x)=>a?.indexOf(x) ?? -1,bind:(obj,fn)=>fn.bind(obj)},
+    crypto:{getRandomValues(a){calls++; return crypto.getRandomValues(a)}}
+  })
+  const load = path => runInContext(readFileSync(new URL('../'+path+'.js',import.meta.url),'utf8'),context)
+  for (const name of ['util/mxEvent','util/mxEventSource','util/mxEventObject','util/mxUndoManager',
+    'util/mxUndoableEdit','util/mxPoint','util/mxRectangle','model/mxGeometry','model/mxCell','model/mxGraphModel']) {
+    load('drawio/src/main/webapp/mxgraph/src/'+name)
+  }
+  load('bridge/live')
+  const {window,mxEvent,mxGraphModel,mxUndoManager,mxCell} = context
+  const model = new mxGraphModel(), undoManager = new mxUndoManager()
+  model.addListener(mxEvent.UNDO,(_,event)=>undoManager.undoableEditHappened(event.getProperty('edit')))
+  const graph = {
+    model,getDefaultParent:()=>model.getChildAt(model.root,0),
+    isEditing:()=>false,isEnabled:()=>true,isCellLocked:()=>false,
+    insertVertex:(parent,id,label)=>model.add(parent,new mxCell(label))
+  }
+  const file = {getTitle:()=>'example',isModified:()=>true}
+  window.installLive({editor:{graph,undoManager},getCurrentFile:()=>file},()=>true,()=>false)
+  const read = () => window.desktopLive('get_active_document',{}).revision
+  const insert = revision => window.desktopLive('insert_cells',{revision,cells:[{x:0,y:0,label:'A'}]},Date.now()+3500)
+  const undo = revision => window.desktopLive('undo',{revision},Date.now()+3500)
+  const stale = revision => assert.match(insert(revision).error,/Canvas changed/)
+  stale(null)
+  stale(undefined)
+  assert.equal(calls,0)
+  const initial = read()
+  assert.equal(typeof initial,'string')
+  assert.equal(read(),initial)
+  assert.equal(calls,1)
+  const edit = insert(initial)
+  assert.notEqual(edit.revision,initial)
+  const restored = undo(edit.revision)
+  assert.equal(typeof restored.revision,'string')
+  const next = insert(restored.revision)
+  const cell = model.getCell(next.ids[0])
+  assert.equal(calls,4)
+  model.setValue(cell,'B')
+  model.setValue(cell,'C')
+  stale(null)
+  stale(undefined)
+  stale(next.revision)
+  assert.equal(calls,4)
+  undoManager.undo()
+  undoManager.undo()
+  assert.match(undo(read()).error,/No current MCP edit/)
+  assert.equal(model.getCell(cell.id).value,'A')
+})
+
+test('only an unmodified single CLI diagram reuses its graph and restores paper settings on failure', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const root = {}, tab = {root}, pages = [tab]
+  const graph = {
+    model:{root}, view:{getBackgroundPageBounds:()=>null}, pageFormat:{width:300,height:400}, pageScale:1,
+    normalizeModel(){}, hasPendingOutlines:()=>false, getPageLayout:()=>({width:1,height:1}),
+    getSvg(){throw Error('rendering active graph')}
+  }
+  const original = graph.view.getBackgroundPageBounds
+  const ui = {
+    currentPage:tab, pages, editor:{graph}, setFileData(){}, getFileData(){throw Error('snapshot')},
+    showPrintDialog(){}, actions:{get:()=>({})}
+  }
+  const node = {nodeName:'mxfile', getElementsByTagName:()=>pages,removeAttribute(){}}
+  const window = {
+    desktopCli:true, cliJobId:1, desktopMenus:{getExportTitle(){}}, __TAURI__:{core:{}},
+    diagramImport:{foreign:()=>false,model:()=>node}
+  }
+  const context = {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils:{getXml(){}},TextEncoder,TextDecoder,atob}
+  for (const file of ['export','cli']) {
+    runInNewContext(readFileSync(new URL('../bridge/'+file+'.js',import.meta.url),'utf8'),context)
+  }
+  window.installExports(ui)
+  const run = extra => window.renderCli(ui,{format:'pdf',name:'doc.drawio',data:'',...extra},1)
+  await assert.rejects(run(),/rendering active graph/)
+  assert(!Object.hasOwn(graph,'getPageSize'))
+  assert.equal(graph.view.getBackgroundPageBounds,original)
+  for (const options of [{embed:true},{name:'doc.svg'},{from:1,to:1},{normalize:true}]) {
+    await assert.rejects(run(options),/snapshot/)
+  }
+  pages.push({remove(){}})
+  await assert.rejects(run(),/snapshot/)
+})
+
+test('a full editor takes the preloaded viewer job only once, then reads the next job', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const requests = [], completed = []
+  const invoke = async (command,{jobId,data}) => {
+    if (command === 'cli_job') {
+      requests.push(jobId)
+      return {data:'YQ==',name:jobId+'.drawio'}
+    }
+    assert.equal(command,'cli_done')
+    completed.push([jobId,data])
+    return jobId === 0 ? 3 : null
+  }
+  const window = {
+    desktopCli:true,cliViewer:true,cliSvg:true,cliJobId:0,addEventListener(){},
+    __TAURI__:{core:{invoke}},renderCli:async (_,job)=>job.name
+  }
+  const DOMParser = class {
+    parseFromString(){ return {documentElement:{getElementsByTagName:key=>key==='diagram' ? [{},{}] : []}} }
+  }
+  const context = {window,DOMParser,TextDecoder,Uint8Array,atob}
+  for (const path of ['bridge/desktop.js','upstream/patches/viewer.js']) {
+    runInNewContext(readFileSync(new URL('../'+path,import.meta.url),'utf8'),context)
+  }
+  await context.startViewer(()=>window.desktopReady({}))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(requests,[0,3])
+  assert.deepEqual(completed,[[0,'0.drawio'],[3,'3.drawio']])
+})
+
+test('CLI viewer rejects unsupported shapes, fonts and multiple pages before rendering', async () => {
+  const {readFileSync} = await import('node:fs')
+  const {runInNewContext} = await import('node:vm')
+  const source = readFileSync(new URL('../upstream/patches/viewer.js', import.meta.url),'utf8')
+  const supports = runInNewContext(source+';viewerSupports', {
+    mxCellRenderer:{defaultShapes:{rectangle:{}}},
+    mxStencilRegistry:{getStencil:name=>name==='mxgraph.basic.arc'}
+  })
+  const model = (style,fonts=false) => ({
+    nodeName:'mxGraphModel', hasAttribute:key=>key==='extFonts' && fonts,
+    getElementsByTagName:key=>key==='mxCell' ? [{getAttribute:()=>style}] : []
+  })
+  assert(supports(model('shape=rectangle;indicatorShape=mxgraph.basic.arc;')))
+  assert(!supports(model('shape=rectangle;indicatorShape=custom;')))
+  assert(!supports(model('shape=mxgraph.basic.missing;')))
+  assert(!supports(model('shape=rectangle;',true)))
+  assert(!supports(model('shape=rectangle;',true),true))
+  assert(!supports(model('shape=custom.box;'),true))
+  assert(supports(model('shape=mxgraph.basic.arc;'),true))
+  const partial = {...model('shape=rectangle;'),getElementsByTagName:key=>key==='parsererror' ? [{}] : []}
+  assert(!supports(partial,true))
+  assert(supports({getElementsByTagName:key=>key==='diagram' ? [{firstElementChild:null}] : []},true))
+  assert(!supports({getElementsByTagName:()=>[{},{}]}))
+})
+
+test('Windows CLI keeps uncertain and crossing cells and restores the drawing after serialization fails', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const root = {}, layer = {parent:root}
+  const cells = ['left','right','cross','rotated','shadow','link','child','unknown','a','b','c','d'].map(id=>({
+    id,parent:layer,getAttribute:()=>id,closest:()=>null,querySelector:()=>null,
+    get nextSibling(){return nodes[nodes.indexOf(this)+1] ?? null},
+    remove(){nodes.splice(nodes.indexOf(this),1)},
+    parentNode:{insertBefore(node,next){nodes.splice(next ? nodes.indexOf(next) : nodes.length,0,node)}}
+  }))
+  const nodes = cells.slice(), pages = []
+  const svg = {diagramOrigin:{x:0,y:0},getAttribute:()=>100,setAttribute(){},querySelector:()=>null,
+    querySelectorAll:key=>key==='g[data-cell-id]' ? nodes.slice() : []}
+  const graph = {
+    model:{root,getRoot:()=>root,getCell:id=>cells.find(c=>c.id===id),getChildCount:c=>c.id==='child' ? 1 : 0},
+    pageFormat:{width:100,height:100}, pageScale:1, getPageLayout:()=>({x:0,y:0,width:2,height:1}),
+    getSvg:()=>svg,hasPendingOutlines:()=>false,getLinkForCell:c=>c.id==='link',
+    view:{scale:2,translate:{x:10,y:0},states:{visit(){}},
+      getState:cell=>({cell,shape:{boundingBox:{}},style:{rotation:cell.id==='rotated'?45:0,shadow:cell.id==='shadow'}}),
+      getBoundingBox:({cell})=>({x:cell.id==='unknown'?NaN:cell.id==='right'?320:40,y:0,
+        width:cell.id==='cross'?210:40,height:40})}
+  }
+  const window = {desktopCli:true,__TAURI__:{core:{}}}, tab = {root,getName(){},getId(){}}
+  const ui = {currentPage:tab,pages:[tab],actions:{get:()=>({})},showPrintDialog(){},
+    editor:{graph,addFontCss(){},convertImages:(_,done)=>done()}}
+  const mxUtils = {getXml(){
+    pages.push(nodes.map(c=>c.id))
+    if (pages.length===2) throw Error('end of test')
+    return '<svg viewBox="0 0 100 100"/>'
+  }}
+  runInNewContext(readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8'),
+    {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils,mxscript(){throw Error('end of test')}})
+  window.installExports(ui)
+  await assert.rejects(ui.desktopPdf({jobId:0,pdfBatch:{cliSheets:12},to:1,reusePage:true}),/end of test/)
+  const all = cells.map(c=>c.id)
+  assert.deepEqual(pages,[all.filter(id=>id!=='right'),all.slice(1,8)])
+  assert.deepEqual(nodes.map(c=>c.id),all)
 })
