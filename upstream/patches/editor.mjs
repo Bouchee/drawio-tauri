@@ -27,6 +27,13 @@ function patchScroll(code) {
 
 export function patchEditor(out) {
   const editor = out+'/js/app.min.js'
+  // Check the rendered labels before the upstream change listener hides the canvas.
+  let math = 0
+  replace(editor, /(function\(([\w$]+),([\w$]+)\)\{if\(null!=this\.graph\.container&&this\.graph\.mathEnabled\))(Editor\.mathOutputSize&&\(this\.graph\.container\.style\.visibility="hidden"\),Editor\.MathJaxRender\(this\.graph\.container\))/g,
+    (_, start, source, event, render) => {
+      assert.equal(++math,1,'Duplicate math refresh handler')
+      return start+'this.graph.desktopMathCurrent?.('+source+','+event+')||('+render+')'
+    })
   // Defer only App.start's default document while the native host opens a file.
   let startup = 0
   replace(editor, /(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g, create => {

@@ -152,13 +152,13 @@ test('keep local links inside WebView2 and ignore late font results', async () =
   const events = {}, reads = [], links = [], Editor = {}
   const listen = (name,fn) => { events[name] = fn }
   const window = {addEventListener:listen,installPreferences(){},loadDesktopPlugins(){}}
-  const document = {addEventListener:listen,querySelector(){}}
+  const document = {addEventListener:listen,fonts:{addEventListener:listen},querySelector(){}}
   const location = new URL('http://tauri.localhost/index.html')
   const graph = {addListener(){},openLink:href=>href}
   const Graph = {}
   runInNewContext(app.match(/Graph\.getUrlScheme=function[^}]+}/)[0],{Graph})
   runInNewContext(script('environment'),{window,document,location,URL,Editor,Graph,mxClient:{language:'en'},mxEvent:{}})
-  window.installMac({editor:{graph}},(command,args) => {
+  window.installMac({editor:{graph,addListener(){}}},(command,args) => {
     if (command === 'local_fonts') return new Promise(resolve=>reads.push(resolve))
     links.push(args.url)
   })
@@ -185,4 +185,55 @@ test('keep local links inside WebView2 and ignore late font results', async () =
   reads[0](['Old'])
   await new Promise(setImmediate)
   assert.deepEqual(Editor.localFonts,['New'])
+})
+
+test('only ordinary edits with unchanged rendered formulas skip the bundled MathJax call', () => {
+  const listeners = {}
+  const addListener = (name,fn) => { listeners[name] = fn }
+  const window = {DrawioMathJax:{typeset(){}}}
+  const cell = {style:'fontSize=14',value:'$$x$$ $$y$$'}
+  const svg = [{isConnected:true},{isConnected:true}]
+  const text = {node:{querySelectorAll:()=>svg},boundingBox:{x:1,y:2,width:50,height:18}}
+  const graph = {
+    container:{style:{}}, mathEnabled:true, model:{getRoot:()=>cell}, isEditing:()=>false,
+    view:{scale:1,states:{visit:fn=>fn(null,{cell,text})}},cellRenderer:{getLabelValue:()=>cell.value},
+    addListener,fireEvent:event=>listeners[event.name]()
+  }
+  const ui = {editor:{graph,addListener},currentPage:{}}
+  let renders = 0
+  const Editor = {containsMath:()=>true,mathOutputSize:true,MathJaxRender:()=>renders++}
+  class Value {}
+  runInNewContext(script('environment'),{
+    window, Editor, document:{fonts:{addEventListener:addListener}}, mxEvent:{ROOT:'root'},
+    mxEventObject:class {constructor(name){this.name=name}}, mxValueChange:Value
+  })
+  const gate = app.indexOf('this.graph.desktopMathCurrent?.(')
+  assert(gate>0)
+  const body = app.slice(app.lastIndexOf('function(',gate),app.indexOf(';else if',gate))
+  const render = runInNewContext('('+body+'})',{Editor})
+  function edit(expected,source=graph.model) {
+    graph.container.style.visibility=''
+    const before = renders
+    render.call(ui.editor,source,{getProperty:()=>({changes:[new Value()]})})
+    assert.equal(renders-before,Number(expected))
+    assert.equal(graph.container.style.visibility,expected ? 'hidden' : '')
+  }
+  edit(true)
+  window.installDesktopMath(ui)
+  edit(true)
+  listeners.mathRefreshed()
+  edit(false)
+  edit(true,graph)
+  for (const change of [
+    ()=>{cell.value='$$x$$ $$z$$'}, ()=>{cell.style='fontSize=18'}, ()=>{text.boundingBox.width++},
+    ()=>{svg[1]={isConnected:true}}, ()=>{ui.currentPage={}}, listeners.root, listeners.loading,
+    listeners.loadingdone, listeners.loadingerror, ()=>{svg[1].isConnected=false}
+  ]) {
+    listeners.mathRefreshed()
+    edit(false)
+    change()
+    edit(true)
+  }
+  listeners.mathRefreshed()
+  edit(true)
 })
