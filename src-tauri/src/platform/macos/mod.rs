@@ -1,3 +1,4 @@
+pub(crate) mod assets;
 pub(crate) mod image_menu;
 pub(crate) mod menu;
 

@@ -326,6 +326,12 @@ fn main() {
         }
         return;
     }
+    #[cfg(target_os = "macos")]
+    let context = {
+        let mut context = context;
+        context.assets = Box::new(platform::macos::assets::EditorAssets::new(context.assets));
+        context
+    };
     args.inputs = args
         .inputs
         .into_iter()
