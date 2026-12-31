@@ -22,6 +22,23 @@ fn callbacks_cannot_complete_another_job_in_a_reused_window() {
         Batch::plan(args).unwrap()
     };
     let mut batch = plan("svg");
+    assert_eq!(batch.begin(), 0..2);
+    assert!(batch
+        .complete("cli-0", 1, Ok("wrong".into()), None)
+        .is_none());
+    assert_eq!(
+        batch
+            .complete("cli-1", 1, Err("timeout".into()), None)
+            .unwrap()
+            .0,
+        Advance::Restart(2)
+    );
+    assert!(batch.current("cli-0", 0));
+    assert!(batch.current("cli-2", 2));
+    assert!(!batch.current("cli-1", 1));
+
+    let mut batch = plan("svg");
+    batch.args.check = true;
     assert_eq!(batch.begin(), 0..1);
     assert!(!batch.current_pdf("cli-0", Some(0)));
     assert_eq!(

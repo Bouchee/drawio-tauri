@@ -527,10 +527,10 @@ impl Batch {
 
     fn begin(&mut self) -> std::ops::Range<usize> {
         // -k must assign numbered destinations in input order, even when a file fails.
-        let limit = if self.args.options.format == "pdf" && !self.args.check {
-            3
-        } else {
-            1
+        let limit = match (self.args.options.format.as_str(), self.args.check) {
+            ("pdf", false) => 3,
+            ("svg", false) => 2,
+            _ => 1,
         };
         let count = limit.min(self.queue.len());
         for _ in 0..count {
