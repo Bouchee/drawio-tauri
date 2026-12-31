@@ -110,13 +110,13 @@ $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 npm ci
 npm run prepare:web
 npm test
-npm run smoke -- --windows
+npm run smoke
 npm run build:windows
 ```
 
 The build checks the publisher, product version, signed archive header hash and individual resource hashes.
 If verification fails, check the installation path and version. The build requires the original signed files.
-The installer and checksum are in `release/`. The Windows smoke test checks shortcuts, wheel classification, unsaved changes, libraries, synchronization, imports, and editable PDF export. Add --close-only for the shorter close and keyboard checks.
+The installer and checksum are in `release/`. Run `npm run smoke` on both platforms to check preferences, saving, external changes, crash recovery, libraries, imports and editable PDF export. The suite selects native menu and input checks automatically. Use `npm run smoke -- --close-only` for a shorter close workflow check.
 
 ## Windows x64 installer from macOS
 

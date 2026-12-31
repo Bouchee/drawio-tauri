@@ -41,9 +41,10 @@ try {
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({identifier:'io.github.bouchee.drawio.smoke',build:{frontendDist:'target/smoke-web'}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
-  // Keep WebKit preferences and configuration out of the installed app.
+  // Keep both WebViews and desktop preferences isolated from the installed app.
   process.env.CFFIXED_USER_HOME = dir
   process.env.HOME = dir
+  process.env.WEBVIEW2_USER_DATA_FOLDER = resolve(dir,'webview')
   const binary='src-tauri/target/smoke/drawio-tauri'+(process.platform==='win32'?'.exe':'')
   function checkRun(args,pattern,home=dir,timeout=45000) {
     const result=spawnSync(binary,args,{encoding:'utf8',timeout,env:{...process.env,HOME:home,CFFIXED_USER_HOME:home,
@@ -68,7 +69,7 @@ try {
   const discard=dir+'/放弃.drawio'
   const original=readFileSync(file)
   writeFileSync(discard,original)
-  const closed=spawnSync('src-tauri/target/smoke/drawio-tauri',[discard],{encoding:'utf8',timeout:25000})
+  const closed=spawnSync(binary,[discard],{encoding:'utf8',timeout:25000})
   console.log(closed.stderr)
   assert.equal(closed.status,0)
   assert.match(closed.stderr,/PASS close resumes autosave/)
@@ -76,13 +77,10 @@ try {
   assert.match(closed.stderr,/PASS live guard close choice/)
   assert.match(closed.stderr,/PASS discard without save/)
   assert.deepEqual(readFileSync(discard),original)
-  const windows = process.argv.includes('--windows')
   const closeOnly = process.argv.includes('--close-only')
   if (!closeOnly) {
     checkPalettes(dir,original,checkRun)
     checkLibraries(dir,checkRun)
-  }
-  if (!windows) {
     const policy = dir+'/policy.drawio'
     writeFileSync(policy,readFileSync(file))
     process.env.DRAWIO_CONFIG_FILE = dir+'/policy.json'
@@ -118,8 +116,7 @@ try {
       assert.notEqual(rows[0][1],rows[1][1])
       console.log('PASS launch autosave and original backup')
     }
-  }
-  if (!closeOnly) {
+
     const sync=dir+'/同步.drawio'
     writeFileSync(sync,readFileSync(file))
     assert.match(checkRun([sync],/PASS sync/),/PASS recent reopen/)
@@ -140,10 +137,9 @@ try {
     const exportFile=dir+'/导出.drawio'
     writeFileSync(exportFile,readFileSync(file))
     assert.match(checkRun([exportFile],/PASS two-page/,dir,100000),/PASS PNG/)
-  }
-  if (!windows) {
+
     for (const stage of ['blank','written','first-save','reopened']) {
-      const run = spawnSync('src-tauri/target/smoke/drawio-tauri',stage==='blank'?[]:[file],{encoding:'utf8',timeout:15000})
+      const run = spawnSync(binary,stage==='blank'?[]:[file],{encoding:'utf8',timeout:15000})
       console.log(run.stderr)
       assert.equal(run.status,0)
       if (stage==='written') {
@@ -156,7 +152,7 @@ try {
     const before = readFileSync(dir+'/.$回读.drawio.bkp')
     assert.match(readFileSync(dir+'/.$回读.drawio.bkp','utf8'), /mxfile|mxGraphModel/)
     writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+[2,3,4].map(id=>'<mxCell id="'+id+'" vertex="1" parent="1" value="Tauri 中文"><mxGeometry width="80" height="20" as="geometry"/></mxCell>').join('')+'</root></mxGraphModel>')
-    const child = spawn('src-tauri/target/smoke/drawio-tauri',[file],{timeout:15000})
+    const child = spawn(binary,[file],{timeout:15000})
     let log = ''
     child.stderr.on('data', chunk => {
       log += chunk
@@ -167,13 +163,11 @@ try {
     assert.equal(readFileSync(file,'utf8'),'external')
     assert.deepEqual(readFileSync(dir+'/.$回读.drawio.bkp'),before)
     console.log('PASS external')
-  }
-  if (!windows && !closeOnly) {
+
     const source = dir+'/恢复测试.drawio'
     const initial = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
     writeFileSync(source,initial)
-    const exe='src-tauri/target/smoke/drawio-tauri'
-    const crash=spawn(exe,[source],{timeout:40000})
+    const crash=spawn(binary,[source],{timeout:40000})
     let trace=''
     crash.stderr.on('data', chunk=>{trace+=chunk;process.stderr.write(chunk)})
     const exited=new Promise(resolve=>crash.on('exit',(_,signal)=>resolve(signal)))
@@ -181,18 +175,18 @@ try {
     const named=()=>readdirSync(dir).filter(n=>n.startsWith('.$恢复测试.drawio') && n.endsWith('.dtmp'))
     for(let i=0;i<300;i++) {
       if (crash.exitCode!=null || crash.signalCode) break
-      try { if(trace.includes('PASS menu paste') && readdirSync(drafts).filter(n=>n.endsWith('.json')).length===1 && named().length===1) break }
+      try { if(readdirSync(drafts).filter(n=>n.endsWith('.json')).length===1 && named().length===1) break }
       catch(error) { if(error.code!=='ENOENT') throw error }
       await new Promise(resolve=>setTimeout(resolve,100))
     }
-    crash.kill('SIGKILL')
-    assert.equal(await exited,'SIGKILL')
+    assert(crash.kill('SIGKILL'),trace)
+    assert.equal(await exited,'SIGKILL',trace)
     assert.match(trace,/PASS menu copy/)
     assert.match(trace,/PASS menu paste/)
     assert.equal(readdirSync(drafts).length,1)
     assert.equal(named().length,1)
     assert.match(readFileSync(dir+'/'+named()[0],'utf8'),/^\s*<(mxfile|mxGraphModel)/)
-    const recovered=spawnSync(exe,[source],{encoding:'utf8',timeout:40000})
+    const recovered=spawnSync(binary,[source],{encoding:'utf8',timeout:40000})
     console.log(recovered.stderr)
     assert.equal(recovered.status,0)
     for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name))
@@ -267,6 +261,19 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph
       const parent=graph.getDefaultParent()
+      async function closeFile(choice, beforeClick) {
+        window.testChoice=choice
+        const pending = ui.actions.get('close').funct()
+        if (mxClient.IS_WIN) {
+          for (let i=0; i<100 && !ui.dialog; i++) await new Promise(r=>setTimeout(r,20))
+          const key = choice === 'discard' ? 'discardChanges' : 'cancel'
+          const button = [...document.querySelectorAll('.geDialog button')].find(b=>b.textContent===mxResources.get(key))
+          if (!button) throw Error('missing close option '+key)
+          await beforeClick?.()
+          button.click()
+        }
+        await pending
+      }
       if (f?.fileHandle?.name === 'copy-source.drawio') {
         ui.editor.autosave=false
         graph.insertVertex(parent,null,'copy fixture',20,20,100,40)
@@ -360,7 +367,7 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         ui.actions.get('properties').funct()
         await new Promise(resolve=>setTimeout(resolve,300))
         const path = f.fileHandle.path
-        if (!path?.endsWith('/config-write.drawio') ||
+        if (!/[\\/]config-write\.drawio$/.test(path) ||
             ![...document.querySelectorAll('.geDialog input')].some(el=>el.disabled && el.value===path)) {
           await invoke('report',{message:'FAIL document path'})
           return invoke('close_editor')
@@ -560,18 +567,9 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         let saves = 0
         f.save = function(...args) { saves++; return save.apply(this,args) }
         if (mxClient.IS_WIN) {
-          const press = async key => {
-            const pending = ui.actions.get('close').funct()
-            for (let i=0; i<100 && !ui.dialog; i++) await new Promise(r=>setTimeout(r,20))
-            const button = [...document.querySelectorAll('.geDialog button')].find(b=>b.textContent===mxResources.get(key))
-            if (!button) throw Error('missing close option '+key)
-            if (key==='discardChanges') await delayedChoice()
-            button.click()
-            await pending
-          }
-          await press('cancel')
+          await closeFile('cancel')
           if (ui.getCurrentFile() !== f || !f.isModified()) throw Error('cancel lost edits')
-          await press('discardChanges')
+          await closeFile('discard', delayedChoice)
         } else await ui.actions.get('close').funct()
         if (saves || ui.getCurrentFile() === f) throw Error('discard triggered save or failed to close')
         await invoke('report',{message:'PASS discard without save'})
@@ -590,13 +588,10 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
       if(restored && f.isModified()) {
         if ((restored.value === 'existing') !== !!f.fileHandle) throw Error('wrong recovery binding')
         await invoke('report',{message:'PASS recovery '+restored.value})
-        const closeFile = ui.actions.get('close')
-        window.testChoice='cancel'
-        await closeFile.funct()
+        await closeFile('cancel')
         if (ui.getCurrentFile() !== f || !f.isModified()) throw Error('close cancelled but file changed')
         if (restored.value === 'untitled') {
-          window.testChoice='discard'
-          await closeFile.funct()
+          await closeFile('discard')
           const blank=ui.getCurrentFile()
           if (!blank || blank === f || blank.fileHandle || blank.isModified() ||
               graph.getChildVertices(graph.getDefaultParent()).length) throw Error('close did not leave a blank diagram')
@@ -669,29 +664,33 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
       if(g.getChildVertices(g.getDefaultParent()).some(c=>c.value==='Tauri 中文')) {
         if(g.getChildVertices(g.getDefaultParent()).length===2) {
           // Start at a discrete zoom stop regardless of the previously fitted scale.
-          window.desktopPrecise=false
+          if (mxClient.IS_MAC) window.desktopPrecise=false
           g.zoomTo(1)
           const rect=g.container.getBoundingClientRect()
           const clientX=rect.left+rect.width/2, clientY=rect.top+rect.height/2
           const canvas=document.elementFromPoint(clientX,clientY)
           let unconsumed
           const wheel=async (target,deltaY,altKey=false)=>{
-            unconsumed=target.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX,clientY,deltaY,altKey}))
+            const event = new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX,clientY,deltaY,altKey})
+            // Chromium identifies notched wheels by their legacy delta.
+            if (mxClient.IS_WIN) Object.defineProperty(event,'wheelDeltaY',{value:-120*Math.sign(deltaY)})
+            unconsumed=target.dispatchEvent(event)
             await new Promise(resolve=>setTimeout(resolve,700))
             return g.view.scale
           }
           const scale=g.view.scale
           if (await wheel(canvas,-40)<=scale || Math.abs(await wheel(canvas,40)-scale)>0.001)
             throw Error('plain wheel did not zoom in and out')
-          window.desktopPrecise=true
-          // WebKit does not apply default scrolling for synthetic events.
-          // Verify native handoff, then test actual scrolling via the editor's Alt handler.
-          if (await wheel(canvas,-12)!==scale || !unconsumed) throw Error('trackpad native scroll blocked')
-          window.desktopPrecise=false
+          if (mxClient.IS_MAC) {
+            window.desktopPrecise=true
+            if (await wheel(canvas,-12)!==scale || !unconsumed) throw Error('trackpad native scroll blocked')
+            window.desktopPrecise=false
+            await invoke('report',{message:'PASS WebKit precision scroll handoff'})
+          }
           const top=g.container.scrollTop
           if (await wheel(canvas,12,true)!==scale || g.container.scrollTop===top) throw Error('Alt did not scroll')
           if (await wheel(ui.sidebar.container,-40)!==scale) throw Error('sidebar wheel zoomed')
-          await invoke('report',{message:'PASS reopened and canvas wheel zoom, trackpad, Alt, sidebar'})
+          await invoke('report',{message:'PASS reopened and canvas wheel zoom, Alt, sidebar'})
         } else if(g.getChildVertices(g.getDefaultParent()).length===3) {
           ui.showError = async title => {
             if (title !== mxResources.get('errorLoadingFile')) return

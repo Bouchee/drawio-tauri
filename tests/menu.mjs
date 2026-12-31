@@ -79,6 +79,7 @@ export async function testMenu(ui, invoke) {
   check(JSON.parse(localStorage.getItem(mxSettings.key))?.unit === graph.view.unit, 'persist units')
   graph.view.setUnit(unit)
   async function shortcut(settings) {
+    if (mxClient.IS_WIN) return window.desktopMenu(settings ? 'settings' : 'selectAll')
     for (let i=0; ; i++) {
       try { await invoke('test_menu_key',{settings}); break }
       catch (e) {
@@ -89,7 +90,7 @@ export async function testMenu(ui, invoke) {
   }
   await shortcut(true)
   for (let i=0; i<40 && !ui.dialog; i++) await new Promise(resolve=>setTimeout(resolve,25))
-  check(ui.dialog, 'native Cmd+, in focused window')
+  check(ui.dialog, 'settings in focused window')
   const languages = [...document.querySelectorAll('.geDialog select')].find(
     select => [...select.options].some(option => option.text === '简体中文'))
   check(languages?.options[0].text === mxResources.get('automatic'), 'Fusion language settings')
@@ -103,20 +104,21 @@ export async function testMenu(ui, invoke) {
   async function select(cell) {
     graph.clearSelection()
     // Fusion keeps the modal overlay during its closing animation.
-    for (let i=0; i<40 && ui.isAppMenuBlocked(); i++) await new Promise(resolve=>setTimeout(resolve,25))
-    check(!ui.isAppMenuBlocked(), 'dialog released canvas keyboard focus')
+    const blocked = () => mxClient.IS_MAC ? ui.isAppMenuBlocked() : ui.dialog || ui.spinner.active || ui.isBehindModal(graph.container)
+    for (let i=0; i<40 && blocked(); i++) await new Promise(resolve=>setTimeout(resolve,25))
+    check(!blocked(), 'dialog released canvas keyboard focus')
     // AppKit applies a focus request on a subsequent event-loop turn.
     await shortcut(false)
     for (let i=0; i<40 && !graph.isCellSelected(cell); i++) await new Promise(resolve=>setTimeout(resolve,25))
-    check(graph.getSelectionCell() === cell, 'native Cmd+A in focused window')
-    await invoke('report',{message:'PASS native Cmd+A'})
+    check(graph.getSelectionCell() === cell, 'select all in focused window')
+    await invoke('report',{message:mxClient.IS_MAC ? 'PASS native Cmd+A' : 'PASS Fusion select all'})
   }
   const data = new DataTransfer()
   const field = document.createElement('input')
   field.value = 'editing'
   document.body.appendChild(field)
   field.focus()
-  window.desktopMenu('edit/selectAll')
+  window.desktopMenu(mxClient.IS_MAC ? 'edit/selectAll' : 'selectAll')
   check(field.selectionStart === 0 && field.selectionEnd === field.value.length, 'text selection')
   check(!send('copy', data), 'leave native text editing alone')
   check(!send('paste', data), 'leave paste in focused input alone')
@@ -165,11 +167,11 @@ export async function testMenu(ui, invoke) {
     let notice
     ui.alert = message => { notice = message }
     try {
-      for (const enabled of [false, true]) {
-        if (spell.isSelected() !== enabled) {
-          spell.funct()
-          check(notice === mxResources.get('restartForChangeRequired'), 'desktop spell check notice')
-        }
+      const initial = spell.isSelected()
+      for (const enabled of [!initial, initial]) {
+        notice = null
+        spell.funct()
+        check(notice === mxResources.get('restartForChangeRequired'), 'desktop spell check notice')
         graph.startEditingAtCell(cell)
         check(graph.cellEditor.textarea.spellcheck === enabled, 'label spellcheck')
         check(localStorage.getItem('desktop.spellCheck') === (enabled ? '1' : '0'), 'persist spellcheck')
@@ -188,13 +190,17 @@ export async function testMenu(ui, invoke) {
     const writeImage = ui.writeImageToClipboardAsync
     let pendingImage
     ui.writeImageToClipboardAsync = function(...args) {
-      return pendingImage = writeImage.apply(this,args)
+      // Keep the PNG in memory on Windows. AppKit uses a private test pasteboard.
+      pendingImage = mxClient.IS_WIN
+        ? new Promise(args[0]).then(url => fetch(url)).then(response => response.arrayBuffer())
+        : writeImage.apply(this,args)
+      return pendingImage
     }
     try { window.desktopMenu('copyAsImage') }
     finally { ui.writeImageToClipboardAsync = writeImage }
     check(pendingImage, 'upstream copyAsImage action dispatched')
     const bytes = await pendingImage
-    check(new Uint8Array(bytes).slice(0, 4).join(',') === '137,80,78,71', 'AppKit PNG')
+    check(new Uint8Array(bytes).slice(0, 4).join(',') === '137,80,78,71', 'PNG signature')
     const mixed = new DataTransfer()
     mixed.setData('text/html', '<b>placeholder</b>')
     mixed.setData('text/plain', mxUtils.getXml(graph.encodeCells([cell])))
@@ -230,11 +236,12 @@ export async function testMenu(ui, invoke) {
     check(bitmap && graph.getCellStyle(bitmap).image?.startsWith('data:image/png'), 'paste PNG instead of HTML')
     graph.removeCells([bitmap])
     graph.setSelectionCell(cell)
-    await invoke('report', {message: 'PASS private AppKit PNG copy and image paste'})
+    await invoke('report', {message: 'PASS PNG copy and image paste'})
     check(send('copy', data), 'capture copy')
     const text = data.getData('text/plain')
     check(text.includes('mxGraphModel') && text.includes(label), 'diagram XML')
-    await invoke('test_clipboard', {text})
+    if (mxClient.IS_MAC) await invoke('test_clipboard', {text})
+    else localStorage.setItem('smoke.clipboard',text)
     check(send('cut', data) && !graph.model.contains(cell), 'cut')
     window.desktopMenu('undo')
     check(graph.model.contains(cell), 'undo')
@@ -242,10 +249,11 @@ export async function testMenu(ui, invoke) {
     check(!graph.model.contains(cell), 'redo')
     await invoke('report', {message: 'PASS menu copy'})
   } else {
-    data.setData('text/plain', await invoke('test_clipboard', {text: null}))
+    data.setData('text/plain', mxClient.IS_MAC ? await invoke('test_clipboard', {text: null}) : localStorage.getItem('smoke.clipboard'))
+    if (mxClient.IS_WIN) localStorage.removeItem('smoke.clipboard')
     check(send('paste', data), 'capture paste')
     const pasted = graph.getSelectionCell()
-    check(pasted?.value === label && pasted.geometry.width === 140, 'AppKit cross-window graph')
+    check(pasted?.value === label && pasted.geometry.width === 140, 'cross-window graph')
     await select(pasted)
     data.setData('text/plain', '纯文本')
     check(send('paste', data) && pasted.value === '纯文本', 'plain text label')
