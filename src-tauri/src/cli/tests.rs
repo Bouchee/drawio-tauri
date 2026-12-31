@@ -102,6 +102,34 @@ fn callbacks_cannot_complete_another_job_in_a_reused_window() {
     assert!(!batch.failed);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn viewer_fallback_keeps_the_first_input_until_the_job_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.drawio");
+    for format in ["pdf", "svg"] {
+        fs::write(&path, "planned").unwrap();
+        let args =
+            Args::try_parse_from(["app", "-x", "-f", format, path.to_str().unwrap()]).unwrap();
+        let mut batch = Batch::plan(args).unwrap();
+        batch.begin();
+        fs::write(&path, "Alpha").unwrap();
+        let first = job_payload(&mut batch, "cli-0", 0).unwrap();
+        assert_eq!(first["data"], STANDARD.encode("Alpha"));
+        fs::write(&path, "Beta").unwrap();
+        assert_eq!(job_payload(&mut batch, "cli-0", 0).unwrap(), first);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(job_payload(&mut batch, "cli-0", 0).unwrap(), first);
+        batch
+            .complete("cli-0", 0, Err("timeout".into()), None)
+            .unwrap();
+        assert_eq!(
+            job_payload(&mut batch, "cli-0", 0).unwrap_err(),
+            "Expired job"
+        );
+    }
+}
+
 #[test]
 fn parallel_pdf_jobs_keep_window_ownership_and_wait_for_the_last_result() {
     let dir = tempfile::tempdir().unwrap();
@@ -129,6 +157,11 @@ fn parallel_pdf_jobs_keep_window_ownership_and_wait_for_the_last_result() {
     assert_eq!(batch.queue.len(), 3);
     let pdf = |name| Ok(STANDARD.encode(name));
     assert!(!batch.current_pdf("cli-0", Some(1)));
+    assert!(job_payload(&mut batch, "cli-0", 1).is_err());
+    assert_eq!(
+        job_payload(&mut batch, "cli-1", 1).unwrap()["data"],
+        STANDARD.encode("b")
+    );
     assert!(batch.complete("cli-0", 1, pdf("wrong"), None).is_none());
     assert_eq!(
         batch.complete("cli-1", 1, pdf("b"), Some(true)).unwrap().0,
@@ -136,6 +169,12 @@ fn parallel_pdf_jobs_keep_window_ownership_and_wait_for_the_last_result() {
     );
     assert!(!batch.current_pdf("cli-1", None));
     assert!(batch.current_pdf("cli-1", Some(3)));
+    assert!(!batch.use_viewer("cli-1"));
+    assert!(job_payload(&mut batch, "cli-1", 1).is_err());
+    assert_eq!(
+        job_payload(&mut batch, "cli-1", 3).unwrap()["data"],
+        STANDARD.encode("d")
+    );
     assert!(batch
         .complete("cli-1", 1, Err("stale timer".into()), None)
         .is_none());
@@ -302,14 +341,15 @@ fn ranges_and_output_safety() {
 }
 
 #[test]
-fn svg_viewer_requires_native_input_and_default_rendering() {
+fn viewer_requires_native_input_and_default_rendering() {
     let dir = tempfile::tempdir().unwrap();
-    let eligible = |name: &str, flags: &[&str]| {
+    let eligible = |name: &str, format: &[&str], flags: &[&str]| {
         let path = dir.path().join(name);
         fs::write(&path, "input").unwrap();
         let args = Args::try_parse_from(
-            ["app", "-x", "-f", "svg"]
+            ["app", "-x"]
                 .into_iter()
+                .chain(format.iter().copied())
                 .chain(flags.iter().copied())
                 .chain([path.to_str().unwrap()]),
         )
@@ -318,13 +358,17 @@ fn svg_viewer_requires_native_input_and_default_rendering() {
         batch.begin();
         batch.use_viewer("cli-0")
     };
-    assert!(eligible("a.drawio", &[]));
-    assert!(eligible("a.xml", &[]));
-    assert!(!eligible("a.csv", &[]));
+    let svg = &["-f", "svg"];
+    for format in [&[][..], svg] {
+        assert!(eligible("a.drawio", format, &[]));
+        assert!(eligible("a.xml", format, &[]));
+        assert!(!eligible("a.csv", format, &[]));
+        assert!(!eligible("a.drawio", format, &["-k"]));
+        assert!(!eligible("a.drawio", format, &["--embed-diagram"]));
+        assert!(!eligible("a.drawio", format, &["-p", "1"]));
+    }
     for flags in [
-        &["-k"][..],
-        &["--embed-diagram"],
-        &["--embed-svg-images"],
+        &["--embed-svg-images"][..],
         &["--embed-svg-fonts", "false"],
         &["--embed-svg-metadata"],
         &["--optimize-svg"],
@@ -333,6 +377,6 @@ fn svg_viewer_requires_native_input_and_default_rendering() {
         &["--layout", "circle"],
         &["--all-pages"],
     ] {
-        assert!(!eligible("a.drawio", flags), "{flags:?}");
+        assert!(!eligible("a.drawio", svg, flags), "{flags:?}");
     }
 }

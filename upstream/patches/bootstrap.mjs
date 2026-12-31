@@ -37,8 +37,11 @@ if(window.cliProfile) window.cliProfile.bootstrap=Date.now();
 if (window.cliViewer && urlParams.full !== '1') {
     if (window.cliProfile) window.cliProfile.viewer=true;
     ${viewer}
-    startViewer().catch(loadFullEditor);
+    startViewer(startFullEditor).catch(loadFullEditor);
 } else {
+    startFullEditor();
+}
+function startFullEditor() {
 if (window.cliProfile && window.cliViewer) window.cliProfile.viewer=false;
 mxscript('js/PreConfig.js', function() {
     mxscript('js/app.min.js', function() {

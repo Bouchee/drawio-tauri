@@ -208,6 +208,8 @@ struct Active {
     id: usize,
     job: Job,
     #[cfg(target_os = "macos")]
+    viewer_input: std::cell::OnceCell<io::Result<Vec<u8>>>,
+    #[cfg(target_os = "macos")]
     pdf: Option<super::export::PdfSession>,
 }
 
@@ -395,12 +397,19 @@ fn cli_job(
     job_id: usize,
     state: tauri::State<Work>,
 ) -> Result<serde_json::Value, String> {
-    let batch = state.lock().unwrap();
-    if !batch.current(window.label(), job_id) {
-        return Err("Expired job".into());
-    }
+    job_payload(&mut state.lock().unwrap(), window.label(), job_id)
+}
+
+fn job_payload(batch: &mut Batch, label: &str, job_id: usize) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "macos")]
+    let viewer = batch.use_viewer(label);
+    let active = batch
+        .active
+        .get_mut(label)
+        .filter(|active| active.id == job_id)
+        .ok_or("Expired job")?;
     mark("job");
-    let job = &batch.active[window.label()].job;
+    let job = &active.job;
     let mut value = serde_json::to_value(&batch.args.options).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if batch.args.options.format == "pdf" {
@@ -417,18 +426,22 @@ fn cli_job(
         .output_path(batch.args.check)
         .map_err(|e| e.to_string())?;
     value["outputName"] = serde_json::json!(output.file_name().unwrap().to_string_lossy());
+    let read = || fs::read(&job.input);
+    // A viewer can request the same job again after navigating to the full editor.
+    #[cfg(target_os = "macos")]
+    let input = if viewer {
+        active.viewer_input.get_or_init(read)
+    } else {
+        &read()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let input = read();
     value["data"] = STANDARD
-        .encode(fs::read(&job.input).map_err(|e| e.to_string())?)
+        .encode(input.as_ref().map_err(|e| e.to_string())?)
         .into();
     #[cfg(target_os = "macos")]
     if batch.args.options.format == "pdf" {
-        let mut batch = batch;
-        batch
-            .active
-            .get_mut(window.label())
-            .unwrap()
-            .pdf
-            .get_or_insert_default();
+        active.pdf.get_or_insert_default();
     }
     mark("read");
     Ok(value)
@@ -502,7 +515,7 @@ impl Batch {
     fn use_viewer(&self, label: &str) -> bool {
         let opt = &self.args.options;
         let supported = match opt.format.as_str() {
-            "pdf" => self.next_id > 1,
+            "pdf" => true,
             // The viewer cannot reuse its page. Keep both full editors warm for longer batches.
             "svg" if self.next_id + self.queue.len() <= 2 => {
                 !opt.embed_svg_images
@@ -530,10 +543,9 @@ impl Batch {
             && opt.from.is_none()
             && !opt.all_pages
             && opt.size == "diagram"
-            && self
-                .active
-                .get(label)
-                .is_some_and(|task| task.job.native_diagram())
+            && self.active.get(label).is_some_and(|task| {
+                label == format!("cli-{}", task.id) && task.job.native_diagram()
+            })
     }
 
     fn begin(&mut self) -> std::ops::Range<usize> {
@@ -561,6 +573,8 @@ impl Batch {
             Active {
                 id,
                 job: self.queue.pop_front().unwrap(),
+                #[cfg(target_os = "macos")]
+                viewer_input: Default::default(),
                 #[cfg(target_os = "macos")]
                 pdf: None,
             },

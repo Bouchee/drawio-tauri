@@ -85,6 +85,12 @@
       : purpose === 'export' ? window.desktopExportFilters(ext) : editorUi.createFileSystemFilters(ext)
     return handle(await invoke('pick',{purpose,source:source(),name,filters}))
   }
+  // Both launch paths consume the same first job, including job zero.
+  let firstJob
+  if (window.cliViewer) window.preloadViewerJob = async () => {
+    firstJob = await invoke('cli_job',{jobId:window.cliJobId})
+    return firstJob
+  }
   window.desktopReady = ui => {
     if (window.desktopCli) {
       let jobId = window.cliJobId
@@ -93,7 +99,9 @@
         do {
           const profile = window.cliProfile
           if (profile) profile.ready = Date.now()
-          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}), jobId)
+          const job = firstJob ?? await invoke('cli_job',{jobId})
+          firstJob = null
+          const result = await window.renderCli(ui, job, jobId)
           const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
           if (profile) profile.encoded = Date.now()
           jobId = await invoke('cli_done',{jobId,data,profile,reuse:window.canReuseCli?.(ui)})

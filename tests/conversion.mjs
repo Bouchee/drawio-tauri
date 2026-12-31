@@ -245,6 +245,36 @@ test('only an unmodified single CLI diagram reuses its graph and restores paper 
   await assert.rejects(run(),/snapshot/)
 })
 
+test('a full editor takes the preloaded viewer job only once, then reads the next job', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const requests = [], completed = []
+  const invoke = async (command,{jobId,data}) => {
+    if (command === 'cli_job') {
+      requests.push(jobId)
+      return {data:'YQ==',name:jobId+'.drawio'}
+    }
+    assert.equal(command,'cli_done')
+    completed.push([jobId,data])
+    return jobId === 0 ? 3 : null
+  }
+  const window = {
+    desktopCli:true,cliViewer:true,cliSvg:true,cliJobId:0,addEventListener(){},
+    __TAURI__:{core:{invoke}},renderCli:async (_,job)=>job.name
+  }
+  const DOMParser = class {
+    parseFromString(){ return {documentElement:{getElementsByTagName:key=>key==='diagram' ? [{},{}] : []}} }
+  }
+  const context = {window,DOMParser,TextDecoder,Uint8Array,atob}
+  for (const path of ['bridge/desktop.js','upstream/patches/viewer.js']) {
+    runInNewContext(readFileSync(new URL('../'+path,import.meta.url),'utf8'),context)
+  }
+  await context.startViewer(()=>window.desktopReady({}))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(requests,[0,3])
+  assert.deepEqual(completed,[[0,'0.drawio'],[3,'3.drawio']])
+})
+
 test('CLI viewer rejects unsupported shapes, fonts and multiple pages before rendering', async () => {
   const {readFileSync} = await import('node:fs')
   const {runInNewContext} = await import('node:vm')
@@ -261,6 +291,12 @@ test('CLI viewer rejects unsupported shapes, fonts and multiple pages before ren
   assert(!supports(model('shape=rectangle;indicatorShape=custom;')))
   assert(!supports(model('shape=mxgraph.basic.missing;')))
   assert(!supports(model('shape=rectangle;',true)))
+  assert(!supports(model('shape=rectangle;',true),true))
+  assert(!supports(model('shape=custom.box;'),true))
+  assert(supports(model('shape=mxgraph.basic.arc;'),true))
+  const partial = {...model('shape=rectangle;'),getElementsByTagName:key=>key==='parsererror' ? [{}] : []}
+  assert(!supports(partial,true))
+  assert(supports({getElementsByTagName:key=>key==='diagram' ? [{firstElementChild:null}] : []},true))
   assert(!supports({getElementsByTagName:()=>[{},{}]}))
 })
 
