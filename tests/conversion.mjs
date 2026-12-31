@@ -208,3 +208,42 @@ test('CLI viewer rejects unsupported shapes, fonts and multiple pages before ren
   assert(!supports(model('shape=rectangle;',true)))
   assert(!supports({getElementsByTagName:()=>[{},{}]}))
 })
+
+test('Windows CLI keeps uncertain and crossing cells and restores the drawing after serialization fails', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const root = {}, layer = {parent:root}
+  const cells = ['left','right','cross','rotated','shadow','link','child','unknown','a','b','c','d'].map(id=>({
+    id,parent:layer,getAttribute:()=>id,closest:()=>null,querySelector:()=>null,
+    get nextSibling(){return nodes[nodes.indexOf(this)+1] ?? null},
+    remove(){nodes.splice(nodes.indexOf(this),1)},
+    parentNode:{insertBefore(node,next){nodes.splice(next ? nodes.indexOf(next) : nodes.length,0,node)}}
+  }))
+  const nodes = cells.slice(), pages = []
+  const svg = {diagramOrigin:{x:0,y:0},getAttribute:()=>100,setAttribute(){},querySelector:()=>null,
+    querySelectorAll:key=>key==='g[data-cell-id]' ? nodes.slice() : []}
+  const graph = {
+    model:{root,getRoot:()=>root,getCell:id=>cells.find(c=>c.id===id),getChildCount:c=>c.id==='child' ? 1 : 0},
+    pageFormat:{width:100,height:100}, pageScale:1, getPageLayout:()=>({x:0,y:0,width:2,height:1}),
+    getSvg:()=>svg,hasPendingOutlines:()=>false,getLinkForCell:c=>c.id==='link',
+    view:{scale:2,translate:{x:10,y:0},states:{visit(){}},
+      getState:cell=>({cell,shape:{boundingBox:{}},style:{rotation:cell.id==='rotated'?45:0,shadow:cell.id==='shadow'}}),
+      getBoundingBox:({cell})=>({x:cell.id==='unknown'?NaN:cell.id==='right'?320:40,y:0,
+        width:cell.id==='cross'?210:40,height:40})}
+  }
+  const window = {desktopCli:true,__TAURI__:{core:{}}}, tab = {root,getName(){},getId(){}}
+  const ui = {currentPage:tab,pages:[tab],actions:{get:()=>({})},showPrintDialog(){},
+    editor:{graph,addFontCss(){},convertImages:(_,done)=>done()}}
+  const mxUtils = {getXml(){
+    pages.push(nodes.map(c=>c.id))
+    if (pages.length===2) throw Error('end of test')
+    return '<svg viewBox="0 0 100 100"/>'
+  }}
+  runInNewContext(readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8'),
+    {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils,mxscript(){throw Error('end of test')}})
+  window.installExports(ui)
+  await assert.rejects(ui.desktopPdf({jobId:0,pdfBatch:{cliSheets:12},to:1,reusePage:true}),/end of test/)
+  const all = cells.map(c=>c.id)
+  assert.deepEqual(pages,[all.filter(id=>id!=='right'),all.slice(1,8)])
+  assert.deepEqual(nodes.map(c=>c.id),all)
+})

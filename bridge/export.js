@@ -242,6 +242,45 @@ window.installExports = ui => {
     root.setAttribute('width', tiled ? width * cols : width)
     root.setAttribute('height', tiled ? height * rows : height)
     if (tiled) root.setAttribute('viewBox', [0, 0, width * cols, height * rows].join(' '))
+    // WebView2 rasterizes each SVG separately. Keep uncertain or referenced groups on every sheet.
+    const parts = []
+    if (window.desktopCli && options.jobId != null && options.pdfBatch?.cliSheets && options.to === 1 &&
+        !options.embed && !tight && !preview && !options.grid && !graph.shadowVisible && !options.shadows &&
+        cols * rows > 1 && cols * rows <= 12 && !root.querySelector('filter, mask, clipPath')) {
+      const {scale, translate} = graph.view
+      const groups = root.querySelectorAll('g[data-cell-id]')
+      for (const node of groups) {
+        const cell = graph.model.getCell(node.getAttribute('data-cell-id'))
+        if (!cell?.parent || cell.parent.parent !== graph.model.getRoot() || graph.model.getChildCount(cell)) continue
+        const state = graph.view.getState(cell)
+        if (!state?.shape?.boundingBox || state.text && !state.text.boundingBox ||
+            Number(state.style.rotation) || Number(state.style.shadow) || graph.getLinkForCell(cell) ||
+            node.closest('a, g[id], [transform], [mask], [filter], [clip-path]') ||
+            node.querySelector('a, [id], [mask], [filter], [clip-path], [transform*="rotate"], [style*="shadow"], [style*="filter:"], [style*="transform:"]')) continue
+        const b = graph.view.getBoundingBox(state)
+        if (!b || ![b.x,b.y,b.width,b.height].every(Number.isFinite) || b.width < 0 || b.height < 0) continue
+        const pad = Math.max(16, 5 * (state.style.strokeWidth || 1), 2 * (state.style.fontSize || 0))
+        const left = b.x / scale - translate.x + root.diagramOrigin.x
+        const top = b.y / scale - translate.y + root.diagramOrigin.y
+        parts.push({node,left:left-pad,top:top-pad,right:left+b.width/scale+pad,bottom:top+b.height/scale+pad})
+      }
+      // Keep one shared SVG if most groups cannot be safely excluded.
+      if (parts.length * 2 < groups.length) parts.length = 0
+    }
+    function sheetXml(x,y) {
+      const removed = []
+      try {
+        for (const {node,left,top,right,bottom} of parts) {
+          if (right < x*width || left > (x+1)*width || bottom < y*height || top > (y+1)*height) {
+            removed.push([node,node.parentNode,node.nextSibling])
+            node.remove()
+          }
+        }
+        return mxUtils.getXml(root)
+      } finally {
+        for (const [node,parent,next] of removed.reverse()) parent.insertBefore(node,next)
+      }
+    }
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
         let lines
@@ -265,9 +304,9 @@ window.installExports = ui => {
           svg = x || y ? '' : mxUtils.getXml(root)
         } else if (!tileSvg) {
           root.setAttribute('viewBox', box)
-          svg = mxUtils.getXml(root)
+          svg = parts.length ? sheetXml(x,y) : mxUtils.getXml(root)
           // Only the outer viewBox changes between CLI sheets without a per-sheet grid.
-          if (options.jobId != null && !preview && cols * rows > 1) {
+          if (!parts.length && options.jobId != null && !preview && cols * rows > 1) {
             const attr = ' viewBox="' + box + '"'
             const at = svg.indexOf(attr)
             if (at > 0 && at < svg.indexOf('>')) {
