@@ -155,6 +155,61 @@ test('only an untouched startup document accepts a system open', async () => {
   for (const mode of ['explicit','blank','foreign','library','renamed','redo','edited','dialog','replaced','race','cancel','failure']) await trial(mode)
 })
 
+test('desktopLive issues revisions on demand and loses undo ownership after a user edit', async () => {
+  const {createContext,runInContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  let calls = 0
+  const context = createContext({
+    window:{},document:{},mxClient:{},navigator:{},
+    mxUtils:{isNumeric:n=>!isNaN(n),indexOf:(a,x)=>a?.indexOf(x) ?? -1,bind:(obj,fn)=>fn.bind(obj)},
+    crypto:{getRandomValues(a){calls++; return crypto.getRandomValues(a)}}
+  })
+  const load = path => runInContext(readFileSync(new URL('../'+path+'.js',import.meta.url),'utf8'),context)
+  for (const name of ['util/mxEvent','util/mxEventSource','util/mxEventObject','util/mxUndoManager',
+    'util/mxUndoableEdit','util/mxPoint','util/mxRectangle','model/mxGeometry','model/mxCell','model/mxGraphModel']) {
+    load('drawio/src/main/webapp/mxgraph/src/'+name)
+  }
+  load('bridge/live')
+  const {window,mxEvent,mxGraphModel,mxUndoManager,mxCell} = context
+  const model = new mxGraphModel(), undoManager = new mxUndoManager()
+  model.addListener(mxEvent.UNDO,(_,event)=>undoManager.undoableEditHappened(event.getProperty('edit')))
+  const graph = {
+    model,getDefaultParent:()=>model.getChildAt(model.root,0),
+    isEditing:()=>false,isEnabled:()=>true,isCellLocked:()=>false,
+    insertVertex:(parent,id,label)=>model.add(parent,new mxCell(label))
+  }
+  const file = {getTitle:()=>'example',isModified:()=>true}
+  window.installLive({editor:{graph,undoManager},getCurrentFile:()=>file},()=>true,()=>false)
+  const read = () => window.desktopLive('get_active_document',{}).revision
+  const insert = revision => window.desktopLive('insert_cells',{revision,cells:[{x:0,y:0,label:'A'}]},Date.now()+3500)
+  const undo = revision => window.desktopLive('undo',{revision},Date.now()+3500)
+  const stale = revision => assert.match(insert(revision).error,/Canvas changed/)
+  stale(null)
+  stale(undefined)
+  assert.equal(calls,0)
+  const initial = read()
+  assert.equal(typeof initial,'string')
+  assert.equal(read(),initial)
+  assert.equal(calls,1)
+  const edit = insert(initial)
+  assert.notEqual(edit.revision,initial)
+  const restored = undo(edit.revision)
+  assert.equal(typeof restored.revision,'string')
+  const next = insert(restored.revision)
+  const cell = model.getCell(next.ids[0])
+  assert.equal(calls,4)
+  model.setValue(cell,'B')
+  model.setValue(cell,'C')
+  stale(null)
+  stale(undefined)
+  stale(next.revision)
+  assert.equal(calls,4)
+  undoManager.undo()
+  undoManager.undo()
+  assert.match(undo(read()).error,/No current MCP edit/)
+  assert.equal(model.getCell(cell.id).value,'A')
+})
+
 test('only an unmodified single CLI diagram reuses its graph and restores paper settings on failure', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')
