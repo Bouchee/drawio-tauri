@@ -501,9 +501,20 @@ impl Batch {
     #[cfg(any(test, target_os = "macos"))]
     fn use_viewer(&self, label: &str) -> bool {
         let opt = &self.args.options;
-        opt.format == "pdf"
+        let supported = match opt.format.as_str() {
+            "pdf" => self.next_id > 1,
+            // The viewer cannot reuse its page. Keep both full editors warm for longer batches.
+            "svg" if self.next_id + self.queue.len() <= 2 => {
+                !opt.embed_svg_images
+                    && opt.embed_svg_fonts
+                    && !opt.embed_svg_metadata
+                    && !opt.optimize_svg
+                    && opt.svg_links_target == "auto"
+            }
+            _ => false,
+        };
+        supported
             && !self.args.check
-            && self.next_id > 1
             && !opt.embed
             && !opt.normalize
             && opt.layout.is_none()

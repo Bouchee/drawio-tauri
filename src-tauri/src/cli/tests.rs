@@ -23,6 +23,7 @@ fn callbacks_cannot_complete_another_job_in_a_reused_window() {
     };
     let mut batch = plan("svg");
     assert_eq!(batch.begin(), 0..2);
+    assert!(!batch.use_viewer("cli-0"));
     assert!(batch
         .complete("cli-0", 1, Ok("wrong".into()), None)
         .is_none());
@@ -298,4 +299,40 @@ fn ranges_and_output_safety() {
     let b = Batch::plan(parse("1..3", "ok.png")).unwrap();
     assert_eq!(b.args.options.format, "png");
     assert_eq!(b.args.options.to, Some(3));
+}
+
+#[test]
+fn svg_viewer_requires_native_input_and_default_rendering() {
+    let dir = tempfile::tempdir().unwrap();
+    let eligible = |name: &str, flags: &[&str]| {
+        let path = dir.path().join(name);
+        fs::write(&path, "input").unwrap();
+        let args = Args::try_parse_from(
+            ["app", "-x", "-f", "svg"]
+                .into_iter()
+                .chain(flags.iter().copied())
+                .chain([path.to_str().unwrap()]),
+        )
+        .unwrap();
+        let mut batch = Batch::plan(args).unwrap();
+        batch.begin();
+        batch.use_viewer("cli-0")
+    };
+    assert!(eligible("a.drawio", &[]));
+    assert!(eligible("a.xml", &[]));
+    assert!(!eligible("a.csv", &[]));
+    for flags in [
+        &["-k"][..],
+        &["--embed-diagram"],
+        &["--embed-svg-images"],
+        &["--embed-svg-fonts", "false"],
+        &["--embed-svg-metadata"],
+        &["--optimize-svg"],
+        &["--svg-links-target", "new-win"],
+        &["--theme", "dark"],
+        &["--layout", "circle"],
+        &["--all-pages"],
+    ] {
+        assert!(!eligible("a.drawio", flags), "{flags:?}");
+    }
 }
