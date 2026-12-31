@@ -44,4 +44,5 @@ writeFileSync(out+'/menu.js', [
   readFileSync('bridge/menu.js','utf8')
 ].join('\n'))
 patchEditor(out)
-patchBootstrap(out,scripts)
+cpSync(source+'/js/viewer-static.min.js',out+'/js/viewer-static.min.js')
+patchBootstrap(out,scripts,source)

@@ -154,3 +154,57 @@ test('only an untouched startup document accepts a system open', async () => {
   }
   for (const mode of ['explicit','blank','foreign','library','renamed','redo','edited','dialog','replaced','race','cancel','failure']) await trial(mode)
 })
+
+test('only an unmodified single CLI diagram reuses its graph and restores paper settings on failure', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const root = {}, tab = {root}, pages = [tab]
+  const graph = {
+    model:{root}, view:{getBackgroundPageBounds:()=>null}, pageFormat:{width:300,height:400}, pageScale:1,
+    normalizeModel(){}, hasPendingOutlines:()=>false, getPageLayout:()=>({width:1,height:1}),
+    getSvg(){throw Error('rendering active graph')}
+  }
+  const original = graph.view.getBackgroundPageBounds
+  const ui = {
+    currentPage:tab, pages, editor:{graph}, setFileData(){}, getFileData(){throw Error('snapshot')},
+    showPrintDialog(){}, actions:{get:()=>({})}
+  }
+  const node = {nodeName:'mxfile', getElementsByTagName:()=>pages,removeAttribute(){}}
+  const window = {
+    desktopCli:true, cliJobId:1, desktopMenus:{getExportTitle(){}}, __TAURI__:{core:{}},
+    diagramImport:{foreign:()=>false,model:()=>node}
+  }
+  const context = {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils:{getXml(){}},TextEncoder,TextDecoder,atob}
+  for (const file of ['export','cli']) {
+    runInNewContext(readFileSync(new URL('../bridge/'+file+'.js',import.meta.url),'utf8'),context)
+  }
+  window.installExports(ui)
+  const run = extra => window.renderCli(ui,{format:'pdf',name:'doc.drawio',data:'',...extra},1)
+  await assert.rejects(run(),/rendering active graph/)
+  assert(!Object.hasOwn(graph,'getPageSize'))
+  assert.equal(graph.view.getBackgroundPageBounds,original)
+  for (const options of [{embed:true},{name:'doc.svg'},{from:1,to:1},{normalize:true}]) {
+    await assert.rejects(run(options),/snapshot/)
+  }
+  pages.push({remove(){}})
+  await assert.rejects(run(),/snapshot/)
+})
+
+test('CLI viewer rejects unsupported shapes, fonts and multiple pages before rendering', async () => {
+  const {readFileSync} = await import('node:fs')
+  const {runInNewContext} = await import('node:vm')
+  const source = readFileSync(new URL('../upstream/patches/viewer.js', import.meta.url),'utf8')
+  const supports = runInNewContext(source+';viewerSupports', {
+    mxCellRenderer:{defaultShapes:{rectangle:{}}},
+    mxStencilRegistry:{getStencil:name=>name==='mxgraph.basic.arc'}
+  })
+  const model = (style,fonts=false) => ({
+    nodeName:'mxGraphModel', hasAttribute:key=>key==='extFonts' && fonts,
+    getElementsByTagName:key=>key==='mxCell' ? [{getAttribute:()=>style}] : []
+  })
+  assert(supports(model('shape=rectangle;indicatorShape=mxgraph.basic.arc;')))
+  assert(!supports(model('shape=rectangle;indicatorShape=custom;')))
+  assert(!supports(model('shape=mxgraph.basic.missing;')))
+  assert(!supports(model('shape=rectangle;',true)))
+  assert(!supports({getElementsByTagName:()=>[{},{}]}))
+})

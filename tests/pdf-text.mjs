@@ -141,10 +141,10 @@ test('a clipped longer label can veto a complete run with a different reading', 
 // Run the actual export entry point. PDFLib checks that arrays belong to its realm.
 const exportsJs = readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8')
 const install = compileFunction(source+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources'])
-async function exportSheets(items, invoke, pdfBatch, editor) {
+async function exportSheets(items, invoke, pdfBatch, editor, options) {
   const desktopCli = !editor
   const invokeBytes = async (...args) => (await invoke(...args)).buffer
-  const window = {desktopCli,PDFLib,__TAURI__:{core:{invoke:invokeBytes}}}
+  const window = {desktopCli,mxClient:{IS_MAC:options?.mac},PDFLib,__TAURI__:{core:{invoke:invokeBytes}}}
   const xml = '<mxfile/>'
   const mxUtils = {getXml:root=>root.xml,
     parseXml:()=>({documentElement:{xml,setAttribute(){},removeAttribute(){}}})}
@@ -157,16 +157,18 @@ async function exportSheets(items, invoke, pdfBatch, editor) {
     createPageGraph(_,i) {
       const {svg,label='⽂',width=100,link,note} = items[i]
       const size = {width,height:200}
-      const root = {xml:svg,setAttribute(){},getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
-        querySelectorAll:()=>[{textContent:label}]}
+      const root = {get xml(){return typeof svg==='function' ? svg(this.viewBox) : svg},
+        setAttribute(key,value){if(key==='viewBox')this.viewBox=value},
+        getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
+        querySelectorAll:key=>key==='foreignObject'?[]:[{textContent:label}]}
       const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20})}
       return {container:{remove(){}},pageFormat:size,pageScale:1,hasPendingOutlines:()=>false,
-        getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
+        getPageLayout:()=>items[i].layout,getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
         getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
     }
   }
   window.installExports(ui)
-  return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch,jobId:desktopCli ? 0 : undefined})
+  return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch,jobId:desktopCli ? 0 : undefined,...options})
 }
 
 async function sharedFontPages(count, lastWidth = 100) {
@@ -182,6 +184,45 @@ async function sharedFontPages(count, lastWidth = 100) {
   }
   return pdf.save()
 }
+
+test('CLI tiles serialize one drawing per tab and only change its outer viewBox', async () => {
+  let serializations = 0
+  const draw = (tab,box) => `<svg viewBox="${box}"><svg viewBox="0 0 100 200"><text>${tab}</text></svg></svg>`
+  const items = ['甲','乙'].map(tab=>({svg:box=>{serializations++;return draw(tab,box)}}))
+  const groups = []
+  const bytes = await exportSheets(items,(_, {svg,following,viewBoxes})=>{
+    assert.equal(following,undefined)
+    assert.equal(viewBoxes.length,11)
+    groups.push([svg,...viewBoxes.map(box=>svg.replace('viewBox="0 0 100 200"', 'viewBox="'+box+'"'))])
+    return sharedFontPages(1+viewBoxes.length)
+  },{sheets:8,cliSheets:12,bytes:8192},null,{crop:false,across:12,down:1})
+  assert.equal(serializations,2)
+  assert.deepEqual(groups,['甲','乙'].map(tab=>Array.from({length:12},(_,i)=>draw(tab,i*100+' 0 100 200'))))
+  assert.equal((await PDFLib.PDFDocument.load(bytes)).getPageCount(),24)
+})
+
+test('Mac CLI crops one bounded drawing in row order and keeps editable or oversized pages separate', async () => {
+  const page = await sharedFontPages(1)
+  const item = {layout:{x:0,y:0,width:2,height:2},svg:box=>`<svg viewBox="${box}"/>`}
+  const options = {crop:false,mac:true,to:1,embed:false}
+  const requests = []
+  const capture = (_,args)=>{requests.push(args);return page}
+  const result = await exportSheets([item],capture,null,null,options)
+  assert.deepEqual(requests.map(r=>r.svg),['<svg viewBox="0 0 200 400"/>','','',''])
+  assert.deepEqual(requests.map(r=>r.tile),[0,1,2,3].map(i=>[i,2,2]))
+  const pdf = await PDFLib.PDFDocument.load(result)
+  assert.equal(pdf.getPageCount(),4)
+  for (const sheet of pdf.getPages()) {
+    const stream = sheet.node.Contents().lookup(0)
+    assert.match(PDFLib.arrayAsString(PDFLib.decodePDFRawStream(stream).decode()),/q 0 0 72 144 re W n/)
+  }
+  for (const [width,extra] of [[100,{embed:true}],[100,{grid:true}],[9000,{}]]) {
+    requests.length=0
+    await exportSheets([{...item,width}],capture,null,null,{...options,...extra})
+    assert.equal(requests.length,4)
+    assert(requests.every(r=>!r.tile && r.svg))
+  }
+})
 
 test('only CLI jobs bypass the PDF writer timer, including job zero', async t => {
   const sheet = await sharedFontPages(1)
@@ -242,7 +283,7 @@ test('the editor uses only the host limits and retries incomplete groups from th
     assert.equal(jobId,undefined)
     groups.push(svg+following.join(''))
     return sharedFontPages(groups.length===2 ? 1 : 1+following.length)
-  }, {sheets:4,bytes:100}, {pdfBatch:{sheets:2,bytes:2}})
+  }, {sheets:4,bytes:100}, {pdfBatch:{sheets:2,cliSheets:4,bytes:100}})
   assert.deepEqual(groups,['ab','cd','c','d'])
   const pdf = await PDFLib.PDFDocument.load(bytes)
   assert.equal(decodeURIComponent(pdf.getSubject()),'<mxfile/>')

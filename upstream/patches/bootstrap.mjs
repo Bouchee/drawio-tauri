@@ -1,6 +1,10 @@
-import {replace} from './helpers.mjs'
+import {readFileSync} from 'node:fs'
+import {replace,section} from './helpers.mjs'
 
-export function patchBootstrap(out,scripts) {
+export function patchBootstrap(out,scripts,source) {
+  const sync = readFileSync(source+'/js/diagramly/DiffSync.js','utf8').replaceAll('\r\n','\n')
+  const pages = section(sync,'EditorUi.prototype.getPagesForNode = function','\n};')+'\n};'
+  const viewer = readFileSync(new URL('./viewer.js',import.meta.url),'utf8').replace('// getPagesForNode',pages)
   const bootstrap = out+'/js/bootstrap.js'
   replace(out+'/index.html',/<script src="js\/bootstrap\.js">/,`<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src https://fonts.googleapis.com https://fonts.gstatic.com 'self' ipc: http://ipc.localhost data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'">
 ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
@@ -30,6 +34,12 @@ urlParams['isGoogleFontsEnabled'] = window.desktopGoogleFonts ? '1' : '0';`)
   // Keep the localhost startup order without references to the omitted Electron and dev scripts.
   replace(bootstrap,/\/\/ Changes paths for local development environment[\s\S]*?(?=\/\/ Adds basic error handling)/,`
 if(window.cliProfile) window.cliProfile.bootstrap=Date.now();
+if (window.cliViewer && urlParams.full !== '1') {
+    if (window.cliProfile) window.cliProfile.viewer=true;
+    ${viewer}
+    startViewer().catch(loadFullEditor);
+} else {
+if (window.cliProfile && window.cliViewer) window.cliProfile.viewer=false;
 mxscript('js/PreConfig.js', function() {
     mxscript('js/app.min.js', function() {
         if (!window.desktopCli) {
@@ -48,5 +58,6 @@ mxscript('js/PreConfig.js', function() {
         mxscript('js/PostConfig.js');
     });
 });
+}
 `)
 }

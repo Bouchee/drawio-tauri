@@ -128,7 +128,11 @@ window.renderCli = async (ui, job, jobId) => {
 
   if (format === 'pdf') {
     const title = window.desktopMenus.getExportTitle(job.outputName)
-    return ui.desktopPdf({title, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
+    // Check the original page count before relying on the filtered document.
+    const reusePage = /\.(drawio|dio|xml)$/i.test(name) && pages.length === 1 && !job.embed &&
+      job.from == null && job.to == null && !job.allPages && !layers && !job.allLayersBounds &&
+      !job.normalize && !job.layout && size === 'diagram'
+    return ui.desktopPdf({title, reusePage, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
       width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null,
       pdfBatch:job.pdfBatch, jobId, checkImages})
   }

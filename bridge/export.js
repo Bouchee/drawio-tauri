@@ -26,7 +26,7 @@ window.installExports = ui => {
     if (title != null) pdf.setTitle(title)
     if (xml) pdf.setSubject(encodeURIComponent(xml).replaceAll('(', '%28').replaceAll(')', '%29'))
     const targets = new Map()
-    async function append(source, index, {labels, width, height, factor, notes, pageId}) {
+    async function append(source, index, {labels, width, height, factor, notes, pageId, tile}) {
       // Isolate shared font maps and keep superseded streams out of the saved PDF.
       if (source.getPageCount() > 1) {
         const sheet = await PDFLib.PDFDocument.create()
@@ -39,6 +39,11 @@ window.installExports = ui => {
       // Normalize native PDF points to draw.io's 100 drawing units per inch.
       page.scale(width * factor * 0.72 / page.getWidth(), height * factor * 0.72 / page.getHeight())
       pdf.addPage(page)
+      if (tile) {
+        // Some PDF readers show marks outside a cropped WebKit sheet without a clipping path.
+        const stream = s => pdf.context.register(pdf.context.flateStream(s))
+        page.node.wrapContentStreams(stream('q 0 0 ' + page.getWidth() + ' ' + page.getHeight() + ' re W n\n'), stream('Q\n'))
+      }
       if (!targets.has(pageId)) targets.set(pageId, page.ref)
       for (const note of notes) {
         const x = note.x * page.getWidth()
@@ -52,22 +57,35 @@ window.installExports = ui => {
     }
     // One WebView2 print request has one paper size and one background.
     const encoder = batch && new TextEncoder()
+    const sheetLimit = jobId != null && batch?.cliSheets || batch?.sheets
     for (let i = 0; i < sheets.length;) {
-      const {svg, width, height, transparent} = sheets[i]
+      const {svg, width, height, transparent, tileSvg, box} = sheets[i]
       const args = {svg, width, height, transparent}
       if (jobId != null) args.jobId = jobId
+      if (sheets[i].tile) args.tile = sheets[i].tile
       let count = 1
       // A one-pixel edge can round down to zero when WebView2 scales oversized paper.
       if (batch && i + 1 < sheets.length && width > 1 && height > 1 && svg.length < batch.bytes) {
-        let remaining = batch.bytes - encoder.encode(svg).length
-        while (count < batch.sheets && i + count < sheets.length) {
+        const bytes = encoder.encode(svg).length
+        let remaining = batch.bytes - bytes
+        while (count < sheetLimit && i + count < sheets.length) {
           const next = sheets[i + count]
           if (next.width !== width || next.height !== height || next.transparent !== transparent ||
-              next.svg.length > remaining) break
-          remaining -= encoder.encode(next.svg).length
-          if (remaining < 0) break
-          args.following ??= []
-          args.following.push(next.svg)
+              (!tileSvg && next.svg.length > remaining)) break
+          // Each Windows CLI group shares one drawing, but the limit covers all expanded sheets.
+          if (tileSvg && batch.cliSheets) {
+            if (next.tileSvg !== tileSvg) break
+            remaining -= bytes - box.length + next.box.length
+            if (remaining < 0) break
+            args.viewBoxes ??= []
+            args.viewBoxes.push(next.box)
+          } else {
+            if (next.tileSvg && batch.cliSheets) break
+            remaining -= encoder.encode(next.svg).length
+            if (remaining < 0) break
+            args.following ??= []
+            args.following.push(next.svg)
+          }
           count++
         }
       }
@@ -207,7 +225,7 @@ window.installExports = ui => {
       preview.gridSteps = grid.steps
       preview.gridColor = grid.color
     }
-    let firstBlank
+    let firstBlank, tileSvg
     // Preserve the full label area before the viewBox shrinks to a single sheet.
     if (cols > 1 || rows > 1) {
       for (const label of root.querySelectorAll('foreignObject')) {
@@ -215,8 +233,14 @@ window.installExports = ui => {
         if (label.getAttribute('height') === '100%') label.setAttribute('height', drawingHeight)
       }
     }
-    root.setAttribute('width', width)
-    root.setAttribute('height', height)
+    // Capture consecutive rectangles of one bounded WebKit view for a single CLI drawing.
+    const tiled = window.desktopCli && options.jobId != null && !options.pdfBatch && window.mxClient?.IS_MAC &&
+      !options.embed && options.to === 1 && !tight && !preview && !options.grid && cols * rows > 1 &&
+      cols * rows <= 12 && Number.isInteger(width) && Number.isInteger(height) &&
+      width * cols <= 16384 && height * rows <= 16384 && width * cols * height * rows <= 16777216
+    root.setAttribute('width', tiled ? width * cols : width)
+    root.setAttribute('height', tiled ? height * rows : height)
+    if (tiled) root.setAttribute('viewBox', [0, 0, width * cols, height * rows].join(' '))
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
         let lines
@@ -234,14 +258,32 @@ window.installExports = ui => {
             root.insertBefore(lines, root.querySelector(':scope > g'))
           }
         }
-        root.setAttribute('viewBox', [x * tileWidth, y * tileHeight, tileWidth, tileHeight].join(' '))
+        const box = [x * tileWidth, y * tileHeight, tileWidth, tileHeight].join(' ')
+        let svg
+        if (tiled) {
+          svg = x || y ? '' : mxUtils.getXml(root)
+        } else if (!tileSvg) {
+          root.setAttribute('viewBox', box)
+          svg = mxUtils.getXml(root)
+          // Only the outer viewBox changes between CLI sheets without a per-sheet grid.
+          if (options.jobId != null && !preview && cols * rows > 1) {
+            const attr = ' viewBox="' + box + '"'
+            const at = svg.indexOf(attr)
+            if (at > 0 && at < svg.indexOf('>')) {
+              const head = svg.slice(0, at), tail = svg.slice(at + attr.length)
+              tileSvg = value => head + ' viewBox="' + value + '"' + tail
+            }
+          }
+        }
         const pageNotes = notes.map(n => ({text:n.text, x:n.x / tileWidth - x, y:n.y / tileHeight - y}))
           .filter(n => n.x >= 0 && n.x < 1 && n.y > 0 && n.y <= 1)
         const pageLinks = links.map(link => ({
           target:link.target, left:Math.max(0, link.left / tileWidth - x), top:Math.max(0, link.top / tileHeight - y),
           right:Math.min(1, link.right / tileWidth - x), bottom:Math.min(1, link.bottom / tileHeight - y)
         })).filter(link => link.left < link.right && link.top < link.bottom)
-        sheets.push({title:tab.getName(), pageId:tab.getId(), labels, svg:mxUtils.getXml(root),
+        sheets.push({title:tab.getName(), pageId:tab.getId(), labels, tileSvg, box,
+          get svg() { return this.tileSvg ? this.tileSvg(this.box) : svg },
+          tile:tiled ? [sheets.length, cols, rows] : undefined,
           width, height, factor, transparent, notes:pageNotes, links:pageLinks})
         lines?.remove()
       }
@@ -272,6 +314,26 @@ window.installExports = ui => {
 
   // Freeze XML before asynchronous rendering so editing during autosave can't mix revisions.
   async function prepare(options) {
+    // The CLI owns this graph until the job finishes. Avoid serializing and rebuilding it.
+    if (window.desktopCli && options.reusePage && !options.embed && !options.xml) {
+      const graph = ui.editor.graph
+      const tab = ui.currentPage
+      if (tab && ui.pages?.length === 1 && ui.pages[0] === tab && tab.root === graph.model.root &&
+          !graph.backgroundImage && !graph.extFonts?.length && (!graph.mathEnabled || window.DrawioMathJax?.typeset)) {
+        const view = graph.view
+        const pageSize = Object.getOwnPropertyDescriptor(graph, 'getPageSize')
+        const bounds = Object.getOwnPropertyDescriptor(view, 'getBackgroundPageBounds')
+        try {
+          return {sheets:await render(graph, tab, options, true)}
+        } finally {
+          // render overrides these methods with paper dimensions specific to this job.
+          if (pageSize) Object.defineProperty(graph, 'getPageSize', pageSize)
+          else delete graph.getPageSize
+          if (bounds) Object.defineProperty(view, 'getBackgroundPageBounds', bounds)
+          else delete view.getBackgroundPageBounds
+        }
+      }
+    }
     let xml = options.xml || ui.getFileData(true)
     const node = mxUtils.parseXml(xml).documentElement
     if (options.restore) options = {...options, ...settings(node)}
