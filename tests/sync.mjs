@@ -4,11 +4,12 @@ export async function testSync(ui, invoke) {
   const graph = ui.editor.graph
   const cell = id => graph.model.getCell(id)
   const write = (id, xml) => invoke('write_document', {id, data: btoa(xml)})
-  const external = async (a,b) => {
+  const baseVars = `vars='{"project":"A"}'`
+  const external = async (a,b,attrs = baseVars) => {
     const {id} = await invoke('refresh_document', {id: file().fileHandle.id})
     const vertex = (key,value,x) => '<mxCell id="'+key+'" value="'+value+'" vertex="1" parent="1">'+
       '<mxGeometry x="'+x+'" width="80" height="30" as="geometry"/></mxCell>'
-    await write(id, '<mxfile><diagram id="page" name="Main"><mxGraphModel><root>'+
+    await write(id, '<mxfile '+attrs+'><diagram id="page" name="Main"><mxGraphModel><root>'+
       '<mxCell id="0"/><mxCell id="1" parent="0"/>'+vertex('a',a,0)+vertex('b',b,150)+
       '</root></mxGraphModel></diagram></mxfile>')
     await invoke('release_document',{id})
@@ -92,13 +93,31 @@ export async function testSync(ui, invoke) {
     await merge()
     check(error?.includes(mxResources.get('saveFileOutOfSync')) && cell('a').value === 'Local', 'overlap refused '+error)
     error = merge = null
-    await external('A','Remote')
+    const localVars = '{"project":"B"}'
+    ui.fileNode.setAttribute('vars', localVars)
+    ui.updateFileVars()
+    ui.setPageGroupsEnabled(true)
+    const localHandle = file().fileHandle
+    for (const attrs of [`vars='{"project":"C"}'`, '', baseVars+' pageGroups="0"']) {
+      await external('A','Remote',attrs)
+      await ui.synchronizeCurrentFile()
+      check(merge, 'prompt for file attributes '+attrs)
+      await merge()
+      check(error?.includes(mxResources.get('saveFileOutOfSync')) && file().fileHandle === localHandle &&
+        file().isModified() && ui.fileNode.getAttribute('vars') === localVars && ui.isPageGroupsEnabled() &&
+        cell('b').value === 'B', 'conflicting file attributes '+attrs+' '+error)
+      error = merge = null
+    }
+    await external('A','Remote',baseVars+' pageGroups="1"')
     await ui.synchronizeCurrentFile()
     check(merge && cell('a').value === 'Local', 'prompt before merge '+error)
     rejected = false
     try { await write(file().fileHandle.id, 'stale') } catch { rejected = true }
     check(rejected, 'stale save refused')
+    // A draft opened read-only can become writable before the next sync.
+    file().setEditable(false)
     await merge()
+    check(file().isEditable() && graph.isEnabled(), 'merged file adopts current permissions')
     check(!error && file().isModified() && cell('a').value === 'Local' &&
       cell('b').value === 'Remote', 'disjoint changes merged '+error)
     check(!file().inConflictState, 'merge did not resolve conflict')
@@ -147,6 +166,8 @@ export async function testSync(ui, invoke) {
       await ui.openRecent(paths[0])
       for(let i=0;i<100 && !file()?.fileHandle;i++) await new Promise(r => setTimeout(r,20))
       check(cell('a')?.value === 'Local' && cell('b')?.value === 'Remote' && !file().isModified(),'recent in same window')
+      check(ui.fileNode.getAttribute('vars') === localVars && ui.isPageGroupsEnabled(),
+        'one-sided vars and matching page groups survived merge and reopen')
       check((await invoke('read_document',{id:file().fileHandle.id})).data === saved.data, 'recovery changed original bytes')
       await invoke('report',{message:'PASS recent reopen'})
     } finally { ui.confirm = confirm }

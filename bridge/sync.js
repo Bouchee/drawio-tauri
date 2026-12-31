@@ -47,8 +47,15 @@ window.installSync = (ui, handle,invoke) => {
     success(backup)
   })
 
-  // Never let a last-writer-wins merge silently choose one of two changes to the same cell.
   function canMerge(file, incoming) {
+    // DrawioFile.mergeFile patches whole file attributes separately from diffPages.
+    const conflicts = (before, current, next) => current !== before && next !== before && current !== next
+    if (conflicts(file.getShadowVars(), ui.fileNode?.getAttribute('vars') ?? null, incoming.getShadowVars())) return false
+    const shadow = file.getShadowAttributes()
+    const current = file.getSyncedFileAttributes()
+    const next = incoming.getShadowAttributes()
+    if (Object.keys(current).some(key => conflicts(shadow[key], current[key], next[key]))) return false
+
     const base = file.getShadowPages()
     const local = ui.diffPages(base, ui.pages)
     const remote = ui.diffPages(base, incoming.getShadowPages())
@@ -122,6 +129,7 @@ window.installSync = (ui, handle,invoke) => {
         await new Promise((resolve, reject) => file.synchronizeFile(resolve, reject, incoming))
         file.fileHandle = incoming.fileHandle
         file.desc = incoming.desc
+        if (file.editable !== incoming.editable) file.setEditable(incoming.editable)
         file.setModified(true)
         file.addUnsavedStatus()
         entry = null
