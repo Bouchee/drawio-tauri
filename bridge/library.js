@@ -29,13 +29,12 @@ window.installLibraries = (ui,handle) => {
     try {
       const xml = data ?? await (await source.getFile(true)).text()
       const root = mxUtils.parseXml(xml).documentElement
-      if (root.nodeName !== 'mxlibrary' || !Array.isArray(JSON.parse(mxUtils.getTextContent(root)))) {
-        throw Error(mxResources.get('notALibraryFile'))
-      }
+      const images = root.nodeName === 'mxlibrary' ? JSON.parse(mxUtils.getTextContent(root)) : null
+      if (!Array.isArray(images)) throw Error(mxResources.get('notALibraryFile'))
       hash ??= await invoke('remember_library',{id:source.id})
       const prior = existing(hash)
       if (prior?.isModified()) throw Error(mxResources.get('unsavedChanges'))
-      ui.loadLibrary(desktopLibrary(source,xml,hash))
+      ui.libraryLoaded(desktopLibrary(source,xml,hash),images,root.getAttribute('title'),undefined,root.getAttribute('tags'))
       if (prior?.desktopSource && prior.desktopSource !== source) await prior.desktopSource.release()
     } catch (e) {
       await source.release()
