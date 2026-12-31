@@ -372,3 +372,43 @@ test('WebKit reply limit falls back without retrying malformed pages, closed win
     assert.equal(calls,1)
   }
 })
+
+test('shares embedded programs across sheets without merging fonts or Unicode maps', async () => {
+  const name = PDFLib.PDFName.of
+  const sheet = await PDFLib.PDFDocument.load(await sharedFontPages(1))
+  const ctx = sheet.context
+  const font = sheet.getPage(0).node.Resources().lookup(name('Font')).lookup(name('F'))
+  const FontFile = ctx.register(ctx.flateStream('same program', {Length1:12}))
+  font.set(name('FontDescriptor'), ctx.register(ctx.obj({Type:'FontDescriptor',FontFile})))
+  const input = await sheet.save()
+  const bytes = await exportSheets([{svg:'a',label:'文'},{svg:'b',label:'⽂'}],()=>input)
+  const output = await PDFLib.PDFDocument.load(bytes)
+  const fonts = output.getPages().map(page=>page.node.Resources().lookup(name('Font')).lookup(name('F')))
+  const [a,b] = fonts.map(f=>f.lookup(name('FontDescriptor')))
+  assert.notEqual(a,b)
+  assert.equal(a.get(name('FontFile')),b.get(name('FontFile')))
+  assert(a.lookup(name('FontFile')) instanceof PDFLib.PDFRawStream)
+  assert.notEqual(fonts[0].get(name('ToUnicode')),fonts[1].get(name('ToUnicode')))
+  assert.deepEqual(output.getPages().map(p=>PDFLib.extractPageContents(p.node).find(c=>c.kind==='text').getText()),['文','⽂'])
+})
+
+test('merges exact Type 3 glyphs only and keeps references outside CharProcs alive', async () => {
+  const share = runInNewContext(source+'\nsharePdfFonts',{PDFLib})
+  const pdf = await PDFLib.PDFDocument.create()
+  const ctx = pdf.context, name = PDFLib.PDFName.of
+  const stream = (data='same',props={}) => ctx.register(ctx.stream(data,props))
+  const original = stream(), copy = stream(), alias = stream()
+  const different = stream('sAme'), filtered = stream('same',{Filter:'ASCIIHexDecode'})
+  const glyphs = ctx.obj({original,copy,alias,different,filtered})
+  ctx.register(ctx.obj({Type:'Font',Subtype:'Type3',CharProcs:ctx.register(glyphs)}))
+  const program = stream()
+  ctx.register(ctx.obj({Type:'FontDescriptor',FontFile2:program}))
+  ctx.register(ctx.stream('other',{Resources:{Refs:[alias]}}))
+  share(pdf)
+  assert.equal(glyphs.get(name('copy')),original)
+  assert.equal(glyphs.get(name('alias')),original)
+  assert.equal(ctx.lookup(copy),undefined)
+  assert.equal(glyphs.get(name('different')),different)
+  assert.equal(glyphs.get(name('filtered')),filtered)
+  for (const ref of [original,alias,different,filtered,program]) assert(ctx.lookup(ref) instanceof PDFLib.PDFRawStream)
+})
