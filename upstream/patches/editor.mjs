@@ -27,6 +27,13 @@ function patchScroll(code) {
 
 export function patchEditor(out) {
   const editor = out+'/js/app.min.js'
+  // Keep the original listener identity and order, including selection and text editing events.
+  let format = 0
+  replace(editor, /(Format\.prototype\.init=function\(\)\{var [^;]+,([\w$]+)=[\w$]+\.graph;this\.update=mxUtils\.bind\(this,function\(([\w$]+),([\w$]+)\)\{)this\.refresh\(\)/g,
+    (_, start, graph, sender, event) => {
+      assert.equal(++format,1,'Duplicate format update handler')
+      return start+'if ('+sender+'!=='+graph+'.model||!'+graph+'.desktopKeepFormat?.('+event+'))this.refresh()'
+    })
   // Check the rendered labels before the upstream change listener hides the canvas.
   let math = 0
   replace(editor, /(function\(([\w$]+),([\w$]+)\)\{if\(null!=this\.graph\.container&&this\.graph\.mathEnabled\))(Editor\.mathOutputSize&&\(this\.graph\.container\.style\.visibility="hidden"\),Editor\.MathJaxRender\(this\.graph\.container\))/g,

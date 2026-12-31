@@ -237,3 +237,49 @@ test('only ordinary edits with unchanged rendered formulas skip the bundled Math
   listeners.mathRefreshed()
   edit(true)
 })
+
+test('Fusion keeps the format panel only for a pure drag of the selected top-level shape', () => {
+  class GeometryChange {}
+  const noop = () => {}
+  const window = {addEventListener:noop,installPreferences:noop,loadDesktopPlugins:noop}
+  const document = {addEventListener:noop,fonts:{addEventListener:noop},querySelector:noop}
+  const mxEvent = {CHANGE:'change'}
+  const Editor = {isSimpleModern:()=>true}
+  runInNewContext(script('environment'),{window,document,Editor,mxEvent,mxGeometryChange:GeometryChange})
+  const parent = {}, cell = {parent,vertex:true}
+  let count = 1, refreshes = 0, update
+  const model = {addListener:(name,fn)=>{ update = fn }}
+  const graph = {
+    model, graphHandler:{cell}, addListener:noop, getModel:()=>model, getSelectionModel:()=>graph,
+    getView:()=>graph,getDefaultParent:()=>parent,getSelectionCount:()=>count,getSelectionCell:()=>cell,
+    isEditing:()=>false,isContainer:()=>false
+  }
+  const ui = {editor:{graph,addListener:noop},addListener:noop}
+  window.installMac(ui,async()=>[])
+  const Format = {prototype:{}}
+  runInNewContext(app.match(/Format\.prototype\.init=function\(\)\{[\s\S]*?this\.refresh\(\)\};/)[0],
+    {Format,mxUtils:{bind:(self,fn)=>fn.bind(self)},mxEvent})
+  const panel = {editorUi:ui,refresh(){refreshes++}}
+  Format.prototype.init.call(panel)
+  assert.equal(update,panel.update)
+  const previous = {x:1,y:2,width:40,clone(){return {...this}},
+    equals(b){return this.x===b.x && this.y===b.y && this.width===b.width}}
+  const move = Object.assign(new GeometryChange(),{cell,previous,geometry:{...previous,x:10}})
+  const send = (changes=[move],sender=model) => {
+    const before = refreshes
+    update(sender,{getProperty:()=>changes})
+    assert.equal(refreshes,before+1)
+  }
+  update(model,{getProperty:()=>[move]})
+  assert.equal(refreshes,1)
+  assert.equal(previous.x,1)
+  send([move],graph)
+  send([move,move])
+  send([{cell}])
+  count=2; send(); count=1
+  cell.parent={}; send(); cell.parent=parent
+  cell.children=[{}]; send(); cell.children=[]
+  move.geometry.relative=true; send(); move.geometry.relative=false
+  move.geometry.width++; send(); move.geometry.width--
+  graph.graphHandler.cell=null; send()
+})

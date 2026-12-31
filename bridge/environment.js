@@ -20,6 +20,22 @@ window.installMac = (ui,invoke) => {
   window.addEventListener('focus', refreshFonts)
 
   const graph = ui.editor.graph
+  // Arrange already updates its coordinate fields from the model change.
+  graph.desktopKeepFormat = event => {
+    const changes = event?.getProperty('changes')
+    if (changes?.length !== 1 || !(changes[0] instanceof mxGeometryChange)) return false
+    const {cell, previous, geometry} = changes[0]
+    if (!cell?.vertex || graph.graphHandler?.cell !== cell || graph.getSelectionCount() !== 1 ||
+        graph.getSelectionCell() !== cell || cell.children?.length || cell.parent !== graph.getDefaultParent() ||
+        !Editor.isSimpleModern() || graph.isEditing() || graph.isContainer(cell) ||
+        !previous || !geometry || previous.relative || geometry.relative ||
+        previous.x === geometry.x && previous.y === geometry.y) return false
+    const moved = previous.clone()
+    moved.x = geometry.x
+    moved.y = geometry.y
+    return moved.equals(geometry)
+  }
+
   const open = graph.openLink
   // Fusion can resolve anchors and relative paths against WebView2's HTTP origin.
   const externalUrl = href => {
