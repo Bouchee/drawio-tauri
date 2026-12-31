@@ -61,8 +61,8 @@ window.installExports = ui => {
     // One WebView2 print request has one paper size and one background.
     const encoder = batch && new TextEncoder()
     for (let i = 0; i < sheets.length;) {
-      const {svg, width, height, transparent} = sheets[i]
-      const args = {svg, width, height, transparent}
+      const {svg, width, height, capture, transparent} = sheets[i]
+      const args = {svg, ...capture, transparent}
       if (jobId != null) args.jobId = jobId
       let count = 1
       // A one-pixel edge can round down to zero when WebView2 scales oversized paper.
@@ -99,7 +99,7 @@ window.installExports = ui => {
           const document = await PDFLib.PDFDocument.load(bytes.subarray(offset,offset+size))
           const [page] = document.getPages()
           if (document.getPageCount() !== 1 || !Number.isFinite(width + height) ||
-              page.getWidth() !== width || page.getHeight() !== height) throw Error('Invalid PDF sheet')
+              page.getWidth() !== capture.width || page.getHeight() !== capture.height) throw Error('Invalid PDF sheet')
           await append(document,0,sheets[i++])
           offset += size
         }
@@ -223,8 +223,11 @@ window.installExports = ui => {
         if (label.getAttribute('height') === '100%') label.setAttribute('height', drawingHeight)
       }
     }
-    root.setAttribute('width', width)
-    root.setAttribute('height', height)
+    // Native capture needs integer pixels. Fill that viewport before scaling back to the exact paper size.
+    const capture = options.printSvg ? {width, height} : {width:Math.ceil(width), height:Math.ceil(height)}
+    root.setAttribute('width', capture.width)
+    root.setAttribute('height', capture.height)
+    if (capture.width !== width || capture.height !== height) root.setAttribute('preserveAspectRatio', 'none')
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
         let lines
@@ -250,7 +253,7 @@ window.installExports = ui => {
           right:Math.min(1, link.right / tileWidth - x), bottom:Math.min(1, link.bottom / tileHeight - y)
         })).filter(link => link.left < link.right && link.top < link.bottom)
         sheets.push({title:tab.getName(), pageId:tab.getId(), labels, svg:mxUtils.getXml(root),
-          width, height, factor, transparent, notes:pageNotes, links:pageLinks})
+          width, height, capture, factor, transparent, notes:pageNotes, links:pageLinks})
         lines?.remove()
       }
     }
@@ -379,7 +382,7 @@ window.installExports = ui => {
     if (![pageSize.width,pageSize.height].every(n => Number.isFinite(n) && n > 0) ||
         margins.marginType !== 'none' || scaleFactor !== 100) throw Error(mxResources.get('invalidInput'))
     const paper = landscape ? [pageSize.height,pageSize.width] : [pageSize.width,pageSize.height]
-    const {sheets} = await prepare(options)
+    const {sheets} = await prepare({...options, printSvg:!mxClient.IS_MAC})
     if (!sheets.length) throw Error(mxResources.get('pageIsEmpty'))
     // WKWebView can print an empty page for the editor's hidden SVG images.
     if (mxClient.IS_MAC) {
