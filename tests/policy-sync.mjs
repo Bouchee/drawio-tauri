@@ -283,3 +283,76 @@ test('Fusion keeps the format panel only for a pure drag of the selected top-lev
   move.geometry.width++; send(); move.geometry.width--
   graph.graphHandler.cell=null; send()
 })
+
+const fusion = readFileSync(new URL('../dist/js/fusion.min.js',import.meta.url),'utf8')
+
+function fusionFormat(names,context) {
+  const Format = class {}
+  for (const name of names) {
+    const start = fusion.indexOf('Format.prototype.'+name+'=')
+    assert.notEqual(start,-1,name)
+    runInNewContext(fusion.slice(start).match(/^[\s\S]*?}(?=;\s*Format\.)/)[0],{...context,Format})
+  }
+  return new Format()
+}
+
+test('Fusion reads steppers across tabs before wrapping and updates the scrollbar last', () => {
+  const events = [], noop = () => {}
+  let coarse = false
+  const tabs = [1,2].map(id => {
+    const step = {parentNode:{},previousElementSibling:{id,nodeName:'INPUT',type:'text',isConnected:true}}
+    const elt = {classList:{add:noop},setAttribute:noop,querySelectorAll:q=>q.startsWith('.geBtnStepper')?[step]:[]}
+    return {step,elt}
+  })
+  const format = fusionFormat(['applySimpleModern','applyControls','applySimpleSteppers'],{
+    ArrangePanel:class {}, StyleFormatPanel:class {}, TextFormatPanel:class {},
+    DiagramFormatPanel:class {}, DiagramStylePanel:class {},
+    EditorUi:{prototype:{isCoarsePointer:()=>coarse}}, mxResources:{get:noop},
+    SimpleUi:{
+      getHitAreaLayout:input=>events.push('read'+input.id),
+      wrapHitArea:(input,layout)=>{
+        events.push('wrap'+input.id)
+        return {classList:{remove:noop,add:noop},appendChild:noop}
+      },
+      updateScrollThumb:()=>events.push('scroll')
+    }
+  })
+  Object.assign(format,{
+    container:{querySelector:noop,setAttribute:noop,insertBefore:noop,classList:{toggle:noop},
+      querySelectorAll:()=>tabs.map(tab=>tab.step)},
+    getSelectionTitle:()=>({}),createHeader:noop,getSimplePanelBack:noop,getTabPanels:()=>tabs,
+    addSimpleActionMenus:noop,nameControls:noop,isSimpleMoreExpanded:noop,
+    initSimpleStepper:(step,input)=>events.push('init'+input.id)
+  })
+  format.applySimpleModern()
+  assert.deepEqual(events.splice(0),['read1','read2','wrap1','init1','wrap2','init2','scroll'])
+  coarse=true
+  format.applySimpleModern()
+  assert.deepEqual(events,['read1','wrap1','init1','read2','wrap2','init2','scroll'])
+})
+
+test('Fusion batches effect widths without losing the checkbox state or grid measurements', () => {
+  const events=[]
+  const labels=[true,false].map((checked,id)=>{
+    const box={checked}
+    return {textContent:'Line type',box,
+      parentNode:{querySelector:q=>q.includes('checkbox')?box:null},
+      style:{setProperty:(key,value)=>events.push([id,key,value])}}
+  })
+  const ctx={measureText:text=>({width:text===' '?3:ctx.font.includes('bold')?21.6:18.7})}
+  const format=fusionFormat(['fitSimpleEffectLabels'],{
+    mxUtils:{trim:s=>s.trim()},document:{createElement:()=>({getContext:()=>ctx})},
+    window:{getComputedStyle:(label,pseudo)=>({
+      fontStyle:'normal',fontSize:'12px',fontFamily:'Arial',
+      get fontWeight(){events.push(label.box.checked);return pseudo?'bold':'normal'}
+    })}
+  })
+  format.container={querySelectorAll:()=>labels}
+  format.layoutSimpleEffectGrids=()=>events.push('grid')
+  format.fitSimpleEffectLabels()
+  assert.deepEqual(events,[false,true,false,false,
+    [0,'--sm-effect-text','18px'],[0,'--sm-effect-bold','23px'],
+    [1,'--sm-effect-text','18px'],[1,'--sm-effect-bold','23px'],'grid'])
+  assert.deepEqual(labels.map(label=>label.box.checked),[true,false])
+  assert.deepEqual(labels.map(label=>label.parentNode.smEffectNeed.space),[3,3])
+})

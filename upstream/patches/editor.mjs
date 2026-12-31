@@ -133,6 +133,20 @@ export function patchEditor(out) {
   replace(editor,/(\.lastPrintIcons:!1;null!=\w+&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
   replace(editor,/(\.icons=\w+\.checked&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
   const fusion = out+'/js/fusion.min.js'
+  // Use Fusion's existing read/write pass once across tabs. Touch hit areas need the original order.
+  replace(fusion,/this\.applyControls\((\w+\[\w+\]\.elt)\)/,'this.applyControls($1,!EditorUi.prototype.isCoarsePointer())')
+  replace(fusion,/this\.addSimpleFillOpacity\((\w+\[\w+\]\.elt,\w+\[\w+\]\.panel)\)/,
+    'this.addSimpleFillOpacity($1,!EditorUi.prototype.isCoarsePointer())')
+  replace(fusion,/this\.applySimpleSteppers\(\w+\)(?=};Format\.prototype\.applySimpleSteppers=)/,'arguments[1]||$&')
+  replace(fusion,/this\.applySimpleSteppers\(\w+\)(?=\),\w+\.appendChild\()/,'arguments[2]||$&')
+  replace(fusion,/(\.classList\.toggle\("geSmMoreOpen",this\.isSimpleMoreExpanded\(\)\);)SimpleUi\.updateScrollThumb\((\w+)\)/,
+    '$1EditorUi.prototype.isCoarsePointer()||this.applySimpleSteppers($2);SimpleUi.updateScrollThumb($2)')
+  // Preserve Fusion's font and checkbox measurements, then write the two widths before grid layout.
+  replace(fusion,/(Format\.prototype\.fitSimpleEffectLabels=function\(\)\{)([\s\S]*?)((\w+)\.style\.setProperty\("--sm-effect-text",Math\.floor\((\w+)\)\+"px"\),\4\.style\.setProperty\("--sm-effect-bold",Math\.ceil\((\w+)\+(\w+)\)\+1\+"px"\))([\s\S]*?)(?=this\.layoutSimpleEffectGrids\(\)\};)/,
+    (_, start, measure, write, label, width, bold, lead, rest) => {
+      const fields = [label,width,bold,lead].join(',')
+      return start+'const widths=[];'+measure+'widths.push(['+fields+'])'+rest+'for(const ['+fields+'] of widths){'+write+'}'
+    })
   // Fusion uses this flag to remember library switches across restarts.
   replace(fusion,/(\.setSimpleLibraryOn=function\([^)]*\)\{var [^;]*?=)isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP;)/,'$1'+allowDesktop)
   replace(fusion,/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItems\(\w+,\["plugins"\],)/,'!window.desktopCli')
