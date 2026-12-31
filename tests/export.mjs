@@ -249,8 +249,14 @@ export async function testExports(ui, invoke) {
     direct.addPage()
     direct.setSubject(encodeURIComponent(xml))
     const directPdf = new Blob([await direct.save({useObjectStreams:false})],{type:'application/pdf'})
-    const reopened = await window.readDesktopFile({getFile:async () => new File([directPdf],'direct.pdf',{type:directPdf.type})})
-    check(reopened.getData() === xml, 'top-level PDF subject')
+    for (const permission of ['denied','granted']) {
+      const reopened = await window.readDesktopFile({
+        getFile:async () => new File([directPdf],'direct.pdf',{type:directPdf.type}),
+        queryPermission:async ({mode}) => mode === 'readwrite' ? permission : 'granted'
+      })
+      check(reopened.getData() === xml, 'top-level PDF subject')
+      check(reopened.isEditable() === (permission === 'granted'), 'PDF permission '+permission)
+    }
     await invoke('report', {message:'PASS top-level PDF subject'})
     ui.setFileData(xml)
     const saved = ui.getFileData(true)

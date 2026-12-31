@@ -172,10 +172,14 @@
         await file?.release?.()
       }
     }
+    async function boundFile(source,desc,xml) {
+      const editable = await source.queryPermission({mode:'readwrite'}) === 'granted'
+      return new LocalFile(ui,xml,desc.name,false,source,desc,editable)
+    }
     window.readDesktopFile = async fileHandle => {
       const desc = await fileHandle.getFile()
       const xml = window.diagramImport.pdf(await asUrl(desc))
-      return new LocalFile(ui,xml,desc.name,false,fileHandle,desc,true)
+      return boundFile(fileHandle,desc,xml)
     }
     const {foreign} = window.diagramImport
     const openFileHandle = ui.openFileHandle.bind(ui)
@@ -242,8 +246,7 @@
         const xml = list[index].data
         window.diagramImport.model(xml,source.name)
         const desc = await source.getFile()
-        const file = new LocalFile(ui,xml,source.name,false,source,desc,
-          await source.queryPermission({mode:'readwrite'}) === 'granted')
+        const file = await boundFile(source,desc,xml)
         return {index,restore,file}
       }
       return {index,restore}
