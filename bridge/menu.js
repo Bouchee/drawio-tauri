@@ -108,11 +108,7 @@ window.installMenu = (ui,invoke) => {
     }
     if (editingText() && ['undo','redo','selectAll'].includes(command)) return document.execCommand(command)
     if (ui.dialog) return
-    if (command === 'settings') {
-      if (!windows) return settingsId && window.activateMenuItem({id:settingsId})
-      return ['simpleSettings','configuration'].map(id => ui.actions.get(id))
-        .find(action => action?.isVisible() && action.isEnabled())?.funct()
-    }
+    if (command === 'settings') return settingsId && window.activateMenuItem({id:settingsId})
     if (command === 'new') return openWindow('new_window')
     const action = ui.actions.get(command)
     if (action?.isEnabled()) return action.funct()
