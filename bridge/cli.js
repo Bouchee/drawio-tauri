@@ -149,24 +149,28 @@ window.renderCli = async (ui, job, jobId) => {
   if (format === 'svg') {
     const target = {'new-win':'blank','same-win':'self'}[job.svgLinksTarget]
     // EditorUi uses the page background when omitted. Explicit false adds a white fallback.
-    const svg = await new Promise((resolve, reject) => ui.exportSvg(scale, job.transparent || undefined, true,
-      graph.shadowVisible, !!job.embed, job.embedSvgImages, border, false, false, target,
-      job.theme || 'auto', size, job.embedSvgFonts !== false, resolve, job.embedSvgMetadata,
-      false, false, to > from, null, job.optimizeSvg, false, null, reject))
-    trace("svg")
-    if (!width && !height && !(job.embed && job.uncompressed)) return svg
-    const doc = mxUtils.parseXml(svg)
-    const root = doc.documentElement
-    if (root.nodeName !== 'svg') throw Error('Invalid SVG output')
+    // Keep per-export options across outline retries without changing the shared editor.
+    const exporter = Object.create(ui)
+    if (job.embed && job.uncompressed) exporter.getFileData = diagram
     if (width || height) {
-      const w = parseFloat(root.getAttribute('width'))
-      const h = parseFloat(root.getAttribute('height'))
-      const factor = fit(w,h)
-      root.setAttribute('width', Math.max(1, Math.round(w*factor)) + 'px')
-      root.setAttribute('height', Math.max(1, Math.round(h*factor)) + 'px')
+      // The combined SVG is complete when exportSvg hands it to the font pass.
+      exporter.embedFonts = (root,...args) => {
+        const w = parseFloat(root.getAttribute('width'))
+        const h = parseFloat(root.getAttribute('height'))
+        const factor = fit(w,h)
+        root.setAttribute('width', Math.max(1, Math.round(w*factor)) + 'px')
+        root.setAttribute('height', Math.max(1, Math.round(h*factor)) + 'px')
+        return ui.embedFonts(root,...args)
+      }
     }
-    if (job.embed && job.uncompressed) root.setAttribute('content', diagram())
-    return mxUtils.getXml(doc)
+    // A synchronous alternate-content callback can finish twice. Stop upstream work after delivery.
+    let delivered = false
+    const svg = await new Promise((resolve, reject) => exporter.exportSvg(scale, job.transparent || undefined, true,
+      graph.shadowVisible, !!job.embed, job.embedSvgImages, border, false, false, target,
+      job.theme || 'auto', size, job.embedSvgFonts !== false, data => { delivered = true; resolve(data) }, job.embedSvgMetadata,
+      false, false, to > from, null, job.optimizeSvg, false, reject, () => delivered))
+    trace("svg")
+    return svg
   }
   if (!['png','jpg','jpeg'].includes(format)) throw Error('Unsupported format: ' + format)
   const png = format === 'png'

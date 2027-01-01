@@ -511,3 +511,46 @@ test('Windows CLI keeps uncertain and crossing cells and restores the drawing af
   assert.deepEqual(pages,[all.filter(id=>id!=='right'),all.slice(1,8)])
   assert.deepEqual(nodes.map(c=>c.id),all)
 })
+
+for (const bundle of ['app','viewer-static']) test('CLI SVG reports errors and embeds once in '+bundle, async () => {
+  const {readFileSync} = await import('node:fs')
+  const {runInNewContext} = await import('node:vm')
+  const script = name=>readFileSync(new URL('../'+name,import.meta.url),'utf8')
+  const app = script('dist/js/'+bundle+'.min.js')
+  const root = {nodeName:'svg',setAttribute(k,v){this[k]=v},getAttribute:()=> '100px'}
+  const graph = {isSelectionEmpty:()=>true,hasPendingOutlines:()=>false,
+    createSvgImageExport:()=>({}),getSvg:()=>root}
+  const calls = []
+  const ui = {
+    editor:{graph,extractGraphModel:n=>n},
+    setFileData(){this.editor.extractGraphModel({nodeName:'mxGraphModel'},true)},
+    getBaseFilename:()=> 'file',getSvgWithFontLookup:(fonts,img,draw)=>draw(),
+    embedFonts:(svg,done)=>done(svg),getFileData(...args){calls.push(!!args[9]);return 'xml'},
+    spinner:{spin(){assert.fail('CLI must use the quiet error callback')}}
+  }
+  const window = {cliJobId:0,diagramImport:{foreign:()=>false},transformDiagram(){}}
+  let parses = 0, serializations = 0
+  const context = {window,atob,TextDecoder,TextEncoder,EditorUi:{prototype:ui},Editor:{},Graph:{},
+    document:{fonts:{}},mxConstants:{},mxResources:{get:k=>k},
+    mxUtils:{bind:(obj,f)=>f.bind(obj),getXml(){serializations++;return '<svg/>'},parseXml(){parses++;return {documentElement:root}}}}
+  runInNewContext(app.match(/EditorUi\.prototype\.exportSvg=function[\s\S]*?(?=EditorUi\.prototype\.)/)[0],context)
+  runInNewContext(script('bridge/cli.js'),context)
+  const run=opts=>window.renderCli(ui,{name:'file.drawio',data:'',format:'svg',...opts},0)
+  await run({embed:true,uncompressed:true})
+  assert.deepEqual(calls,[true])
+  assert.equal(parses,0)
+  await run({embed:true})
+  assert.deepEqual(calls,[true,false])
+  await run({embed:true,uncompressed:true,width:200})
+  assert.deepEqual(calls,[true,false,true])
+  assert.equal(root.width,'200px')
+  assert.equal(parses,0)
+  // A switch without a div can finish synchronously and invoke the completion twice.
+  context.Editor.foreignObjectImages = true
+  ui.replaceAlternateContent = (svg,theme,done)=>{done(svg);done(svg)}
+  await run({embed:true,uncompressed:true})
+  assert.deepEqual(calls,[true,false,true,true])
+  assert.equal(serializations,4)
+  graph.getSvg=()=>{throw Error('controlled SVG failure')}
+  await assert.rejects(run({}),/controlled SVG failure/)
+})

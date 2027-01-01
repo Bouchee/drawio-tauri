@@ -139,6 +139,10 @@ try {
   assert.match(embeddedSvg,/<view\b/)
   assert.match(embeddedSvg,/&lt;mxGraphModel/)
   assert.match(convert('pages.svg','svg.xml','-u').toString(),/Visible-Two/)
+  const sizedSvg = convert(source,'sized-pages.svg','-a','-u','-e','--width','420').toString()
+  assert.match(sizedSvg,/<svg [^>]*width="420px"/)
+  assert.match(sizedSvg,/<view\b/)
+  assert.match(convert('sized-pages.svg','sized-svg.xml','-u').toString(),/Visible-Two/)
   const pageText = page => page.extractContents().filter(i => i.kind === 'text').map(i => i.getText()).join('')
   // At the origin the stroke extends half a unit into the preceding row and column.
   function sheet(name, positions) {
