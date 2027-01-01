@@ -303,6 +303,24 @@ test('CLI tiles serialize one drawing per tab and only change its outer viewBox'
   assert.equal((await PDFLib.PDFDocument.load(bytes)).getPageCount(),24)
 })
 
+test('desktop PDF and print share the outer viewport across sheets without CLI capture arguments', async () => {
+  const draw = box => `<svg viewBox="${box}"><svg viewBox="0 0 8 8"/></svg>`
+  for (const printSvg of [false,true]) {
+    let writes = 0
+    const item = {svg:root=>{writes++;return draw(root.viewBox)}}
+    const batch = printSvg ? null : {sheets:8,cliSheets:12,bytes:8192}
+    const sent = []
+    await exportSheets([item],(_,args)=>{
+      assert.equal(args.viewBoxes,undefined)
+      const group = [args.svg,...args.following || []]
+      sent.push(...group)
+      return sharedFontPages(group.length)
+    },null,{pdfBatch:batch,embed:false},{crop:false,across:3,down:1,printSvg})
+    assert.deepEqual(sent,[0,100,200].map(x=>draw(x+' 0 100 200')))
+    assert.equal(writes,1)
+  }
+})
+
 test('Mac CLI crops one bounded drawing in row order and keeps editable or oversized pages separate', async () => {
   const page = await sharedFontPages(1)
   const item = {layout:{x:0,y:0,width:2,height:2},svg:({viewBox:box})=>`<svg viewBox="${box}"/>`}

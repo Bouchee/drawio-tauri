@@ -80,7 +80,8 @@ window.installExports = (ui,invoke) => {
     }
     // One WebView2 print request has one paper size and one background.
     const encoder = batch && new TextEncoder()
-    const sheetLimit = jobId != null && batch?.cliSheets || batch?.sheets
+    const cliSheets = jobId != null && batch?.cliSheets
+    const sheetLimit = cliSheets || batch?.sheets
     for (let i = 0; i < sheets.length;) {
       const {svg, width, height, capture, transparent, tileSvg, box} = sheets[i]
       const args = {svg, ...capture, transparent}
@@ -99,18 +100,19 @@ window.installExports = (ui,invoke) => {
           if (next.width !== width || next.height !== height || next.transparent !== transparent ||
               (!tileSvg && next.svg.length > remaining)) break
           // Each Windows CLI group shares one drawing, but the limit covers all expanded sheets.
-          if (tileSvg && batch.cliSheets) {
+          if (tileSvg && cliSheets) {
             if (next.tileSvg !== tileSvg) break
             remaining -= bytes - box.length + next.box.length
             if (remaining < 0) break
             args.viewBoxes ??= []
             args.viewBoxes.push(next.box)
           } else {
-            if (next.tileSvg && batch.cliSheets) break
-            remaining -= encoder.encode(next.svg).length
+            if (next.tileSvg && cliSheets) break
+            const following = next.svg
+            remaining -= encoder.encode(following).length
             if (remaining < 0) break
             args.following ??= []
-            args.following.push(next.svg)
+            args.following.push(following)
           }
           count++
         }
@@ -462,8 +464,8 @@ window.installExports = (ui,invoke) => {
         } else if (!tileSvg) {
           root.setAttribute('viewBox', box)
           svg = parts.length ? sheetXml(x,y) : mxUtils.getXml(root)
-          // Only the outer viewBox changes between CLI sheets without a per-sheet grid.
-          if (!parts.length && options.jobId != null && !preview && cols * rows > 1) {
+          // Only the outer viewBox changes between sheets without a per-sheet grid.
+          if (!parts.length && !grid && cols * rows > 1) {
             const attr = ' viewBox="' + box + '"'
             const at = svg.indexOf(attr)
             if (at > 0 && at < svg.indexOf('>')) {
@@ -512,7 +514,7 @@ window.installExports = (ui,invoke) => {
   // Freeze XML before asynchronous rendering so editing during autosave can't mix revisions.
   async function prepare(options, allowPreview = false) {
     // The CLI owns this graph until the job finishes. Avoid serializing and rebuilding it.
-    if (window.desktopCli && options.reusePage && !options.embed && !options.xml) {
+    if (window.desktopCli && options.reusePage && !options.embed && !options.xml && !options.selection) {
       const graph = ui.editor.graph
       const tab = ui.currentPage
       if (tab && ui.pages?.length === 1 && ui.pages[0] === tab && tab.root === graph.model.root &&
@@ -532,11 +534,12 @@ window.installExports = (ui,invoke) => {
       }
     }
     // Only editable PDFs need createFileData's metadata. Keep caller-supplied snapshots intact.
-    let xml = options.xml || (options.embed ? ui.getFileData(true) : null)
+    const selection = !!options.selection
+    let xml = options.xml || (options.embed ? ui.getFileData(true,false,false,null,!selection,selection) : null)
     // The uncompressed writer moves empty inactive pages instead of cloning them.
-    const blank = !xml && ui.pages?.some(p => p !== ui.currentPage &&
+    const blank = !xml && !selection && ui.pages?.some(p => p !== ui.currentPage &&
       p.node.firstElementChild?.nodeName !== 'mxGraphModel' && !mxUtils.getNodeValue(p.node))
-    const node = xml ? mxUtils.parseXml(xml).documentElement : ui.getXmlFileData(true,false,!blank)
+    const node = xml ? mxUtils.parseXml(xml).documentElement : ui.getXmlFileData(!selection,selection,!blank)
     if (options.restore) options = {...options, ...settings(node)}
     // DiagramPage assigns new IDs when absent. The renderer uses the original ID or the no-page key.
     const pageIds = options.extras && Array.from(node.getElementsByTagName('diagram'), page => page.getAttribute('id'))
@@ -627,9 +630,7 @@ window.installExports = (ui,invoke) => {
     }
     if (args.selection) {
       if (ui.editor.graph.isSelectionEmpty()) throw Error(mxResources.get('invalidSel'))
-      const node = ui.getXmlFileData(false, true)
-      options.xml = node.nodeName === 'mxGraphModel'
-        ? '<mxfile><diagram>' + mxUtils.getXml(node) + '</diagram></mxfile>' : mxUtils.getXml(node)
+      options.selection = true
     } else if (!args.allPages) {
       options.from = args.pagesFrom
       options.to = args.pagesTo

@@ -201,8 +201,20 @@ export async function testExports(ui, invoke) {
       field.value = value
       field.dispatchEvent(new Event('change',{bubbles:true}))
     }
-    submit(fit)
-    const plain = await output()
+    if (fit.querySelector('#gePrintDlgGrid').checked) click(fit,'grid')
+    const getXml = mxUtils.getXml
+    let plain, drawings = 0
+    try {
+      mxUtils.getXml = function(node,...rest) {
+        if (node?.diagramOrigin && node.localName === 'svg') drawings++
+        return getXml.call(this,node,...rest)
+      }
+      submit(fit)
+      plain = await output()
+    } finally {
+      mxUtils.getXml = getXml
+    }
+    check(drawings === 2, 'expected one SVG per diagram, got '+drawings)
     const fitted = await PDFLib.PDFDocument.load(await plain.arrayBuffer())
     check(fitted.getPageCount() === 4, 'fit across two sheets')
     check(!fitted.getSubject() && !Editor.extractGraphModelFromPdf(await url(plain)), 'plain PDF embeds XML')
@@ -213,6 +225,11 @@ export async function testExports(ui, invoke) {
     submit(selected)
     const selection = await PDFLib.PDFDocument.load(await (await output()).arrayBuffer())
     check(selection.getPageCount() === 1 && selection.getPage(0).getWidth() < 150, 'cropped selection')
+    const copyBytes = await ui.desktopPdf({selection:true,embed:true,crop:true})
+    const copyXml = Editor.extractGraphModelFromPdf(await url(new Blob([copyBytes])))
+    const copyPages = ui.getPagesForNode(mxUtils.parseXml(copyXml).documentElement)
+    check(copyPages.length === 1 && copyPages[0].root.getChildAt(0).getChildCount() === 1 &&
+      graph.getLabel(copyPages[0].root.getChildAt(0).getChildAt(0)) === '第二页 Second', 'editable PDF selection privacy')
     const dialog = await open('exportPdf')
     click(dialog,'allPages')
     if (!dialog.querySelector('#gePrintDlgCrop').checked) click(dialog,'cropToDiagram')
