@@ -30,6 +30,18 @@ test('drafts track file identity, title and committed writes in order', async ()
   assert.deepEqual(writes.slice(3),[['c','<draft/>',0],null,['c','<draft/>',0]])
 })
 
+test('same-name Save As binds each queued draft to its original handle', async () => {
+  const file = {fileHandle:{id:0},getTitle:()=>'same.drawio',getDraftData:()=>'<mxfile/>'}
+  const writes = []
+  const drafts = window.createDrafts({},async ({source})=>writes.push(source))
+  const first = drafts.checkpoint(file)
+  file.fileHandle = {id:1}
+  await first
+  await drafts.checkpoint(file)
+  await drafts.checkpoint(file)
+  assert.deepEqual(writes,[0,1])
+})
+
 test('a recovered draft keeps one recovery prefix after a second restart', async () => {
   globalThis.mxResources = {get:()=>'Recover file'}
   globalThis.LocalFile = class {

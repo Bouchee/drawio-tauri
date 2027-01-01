@@ -251,6 +251,7 @@ export async function testExports(ui, invoke) {
     const directPdf = new Blob([await direct.save({useObjectStreams:false})],{type:'application/pdf'})
     for (const permission of ['denied','granted']) {
       const reopened = await window.readDesktopFile({
+        name:'direct.pdf',
         getFile:async () => new File([directPdf],'direct.pdf',{type:directPdf.type}),
         queryPermission:async ({mode}) => mode === 'readwrite' ? permission : 'granted'
       })

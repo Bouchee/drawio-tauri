@@ -291,7 +291,9 @@ test('only an untouched startup document accepts a system open', async () => {
     }
     const graph = {model,getDefaultParent:()=>layer,isEditing:()=>false,isEnabled:()=>true}
     let library
+    const choices = []
     const ui = {
+      showDialog:noop,hideDialog:noop,
       openDesktopLibrary:source=>{ library=source },
       editor:{graph,undoManager:{history:[]}},pages:[{}],getCurrentFile:()=>file,
       openFileHandle:noop,handleError:()=>errors++,validateFileData:data=>data,
@@ -306,7 +308,8 @@ test('only an untouched startup document accepts a system open', async () => {
     const invoke = async (command,args) => {
       if (command==='ready') return {initial:mode!=='explicit'}
       if (command==='claim_initial') { claims++; return {id:1,name:'test.drawio'} }
-      if (command==='file_drafts') return []
+      if (command==='file_drafts') return ['blank','failure','race'].includes(mode) ? [{data:'<mxfile/>'}] : []
+      if (command==='choose_draft') choices.push({...args})
       if (command==='release_document') released++
       if (command==='finish_initial') retry=args.retry
     }
@@ -316,7 +319,10 @@ test('only an untouched startup document accepts a system open', async () => {
       installExports:noop,installMenu:noop,installUrlImport:noop,installLive:noop,installLibraries:noop,
       desktopIsUnsaved:()=>false,diagramImport:{foreign:()=>false}
     }
-    runInNewContext(script,{window,queueMicrotask,clearInterval,EditorUi:{},mxClient:{},mxEvent:{CHANGE:'change'},
+    runInNewContext(script,{window,queueMicrotask,clearInterval,EditorUi:{},mxClient:{},
+      mxResources:{get:key=>key},DraftDialog:class {
+        constructor(ui,title,data,restore,discard) {this.init=()=>discard(0)}
+      },mxEvent:{CHANGE:'change'},
       mxSettings:{getDraftSaveDelay:()=>0},document:{addEventListener:noop,querySelector:noop},
       MutationObserver:class {observe(){}},mxUtils:{parseXml:()=>({documentElement:{}})},
       Editor:{extractParserError:noop}})
@@ -342,6 +348,9 @@ test('only an untouched startup document accepts a system open', async () => {
     assert.equal(file===original,mode!=='blank')
     assert.equal(released,['race','failure','cancel','foreign'].includes(mode) ? 1 : 0)
     if (mode==='library') assert.equal(library.id,1)
+    // Discard the old draft only after its replacement actually became the current file.
+    if (mode==='blank') assert.deepEqual(choices,[{index:0,restore:false}])
+    if (mode==='race'||mode==='failure') assert.deepEqual(choices,[{index:null,restore:false}])
     assert.equal(errors,mode==='failure' ? 1 : 0)
   }
   for (const mode of ['explicit','blank','foreign','library','renamed','redo','edited','dialog','replaced','race','cancel','failure']) await trial(mode)
