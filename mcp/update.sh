@@ -26,8 +26,20 @@ for path do
 done
 tree=$(
   tmp=$(mktemp -d)
-  trap 'rm -f "$tmp/index" "$tmp/files"; rmdir "$tmp"' EXIT
+  trap 'rm -f "$tmp/index" "$tmp/files" "$tmp/source" "$tmp/$base" "$tmp/$tip"; rmdir "$tmp"' EXIT
   export GIT_INDEX_FILE="$tmp/index"
+  # The native host adapts these browser tools. Show changes without running incoming JS.
+  for rev in "$base" "$tip"; do
+    git show "$rev:mcp-tool-server/src/index.js" >"$tmp/source"
+    sed -n '/^const tools =/,/^function liveEditorOptions(/p' "$tmp/source" >"$tmp/$rev"
+    if ! test -s "$tmp/$rev"; then
+      echo "Review the catalog in $rev: upstream tool declarations moved" >&2
+    fi
+  done
+  if ! cmp -s "$tmp/$base" "$tmp/$tip"; then
+    echo "Review the following changes against native/src/tools.json and tools.rs" >&2
+    diff -u "$tmp/$base" "$tmp/$tip" >&2 || test "$?" = 1
+  fi
   # Follow selected source paths, never the old npm entry points or browser tests.
   set -- "$@" LICENSE shared mcp-tool-server/vendor mcp-tool-server/AGENTS.md mcp-tool-server/CLAUDE.md
   git ls-tree -r --name-only "$base" -- mcp-tool-server/src mcp-tool-server/test >"$tmp/files"

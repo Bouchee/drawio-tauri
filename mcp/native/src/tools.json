@@ -1,7 +1,7 @@
 [
   {
     "name": "open_drawio_xml",
-    "description": "Open locally in draw.io Tauri on macOS. Returns a file path. Use XML for precise layouts, styling and stencils. Prefer open_drawio_mermaid for standard flowcharts and sequence diagrams.\n\n{{xml_essentials}}\n- AWS/Azure/GCP/K8s icons: icon=aws lambda in style; others: search_shapes style.\n- Set postLayout \"elk\" for flowcharts, process and tree diagrams (ELK places nodes and routes edges), or routing \"libavoid\" for hand-placed layouts whose edges would cross shapes. Never both.\n\nOnly when the diagram needs layers, tags, metadata and placeholders, tables, cross-functional grids or dark-mode colors, call get_drawio_reference with format \"xml\" for the full reference.",
+    "description": "Use XML for precise layouts, styling and stencils. Prefer open_drawio_mermaid for standard flowcharts and sequence diagrams.\n\n{{xml_essentials}}\n- AWS/Azure/GCP/K8s icons: icon=aws lambda in style; others: search_shapes style.\n- Set postLayout \"elk\" for flowcharts, process and tree diagrams (ELK places nodes and routes edges), or routing \"libavoid\" for hand-placed layouts whose edges would cross shapes. Never both.\n\nOnly when the diagram needs layers, tags, metadata and placeholders, tables, cross-functional grids or dark-mode colors, call get_drawio_reference with format \"xml\" for the full reference.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -39,7 +39,7 @@
   },
   {
     "name": "open_drawio_csv",
-    "description": "Open locally in draw.io Tauri on macOS. Returns a file path. Opens the draw.io editor with a diagram generated from CSV data. The CSV format should follow draw.io's CSV import specification which allows creating org charts, flowcharts, and other diagrams from tabular data.",
+    "description": "Use the draw.io CSV import format to create diagrams from tabular data.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -55,7 +55,7 @@
   },
   {
     "name": "open_drawio_mermaid",
-    "description": "Open locally in draw.io Tauri on macOS. Returns a file path. Opens the draw.io editor with a diagram generated from Mermaid.js syntax, converted into an editable draw.io diagram. The recommended default for flowcharts, sequence, class, state and ER diagrams, gantt charts, mind maps, timelines, C4, architecture and the other types draw.io's Mermaid parser supports (28 in all).\n\nCall get_drawio_reference with format \"mermaid\" once before your first Mermaid diagram in a conversation: it lists the header keyword and syntax hints for every supported type (a misspelled header yields a blank diagram) and flowchart styling.",
+    "description": "Convert Mermaid syntax into an editable diagram. The recommended default for flowcharts, sequence, class, state and ER diagrams, gantt charts, mind maps, timelines, C4, architecture and the other types draw.io's Mermaid parser supports (28 in all).\n\nCall get_drawio_reference with format \"mermaid\" once before your first Mermaid diagram in a conversation: it lists the header keyword and syntax hints for every supported type (a misspelled header yields a blank diagram) and flowchart styling.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -109,28 +109,6 @@
         "content": {
           "type": "string",
           "description": "The draw.io XML: a single <mxGraphModel> element, saved as one page, or an <mxfile> with one <diagram> per page. Include edgeVersion=1 in the style of new edges only. Never add it to existing edges."
-        },
-        "postLayout": {
-          "type": "string",
-          "enum": [
-            "elk"
-          ],
-          "description": "Optional full re-layout (ELK layered flow), applied server-side before the diagram opens. The only value is \"elk\". It PLACES the vertices — your x/y coordinates then only need to express rough direction — and routes the edges as part of the layout. Set it for every directional/hierarchical diagram: flowcharts, process and state diagrams, decision trees, pipelines. Omit it when the layout carries hand-crafted meaning (swimlanes, containers, architecture, UML), which is the usual reason to place cells by hand. Node sizes are kept exactly as you declare them; only positions change (and containers resize around their laid-out children)."
-        },
-        "direction": {
-          "type": "string",
-          "enum": [
-            "vertical",
-            "horizontal"
-          ],
-          "description": "Flow direction for `postLayout: \"elk\"`: \"vertical\" (top-down, the default) or \"horizontal\" (left-to-right). Only meaningful together with `postLayout`."
-        },
-        "routing": {
-          "type": "string",
-          "enum": [
-            "libavoid"
-          ],
-          "description": "Optional obstacle-avoiding orthogonal edge-routing pass (libavoid), applied server-side before the diagram opens. The only value is \"libavoid\". It keeps your vertex positions and only recomputes the connectors so they run in clean right-angle segments that route AROUND the boxes instead of cutting through them (draw.io's default router draws a straight/simple line with no obstacle avoidance). Set it for hand-placed diagrams where edges would otherwise cross shapes — architecture, network, deployment, UML, floor plans. Omit it for sparse layouts where connectors won't overlap anything. Treat `postLayout` and `routing` as alternatives: ELK already routes its own edges, so don't set both."
         }
       },
       "required": [
@@ -179,7 +157,7 @@
   },
   {
     "name": "set_page",
-    "description": "Replaces the content of one page (diagram) in a local .drawio file with new mxGraphModel XML, leaving every other page in the file untouched. Compression of the replaced page matches whatever that page's original compression state was. Read the target with get_page in this session before writing. list_pages alone is insufficient.",
+    "description": "Replaces the content of one page (diagram) in a local .drawio or .xml file with new mxGraphModel XML, leaving every other page in the file untouched. Compression of the replaced page matches whatever that page's original compression state was. Read the target with get_page in this session before writing. list_pages alone is insufficient.",
     "inputSchema": {
       "type": "object",
       "properties": {
