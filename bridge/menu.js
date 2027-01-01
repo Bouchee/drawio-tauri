@@ -79,6 +79,7 @@ window.installMenu = ui => {
   // WebKit omits the desktop rotation shortcut for Safari.
   if (!windows) ui.actions.get('turn').shortcut = Editor.ctrlKey + '+R'
   const menus = ui.menus
+  let settingsId
   if (!windows) {
     window.installAppMenuHelpers(ui,{
       registerMsgListener(name,listener) {
@@ -87,11 +88,13 @@ window.installMenu = ui => {
       sendMessage(name,data) {
         if (name === 'appMenuEdit') return document.execCommand(data)
         if (name !== 'appMenu') return
-        const {getMenuLabels,readMenus} = window.desktopMenus
+        const {getMenuLabels,readMenus,findSettings} = window.desktopMenus
         const entry = readMenus(data)
         if (!entry) return
+        const settings = findSettings(entry)?.item
+        settingsId = settings?.enabled ? settings.id : null
         const labels = getMenuLabels(entry.language ?? urlParams.appLang)
-        invoke('update_menu',{menus:entry.menus,labels,blocked:entry.blocked}).catch(error => {
+        invoke('update_menu',{menus:entry.menus,labels,blocked:entry.blocked,settingsEnabled:settingsId != null}).catch(error => {
           ui.lastAppMenu = null
           console.error(error)
         })
@@ -99,8 +102,6 @@ window.installMenu = ui => {
     })
   }
   window.installDesktopFileMenu.call(menus,ui)
-  const settings = () => ['simpleSettings','configuration'].map(id => ui.actions.get(id))
-    .find(action => action?.isVisible() && action.isEnabled())
   window.desktopMenu = command => {
     if (command.includes('/')) {
       const [group,key] = command.split('/')
@@ -108,7 +109,11 @@ window.installMenu = ui => {
     }
     if (editingText() && ['undo','redo','selectAll'].includes(command)) return document.execCommand(command)
     if (ui.dialog) return
-    if (command === 'settings') return settings()?.funct()
+    if (command === 'settings') {
+      if (!windows) return settingsId && window.activateMenuItem({id:settingsId})
+      return ['simpleSettings','configuration'].map(id => ui.actions.get(id))
+        .find(action => action?.isVisible() && action.isEnabled())?.funct()
+    }
     if (command === 'new') return openWindow('new_window')
     const action = ui.actions.get(command)
     if (action?.isEnabled()) return action.funct()

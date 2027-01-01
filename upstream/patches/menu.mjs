@@ -56,10 +56,12 @@ export function menuCode(out, upstream, source, newWindowCall) {
 window.desktopMenus = (() => {
   ${menuLabels.replace(/^export /gm,'')}
   ${rules.replace(/^export /gm,'')}
+  ${section(appMenu,'function findSettings(entry)','// Does not collide')}
+  ${section(appMenu,'function getMenuKey(item, menuKey)','export default class AppMenu')}
   ${contextTemplate.replace(/^export /gm,'')}
   ${exportTitle.replace(/^export /gm,'')}
   ${printOptions.replace(/^export /gm,'')}
-  return {getContextMenuTemplate,getMenuLabels,readMenus,getZoomFactor,getEditCommand,getExportTitle,getPrintOptions}
+  return {getContextMenuTemplate,getMenuLabels,readMenus,findSettings,getZoomFactor,getEditCommand,getExportTitle,getPrintOptions}
 })()
 window.installDesktopPreferences = function(editorUi,urlParams,enforcedSettings,validateDelay) {
   ${preferences}
