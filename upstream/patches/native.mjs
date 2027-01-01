@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {readFileSync, writeFileSync} from 'node:fs'
 import {section} from './helpers.mjs'
+import {runInNewContext} from 'node:vm'
 
 export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStorage}) {
   // The native close alert belongs to the signed main process, not to the
@@ -50,5 +51,19 @@ export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStor
     return 'const '+key+': '+(position ? 'i32' : 'u32')+' = '+value+';\n'
   })
   writeFileSync('src-tauri/gen/window-bounds.rs',defaults.join(''))
+
+  // Compare native placement with the signed, standalone geometry functions in logical pixels.
+  const {parseLastWinSize,placeWindowOnDisplays} = runInNewContext(
+    windowBounds.replace(/^export /gm,'')+'\n;({parseLastWinSize,placeWindowOnDisplays})')
+  const primary = {x:0,y:30,width:1920,height:1180}
+  const left = {x:-1280,y:30,width:1280,height:700}
+  const rect = ({x,y,width,height}) => [x,y,width,height]
+  const cases = [[primary,left],[primary]].flatMap(areas =>
+    [[-2100,10,920,644],[-2101,10,920,644],[-1100,9,920,644],[-800,50,240,300],
+      [20,50,480,720],[2500,0,3000,1800]].map(([x,y,w,h]) => {
+      const saved = parseLastWinSize([w,h,x,y,false,false].join(','))
+      return [areas.map(rect),[x,y,w,h],rect(placeWindowOnDisplays(saved,areas,primary))]
+    }))
+  writeFileSync('src-tauri/gen/window-placement.json',JSON.stringify(cases))
   return newWindow[0]
 }
