@@ -684,6 +684,14 @@ fn start(app: &tauri::AppHandle, index: usize) {
     let viewer = batch.use_viewer(&label);
     drop(batch);
     let mut config = app.config().app.windows[0].clone();
+    // Keep the configured offline and startup flags on the headless page.
+    config.url = tauri::WebviewUrl::App(
+        config
+            .url
+            .to_string()
+            .replacen("index.html", "cli.html", 1)
+            .into(),
+    );
     config.visible = false;
     config.focus = false;
     config.label = label.clone();

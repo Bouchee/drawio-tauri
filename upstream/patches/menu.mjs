@@ -3,11 +3,9 @@ import {readFileSync, writeFileSync} from 'node:fs'
 import {section} from './helpers.mjs'
 
 export function menuCode(out, upstream, source, newWindowCall) {
-  const {desktop,menuLabels,appMenu,contextMenu,exportTitle,printOptions} = upstream
+  const {desktop,menuLabels,appMenu,contextMenu,printOptions} = upstream
   assert.match(menuLabels,/export function getMenuLabels\(locale\)/)
   const menus = readFileSync(source+'/js/diagramly/Menus.js','utf8').replaceAll('\r\n','\n')
-  assert.match(exportTitle,/export function getExportTitle\(filename\)/)
-  assert.doesNotMatch(exportTitle,/^import /m)
   assert.match(printOptions,/export function getPrintOptions\(pageWidth, pageHeight\)/)
   assert.doesNotMatch(printOptions,/^import |\b(?:require|eval)\(/m)
   const libraries = section(desktop,"this.actions.addAction('newLibrary...",'// Replaces import action')
@@ -57,9 +55,8 @@ window.desktopMenus = (() => {
   ${menuLabels.replace(/^export /gm,'')}
   ${rules.replace(/^export /gm,'')}
   ${contextTemplate.replace(/^export /gm,'')}
-  ${exportTitle.replace(/^export /gm,'')}
   ${printOptions.replace(/^export /gm,'')}
-  return {getContextMenuTemplate,getMenuLabels,readMenus,getZoomFactor,getEditCommand,getExportTitle,getPrintOptions}
+  return {getContextMenuTemplate,getMenuLabels,readMenus,getZoomFactor,getEditCommand,getPrintOptions}
 })()
 window.installDesktopPreferences = function(editorUi,urlParams,enforcedSettings,validateDelay) {
   ${preferences}

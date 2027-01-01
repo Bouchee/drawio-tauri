@@ -29,11 +29,11 @@ try {
   writeFileSync(bridge,readFileSync(bridge,'utf8')
     .replace('dlg.init()', "dlg.init(); dlg.container.querySelector('.gePrimaryBtn').click()")
     .replace('const rawInvoke = window.__TAURI__.core.invoke',
-    `const rawInvoke = (cmd,data) => {
+    `const rawInvoke = (cmd,data,options) => {
       if (cmd === 'pick' && window.testOpen && data.purpose === 'open') return window.testOpen()
       if (cmd === 'close_choice') return window.testChoice
       if (cmd === 'snapshot' && data.data === null && window.failClear) return Promise.reject(Error('clear failed'))
-      const pending = window.__TAURI__.core.invoke(cmd,data)
+      const pending = window.__TAURI__.core.invoke(cmd,data,options)
       if (cmd === 'snapshot' && data.data === null) window.testDuringClear?.()
       return pending
     }`))

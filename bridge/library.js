@@ -1,5 +1,4 @@
-window.installLibraries = (ui,handle) => {
-  const invoke = window.__TAURI__.core.invoke
+window.installLibraries = (ui,handle,invoke) => {
   const fail = (e,title) => {
     if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)},title)
   }

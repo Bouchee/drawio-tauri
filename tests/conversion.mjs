@@ -19,7 +19,7 @@ test('startup restore respects explicit library opens and closes', async () => {
       if (command === 'forget_library' && order === 'closing') return forget.promise
       return 'Fa'
     }
-    const window = {__TAURI__:{core:{invoke}}}
+    const window = {}
     runInNewContext(script,{
       window, mxResources:{get:key=>key}, LocalLibrary:class { isModified(){return this.modified} },
       mxUtils:{parseXml:()=>({documentElement:{nodeName:'mxlibrary',getAttribute:()=>null}}),getTextContent:()=>'[]'}
@@ -29,7 +29,7 @@ test('startup restore respects explicit library opens and closes', async () => {
       loadLibrary(file) { this.libraryLoaded(file) },
       libraryLoaded(file) { loaded.push(file.desktopSource.id); this.openLibraries = [{file}] }
     }
-    const pending = window.installLibraries(ui,entry=>entry)
+    const pending = window.installLibraries(ui,entry=>entry,invoke)
     await reading.promise
     if (order !== 'restore-first') await ui.openDesktopLibrary(source(2),xml)
     // The sidebar close button removes its entry before calling closeLibrary.
@@ -91,6 +91,33 @@ test('file picker localizes host resource keys and preserves cancellation and OS
   for (error of ['AbortError','Access denied',new Error('disk')]) {
     await assert.rejects(window.showOpenFilePicker(),e => e === error)
   }
+})
+
+test('CLI export hooks forward binary headers and localize host errors once', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const data = new Uint8ClampedArray(8)
+  const calls = [], errors = []
+  const invoke = async (name,body,options) => {
+    if (name === 'encode_webp') {
+      calls.push({body,headers:options?.headers})
+      throw 'mx:busy'
+    }
+  }
+  const window = {desktopCli:true,cliJobId:0,addEventListener(){},__TAURI__:{core:{invoke}},
+    renderCli:async ()=>'done'}
+  const context = {window,Editor:{},mxResources:{get:key=>'resource/'+key}}
+  for (const name of ['export','desktop']) {
+    runInNewContext(readFileSync(new URL('../bridge/'+name+'.js',import.meta.url),'utf8'),context)
+  }
+  const ui = {saveCanvas(){},getBaseFilename:()=>'test',handleError:e=>errors.push(e.message)}
+  window.desktopReady(ui)
+  ui.saveCanvas({width:2,height:1,getContext:()=>({getImageData:()=>({data})})},null,'webp')
+  await new Promise(setImmediate)
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].body,data.buffer)
+  assert.deepEqual({...calls[0].headers},{width:'2',height:'1'})
+  assert.deepEqual(errors,['resource/busy'])
 })
 
 test('CLI reports a failed delivery for the same job and stops if diagnostics fail', async () => {
@@ -276,19 +303,19 @@ test('only an unmodified single CLI diagram reuses its graph and restores paper 
   }
   const original = graph.view.getBackgroundPageBounds
   const ui = {
-    currentPage:tab, pages, editor:{graph}, setFileData(){}, getFileData(){throw Error('snapshot')},
-    showPrintDialog(){}, actions:{get:()=>({})}
+    currentPage:tab, pages, editor:{graph}, setFileData(){}, getFileData(){throw Error('snapshot')}
   }
   const node = {nodeName:'mxfile', getElementsByTagName:()=>pages,removeAttribute(){}}
   const window = {
-    desktopCli:true, cliJobId:1, desktopMenus:{getExportTitle(){}}, __TAURI__:{core:{}},
-    diagramImport:{foreign:()=>false,model:()=>node}
+    desktopCli:true, cliJobId:1, getExportTitle(){}
   }
   const context = {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils:{getXml(){}},TextEncoder,TextDecoder,atob}
-  for (const file of ['export','cli']) {
+  for (const file of ['export','import','cli']) {
     runInNewContext(readFileSync(new URL('../bridge/'+file+'.js',import.meta.url),'utf8'),context)
   }
-  window.installExports(ui)
+  window.diagramImport = {foreign:()=>false,model:()=>node}
+  window.installExports(ui,assert.fail)
+  assert.equal(ui.print,undefined)
   const run = extra => window.renderCli(ui,{format:'pdf',name:'doc.drawio',data:'',...extra},1)
   await assert.rejects(run(),/rendering active graph/)
   assert(!Object.hasOwn(graph,'getPageSize'))
@@ -377,7 +404,7 @@ test('Windows CLI keeps uncertain and crossing cells and restores the drawing af
       getBoundingBox:({cell})=>({x:cell.id==='unknown'?NaN:cell.id==='right'?320:40,y:0,
         width:cell.id==='cross'?210:40,height:40})}
   }
-  const window = {desktopCli:true,__TAURI__:{core:{}}}, tab = {root,getName(){},getId(){}}
+  const window = {desktopCli:true}, tab = {root,getName(){},getId(){}}
   const ui = {currentPage:tab,pages:[tab],actions:{get:()=>({})},showPrintDialog(){},
     editor:{graph,addFontCss(){},convertImages:(_,done)=>done()}}
   const mxUtils = {getXml(){
@@ -387,7 +414,7 @@ test('Windows CLI keeps uncertain and crossing cells and restores the drawing af
   }}
   runInNewContext(readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8'),
     {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils,mxscript(){throw Error('end of test')}})
-  window.installExports(ui)
+  window.installExports(ui,assert.fail)
   await assert.rejects(ui.desktopPdf({jobId:0,pdfBatch:{cliSheets:12},to:1,reusePage:true}),/end of test/)
   const all = cells.map(c=>c.id)
   assert.deepEqual(pages,[all.filter(id=>id!=='right'),all.slice(1,8)])

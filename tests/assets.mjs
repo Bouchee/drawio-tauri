@@ -117,11 +117,35 @@ runInNewContext(themeInit,{window:{desktopCli:true},urlParams:cli})
 assert.equal(cli.ui,undefined)
 const excluded = ['js/diagramly/ElectronApp.js', 'js/diagramly/DesktopLibrary.js',
   'js/integrate.min.js', 'js/grapheditor/Editor.js', 'mxgraph/src/mxClient.js']
-for (const name of ['company.js','preferences.js','menu.js','pdf-text.js','export.js','import.js','drafts.js','document-save.js','cli.js','mac.js','library.js','sync.js','live.js']) {
-  required.push(name)
-  if (name === 'export.js') required.push('pdf-lib.min.js','pdf-lib.LICENSE.md')
-  const pos = index.indexOf('src="'+name+'"')
-  assert(pos >= 0 && pos < index.indexOf('src="desktop.js"'), name)
+const headless = readFileSync(join(dir,'cli.html'),'utf8')
+const policy = ['company.js','preferences.js']
+const formats = ['pdf-text.js','export.js','import.js']
+const csp = index.match(/<meta http-equiv="Content-Security-Policy"[^>]+>/)?.[0]
+assert(csp?.includes("script-src 'self'"))
+required.push('cli.html','pdf-lib.min.js','pdf-lib.LICENSE.md')
+for (const [html,desktopCli,scripts] of [
+  [index,false,[...policy,'mac.js','menu.js',...formats,'drafts.js','document-save.js','sync.js','library.js','live.js','desktop.js']],
+  [headless,true,[...policy,...formats,'cli.js','desktop.js']]
+]) {
+  assert(html.includes(csp) && html.indexOf(csp) < html.indexOf('<script'))
+  const sources = Array.from(html.matchAll(/<script\b([^>]*)>/g),m=>m[1].match(/src="([^"]+)"/)?.[1])
+  assert.deepEqual(sources,[...scripts,'js/bootstrap.js','js/main.js'])
+  const host = {desktopCli,__TAURI__:{core:{}},addEventListener(){}}
+  const context = {window:host,Editor:{},location:{hostname:'localhost'},localStorage:{getItem(){}},
+    document:{head:{appendChild(){}},createElement(){return {}}}}
+  for (const name of scripts) {
+    if (!required.includes(name)) required.push(name)
+    runInNewContext(readFileSync(join(dir,name),'utf8'),context)
+  }
+  host.installDesktopPdfReader()
+  assert.equal(typeof context.Editor.extractGraphModelFromPdf,'function')
+  assert.equal(typeof host.renderCli,desktopCli ? 'function' : 'undefined')
+  assert.equal(typeof host.installMenu,desktopCli ? 'undefined' : 'function')
+  if (desktopCli) assert.equal(host.getExportTitle('100% plan.drawio.PDF'),'100% plan')
+  const transforms = []
+  await host.transformDiagram({editor:{graph:{normalizeModel:()=>transforms.push('normalize')}},
+    executeLayoutSpec(spec,done){transforms.push(spec);done()}},{normalize:true,layout:'tree'})
+  assert.deepEqual(transforms,['normalize','tree'])
 }
 for (const name of required) assert(statSync(join(dir,name)).size > 0, name)
 for (const name of excluded) assert(!existsSync(join(dir,name)), name)

@@ -25,7 +25,6 @@ if (location.hostname === 'tauri.localhost') {
 }
 
 window.loadDesktopPlugins = () => {
-  App.initPluginCallback()
   const stored = mxSettings.getPlugins() || []
   const ids = App.publicPlugin.filter(id => stored.includes(App.pluginRegistry[id]) ||
     stored.includes('/' + App.pluginRegistry[id]))

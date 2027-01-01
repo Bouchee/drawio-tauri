@@ -1,3 +1,17 @@
+window.transformDiagram = async (ui, job) => {
+  if (job.normalize) ui.editor.graph.normalizeModel()
+  if (job.layout) {
+    // The editor reports layout errors through handleError instead of the callback.
+    const original = ui.handleError
+    try {
+      await new Promise((resolve,reject) => {
+        ui.handleError = reject
+        ui.executeLayoutSpec(job.layout,resolve)
+      })
+    } finally { ui.handleError = original }
+  }
+}
+
 window.diagramImport = {
   foreign: name => EditorUi.isVisioFilename(name) || /\.(mmd|mermaid)$/i.test(name),
 

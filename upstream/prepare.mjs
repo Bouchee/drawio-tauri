@@ -23,10 +23,14 @@ rmSync(out,{recursive:true,force:true})
 const upstream = copyDesktop(app,out,version)
 assert.equal(upstream.desktop,readFileSync(source+'/js/diagramly/ElectronApp.js','utf8').replaceAll('\r\n','\n'),'Editor and desktop menu revisions differ')
 
-// Preserve the runtime script order and the legacy mac.js asset name on both platforms.
-const scripts = ['company.js','preferences.js','mac.js','menu.js','pdf-text.js','export.js','import.js','drafts.js','document-save.js','cli.js','sync.js','library.js','live.js','desktop.js']
-for (const name of scripts) {
-  if (name === 'menu.js' || name === 'company.js') continue
+const policy = ['company.js','preferences.js']
+const formats = ['pdf-text.js','export.js','import.js']
+const entries = {
+  'index.html':[...policy,'mac.js','menu.js',...formats,'drafts.js','document-save.js','sync.js','library.js','live.js','desktop.js'],
+  'cli.html':[...policy,...formats,'cli.js','desktop.js']
+}
+for (const name of new Set(Object.values(entries).flat())) {
+  if (['company.js','menu.js','export.js','cli.js'].includes(name)) continue
   const file = name === 'mac.js' ? 'environment.js' : name
   cpSync('bridge/'+file, out+'/'+name)
 }
@@ -39,10 +43,14 @@ const newWindowCall = prepareNative(out,upstream)
 writeFileSync(out+'/menu.js', [
   menuCode(out,upstream,source,newWindowCall),
   fileDialogs(upstream),
-  exportCode(upstream,source),
   fileCode(upstream),
   readFileSync('bridge/menu.js','utf8')
 ].join('\n'))
+writeFileSync(out+'/export.js',exportCode(upstream,source)+'\n'+readFileSync('bridge/export.js','utf8'))
+assert.match(upstream.exportTitle,/^export function getExportTitle\(filename\)/m)
+assert.doesNotMatch(upstream.exportTitle,/^import /m)
+writeFileSync(out+'/cli.js',upstream.exportTitle.replace(/^export function getExportTitle/m,'window.getExportTitle = function') +
+  '\n'+readFileSync('bridge/cli.js','utf8'))
 patchEditor(out)
 cpSync(source+'/js/viewer-static.min.js',out+'/js/viewer-static.min.js')
-patchBootstrap(out,scripts,source)
+patchBootstrap(out,entries,source)

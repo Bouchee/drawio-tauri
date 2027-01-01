@@ -1,7 +1,7 @@
 (() => {
   const rawInvoke = window.__TAURI__.core.invoke
-  async function invoke(command,args) {
-    try { return await rawInvoke(command,args) }
+  async function invoke(command,args,options) {
+    try { return await rawInvoke(command,args,options) }
     catch (error) {
       if (typeof error === 'string' && error.startsWith('mx:')) {
         throw mxResources.get(error.slice(3),null,error)
@@ -95,7 +95,7 @@
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {
-        if (!window.cliSvg) window.installExports(ui)
+        if (!window.cliSvg) window.installExports(ui,invoke)
         do {
           const profile = window.cliProfile
           if (profile) profile.ready = Date.now()
@@ -518,12 +518,12 @@
         }
       }
     }
-    window.installExports(ui)
-    window.installMenu(ui)
+    window.installExports(ui,invoke)
+    window.installMenu(ui,invoke)
     window.installUrlImport(ui,asUrl,invoke)
     const syncBusy = window.installSync(ui,handle,invoke)
     window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
-    window.installLibraries(ui,handle)
+    window.installLibraries(ui,handle,invoke)
     invoke('ready').then(async ({initial, entry, draft, copy, pdfBatch, pdfSeries}) => {
       if (initial) offerInitial(ui.getCurrentFile())
       ui.desktopPdfBatch = pdfBatch

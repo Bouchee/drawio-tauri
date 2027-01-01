@@ -6,8 +6,7 @@ window.checkExportImages = root => {
   }
 }
 
-window.installExports = ui => {
-  const invoke = window.__TAURI__.core.invoke
+window.installExports = (ui,invoke) => {
   const fail = error => ui.handleError({message: error?.message || String(error)})
 
   // WKWebView falls back to PNG when asked for WebP.
@@ -440,6 +439,8 @@ window.installExports = ui => {
     return encodePdf(sheets, options.embed ? xml : null, options.title,
       series || (batch?.series ? null : batch), options.jobId)
   }
+
+  if (window.desktopCli) return
 
   // PrintDialog owns the controls, preview, presets and page selection in every theme.
   const showPrintDialog = ui.showPrintDialog.bind(ui)

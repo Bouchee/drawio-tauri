@@ -144,7 +144,7 @@ const install = compileFunction(source+'\n'+exportsJs,['window','PDFLib','Editor
 async function exportSheets(items, invoke, pdfBatch, editor, options) {
   const desktopCli = !editor
   const invokeBytes = async (...args) => (await invoke(...args)).buffer
-  const window = {desktopCli,mxClient:{IS_MAC:options?.mac},PDFLib,__TAURI__:{core:{invoke:invokeBytes}}}
+  const window = {desktopCli,mxClient:{IS_MAC:options?.mac},PDFLib}
   const xml = '<mxfile/>'
   const mxUtils = {getXml:root=>root.xml,
     parseXml:()=>({documentElement:{xml,setAttribute(){},removeAttribute(){}}})}
@@ -168,7 +168,7 @@ async function exportSheets(items, invoke, pdfBatch, editor, options) {
         getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
     }
   }
-  window.installExports(ui)
+  window.installExports(ui,invokeBytes)
   return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch,jobId:desktopCli ? 0 : undefined,...options})
 }
 

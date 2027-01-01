@@ -1,14 +1,17 @@
-import {readFileSync} from 'node:fs'
+import {copyFileSync,readFileSync} from 'node:fs'
 import {replace,section} from './helpers.mjs'
 
-export function patchBootstrap(out,scripts,source) {
+export function patchBootstrap(out,entries,source) {
   const sync = readFileSync(source+'/js/diagramly/DiffSync.js','utf8').replaceAll('\r\n','\n')
   const pages = section(sync,'EditorUi.prototype.getPagesForNode = function','\n};')+'\n};'
   const viewer = readFileSync(new URL('./viewer.js',import.meta.url),'utf8').replace('// getPagesForNode',pages)
   const bootstrap = out+'/js/bootstrap.js'
-  replace(out+'/index.html',/<script src="js\/bootstrap\.js">/,`<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src https://fonts.googleapis.com https://fonts.gstatic.com 'self' ipc: http://ipc.localhost data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'">
+  copyFileSync(out+'/index.html',out+'/cli.html')
+  for (const [name,scripts] of Object.entries(entries)) {
+    replace(out+'/'+name,/<script src="js\/bootstrap\.js">/,`<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src https://fonts.googleapis.com https://fonts.gstatic.com 'self' ipc: http://ipc.localhost data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'">
 ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
 <script src="js/bootstrap.js">`)
+  }
   replace(bootstrap,/App\.main\(\);/,`if(window.cliProfile) window.cliProfile.app=Date.now();
         window.installDesktopPdfReader();
         if (window.desktopCli) {

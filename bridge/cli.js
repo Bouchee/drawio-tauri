@@ -1,17 +1,3 @@
-window.transformDiagram = async (ui, job) => {
-  if (job.normalize) ui.editor.graph.normalizeModel()
-  if (job.layout) {
-    // The editor reports layout errors through handleError instead of the callback.
-    const original = ui.handleError
-    try {
-      await new Promise((resolve,reject) => {
-        ui.handleError = reject
-        ui.executeLayoutSpec(job.layout,resolve)
-      })
-    } finally { ui.handleError = original }
-  }
-}
-
 // External fonts and MathJax can install document-wide rules and definitions.
 window.canReuseCli = ui => {
   const isolated = state => state?.mathEnabled || state?.extFonts?.length
@@ -120,7 +106,7 @@ window.renderCli = async (ui, job, jobId) => {
   const theme = job.theme === 'dark' ? 'dark' : 'light'
 
   if (format === 'pdf') {
-    const title = window.desktopMenus.getExportTitle(job.outputName)
+    const title = window.getExportTitle(job.outputName)
     // Check the original page count before relying on the filtered document.
     const reusePage = /\.(drawio|dio|xml)$/i.test(name) && pages.length === 1 && !job.embed &&
       job.from == null && job.to == null && !job.allPages && !layers && !job.allLayersBounds &&
