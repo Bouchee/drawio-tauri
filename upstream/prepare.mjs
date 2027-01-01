@@ -3,6 +3,7 @@ import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import assert from 'node:assert/strict'
 import {copyDesktop} from './extract.mjs'
+import {cliRules} from './patches/cli.mjs'
 import {prepareNative} from './patches/native.mjs'
 import {fileCode, fileDialogs} from './patches/files.mjs'
 import {exportCode} from './patches/export.mjs'
@@ -22,6 +23,7 @@ assert(app && existsSync(app), `Fusion requires official draw.io ${version}. Set
 const out = process.argv[2] === '--smoke' ? 'src-tauri/target/smoke-web' : 'dist'
 rmSync(out,{recursive:true,force:true})
 const upstream = copyDesktop(app,out,version)
+writeFileSync('src-tauri/gen/cli-rules.rs',cliRules(upstream))
 
 // Generate the Rust fast path's markup from the verified, standalone viewer generator.
 // Only the escaped title and the streamed data-mxgraph JSON vary within each layout.

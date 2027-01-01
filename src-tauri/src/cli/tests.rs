@@ -395,3 +395,35 @@ fn viewer_requires_native_input_and_default_rendering() {
         assert!(!eligible("a.drawio", svg, flags), "{flags:?}");
     }
 }
+
+#[test]
+fn effective_output_format_controls_export_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.drawio");
+    fs::write(&input, "test").unwrap();
+    let plan = |extra: &[&str], ext: &str| {
+        let out = dir.path().join(format!("target.{ext}"));
+        Batch::plan(
+            Args::try_parse_from(
+                ["app", "-x"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .chain(["-o", out.to_str().unwrap(), input.to_str().unwrap()]),
+            )
+            .unwrap(),
+        )
+    };
+    for flags in [
+        &["--normalize"][..],
+        &["--layout", "verticalFlow"],
+        &["--layers", "1"],
+        &["--all-layers-bounds"],
+    ] {
+        assert!(plan(flags, "html").is_err());
+    }
+    let png = plan(&["-a", "--optimize-svg", "--crop"], "png").unwrap();
+    let o = png.args.options;
+    assert!(!o.all_pages && !o.optimize_svg && !o.crop);
+    let svg = plan(&["-a", "--optimize-svg", "-f", "html"], "svg").unwrap();
+    assert!(svg.args.options.all_pages && svg.args.options.optimize_svg);
+}

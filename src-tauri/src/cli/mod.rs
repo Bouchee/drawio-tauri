@@ -47,7 +47,9 @@ pub struct Args {
     pub options: Options,
     pub inputs: Vec<PathBuf>,
 }
-const FORMATS: [&str; 8] = ["pdf", "png", "jpg", "jpeg", "svg", "xml", "html", "json"];
+include!("../../gen/cli-rules.rs");
+#[cfg(test)]
+mod upstream_tests;
 
 #[derive(clap::Args, Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -241,6 +243,31 @@ fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
         Err(e) => Err(e),
     }
 }
+impl Options {
+    // Resolve the destination extension before applying any format-specific rules.
+    fn normalize_export(&mut self) -> io::Result<()> {
+        let format = self.format.as_str();
+        if format == "html" {
+            if self.layout.is_some() {
+                return Err(invalid("Layout is not supported for HTML export"));
+            }
+            if self.normalize {
+                return Err(invalid("Normalize is not supported for HTML export"));
+            }
+            if self.layers.is_some() || self.all_layers_bounds {
+                return Err(invalid("Layer selection is not supported for HTML export"));
+            }
+        }
+        if self.optimize_svg && format != "svg" {
+            eprintln!("Warning: ignored for {format} export (SVG format only): --optimize-svg");
+            self.optimize_svg = false;
+        }
+        self.all_pages &= ALL_PAGE_FORMATS.contains(&format);
+        self.crop &= format == "pdf";
+        Ok(())
+    }
+}
+
 impl Batch {
     fn plan(mut args: Args) -> io::Result<Self> {
         let opt = &mut args.options;
@@ -282,6 +309,7 @@ impl Batch {
                 return Err(invalid("Unsupported output extension"));
             }
         }
+        opt.normalize_export()?;
         let mut queue = VecDeque::new();
         let mut outputs = HashSet::new();
         let mut sources = HashSet::new();

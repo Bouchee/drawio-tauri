@@ -144,10 +144,6 @@ fn page_count(xml: &str) -> Option<u64> {
 }
 
 fn render(input: &Path, options: &Value) -> Option<Vec<u8>> {
-    if options["normalize"] == true || !options["layout"].is_null() || !options["layers"].is_null()
-    {
-        return None;
-    }
     let title = input.file_stem()?.to_str()?;
     // The editor recognizes Visio extensions before a query string.
     if title.contains('?') {

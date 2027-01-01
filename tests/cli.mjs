@@ -255,6 +255,14 @@ try {
   assert.match(viewer.xml,/One.*Two/s)
   assert.deepEqual([viewer['dark-mode'],viewer.target,viewer.highlight,viewer.edit,viewer.lightbox,viewer.toolbar],
     ['dark','_self','#abcdef','https://example.org/edit',false,undefined])
+  for (const flags of [['--layout','verticalFlow'],['--normalize'],['--layers','99'],['--all-layers-bounds']]) {
+    write('guard.html','previous')
+    assert.match(run([...flags,'-f','svg','-o','guard.html',source],1),/not supported for HTML/)
+    assert.equal(readFileSync(join(dir,'guard.html'),'utf8'),'previous')
+  }
+  const warning = run(['-a','--optimize-svg','-o','first.png',source])
+  assert.match(warning,/ignored for png export.*--optimize-svg/)
+  assert(readFileSync(join(dir,'first.png')).equals(convert(source,'first-only.png','-p','1')))
   write('truncated.drawio','<mxfile><diagram')
   write('truncated.html','protected')
   run(['-o','truncated.html','truncated.drawio'],1)
@@ -286,7 +294,10 @@ try {
   write('batch/views.svg',embeddedSvg)
   write('batch/blank.svg','<svg xmlns="http://www.w3.org/2000/svg" content="&lt;mxfile&gt;&lt;diagram id=&quot;a&quot; name=&quot;Blank&quot;/&gt;&lt;/mxfile&gt;"/>')
   write('batch/document.pdf',readFileSync(join(dir,output)))
-  run(['-r','-f','xml','-u','-o','rescanned','batch'])
+  write('batch/broken.png','broken')
+  mkdirSync(join(dir,'rescanned/broken.xml'),{recursive:true})
+  const ignored = run(['--optimize-svg','-r','-f','xml','-u','-o','rescanned','batch'])
+  assert.equal(ignored.match(/ignored for xml export/g)?.length,1)
   assert.match(readFileSync(join(dir,'rescanned/sub/diagram.xml'),'utf8'),/VisioText/)
   assert(!existsSync(join(dir,'rescanned/sub/unsupported.xml')))
   assert(!existsSync(join(dir,'rescanned/sub/skip.xml')))

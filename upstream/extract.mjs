@@ -38,6 +38,7 @@ export function copyDesktop(app, out, version) {
   const extensions = JSON.parse(scan.replaceAll("'",'"')).map(ext=>ext.slice(1))
   writeFileSync('src-tauri/gen/scan-extensions.rs','const SCAN_EXTENSIONS: &[&str] = &'+JSON.stringify(extensions)+';\n')
   return {
+    args:script(main,'args.js'),
     mainProcess,
     windowBounds:script(main,'window-bounds.js'),
     desktop:script(web.js.files.diagramly.files,'ElectronApp.js'),
