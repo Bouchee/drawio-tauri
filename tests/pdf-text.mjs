@@ -170,7 +170,8 @@ async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {
           ? (image ? [{getAttribute:key=>key === 'href' ? image : null}] : [])
           : [{textContent:label}]}
       const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20})}
-      return {container:{remove(){}},pageFormat:size,pageScale,hasPendingOutlines:()=>false,
+      return {container:{remove(){}},pageFormat:size,pageScale,cellRenderer:{},selectionCellsHandler:{},
+        getPrintBackground:color=>color,hasPendingOutlines:()=>false,
         getPageLayout:()=>items[i].layout,getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
         getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
     }
@@ -200,22 +201,33 @@ async function sharedFontPages(count, lastWidth = 100, height = 200) {
   return pdf.save()
 }
 
-test('one CLI sheet uses the live preview and retries SVG once after restoring the graph', async () => {
+test('CLI print preview paginates, restores the graph and retries SVG once on failure', async () => {
   const item = {svg:'fallback',label:'文',layout:{x:0,y:0,width:1,height:1}}
   const options = {crop:false,notes:false,reusePage:true,embed:false,to:1,title:'Preview'}
   const nodes = new Set()
   const parent = {append:node=>nodes.add(node)}
   const document = {fonts:{},body:parent,head:parent,createElement:()=>({
-    style:{},remove(){nodes.delete(this)},setAttribute(){},
+    children:[],append(node){this.children.push(node)},style:{},remove(){nodes.delete(this)},setAttribute(){},
     querySelector(selector){return selector === ':scope > svg' ? this : null},
     querySelectorAll:selector=>selector === 'foreignObject, text' ? [{textContent:'文'}] : [],
-    getBoundingClientRect:()=>({x:0,y:0,width:100,height:200})
+    getBoundingClientRect(){return {x:0,y:this.y,width:100,height:200}}
   })}
   let graph,fail
   class Preview {
     constructor(g) { graph = g }
-    addGraphFragment() {
-      assert.equal(this.clipping,false)
+    getClipBounds() {}
+    appendGraph(g) { graph = g; this.open(null,this.wnd) }
+    open(_,target) {
+      this.wnd = target
+      const {body,createElement} = target.document
+      const count = graph.getPageLayout().width
+      assert.equal(this.clipping,count > 1)
+      for (let i=0;i<count;i++) {
+        const page = createElement('div')
+        page.y = (this.renderedPageCount ?? 0) * 200
+        this.renderedPageCount = (this.renderedPageCount ?? 0) + 1
+        body.children.push(page)
+      }
       graph.view.states = null
       graph.view.decoratorPane = {}
       if (fail === 'draw') throw Error('draw')
@@ -244,6 +256,20 @@ test('one CLI sheet uses the live preview and retries SVG once after restoring t
     assert.deepEqual(calls,expected.map(svg=>['capture_pdf',{svg,jobId:0,width:100,height:200,transparent:false},svg ? 0 : 2]))
     assert.equal(nodes.size,0)
     assert(graph.foldingEnabled && graph.view.states && !graph.view.decoratorPane)
+  }
+  // WebKit takes the sheets in order. WebView2 prints all sheets in one call.
+  fail = null
+  for (const items of [[{...item,layout:{...item.layout,width:2}}], [item,item]]) {
+    for (const batch of [null,{cliSheets:12}]) {
+      const captures = []
+      const out = await exportSheets(items,(_,args)=>{
+        captures.push(args.svg)
+        return batch ? sharedFontPages(2) : page
+      },batch,null,{...options,to:items.length},viewer)
+      assert.equal((await PDFLib.PDFDocument.load(out)).getPageCount(),2)
+      assert.deepEqual(captures, batch ? [''] : ['',''])
+      assert.equal(nodes.size,0)
+    }
   }
   for (const change of [{grid:true},{jobId:undefined},{scale:2},{selection:true}]) {
     calls.length = 0

@@ -16,9 +16,9 @@ const page = label => `<diagram id="${label}" name="${label}"><mxGraphModel><roo
 <object id="4" label="Hidden-${label}" code="layer-2"><mxCell vertex="1" parent="2"><mxGeometry x="30" y="70" width="120" height="40" as="geometry"/></mxCell></object>
 </root></mxGraphModel></diagram>`
 
-function run(args, expected = 0) {
+function run(args, expected = 0, env = {}) {
   const result = spawnSync(exe, ['-x','--timeout','20', ...args], {
-    cwd:dir, encoding:'utf8', timeout:90000, env:{...process.env, HOME:dir}
+    cwd:dir, encoding:'utf8', timeout:90000, env:{...process.env, HOME:dir, ...env}
   })
   if (result.error) throw result.error
   assert.equal(result.status, expected, args.join(' ') + '\n' + result.stdout + result.stderr)
@@ -141,6 +141,21 @@ try {
   assert.equal(negative.getPageCount(),4)
   assert.match(pageText(negative.getPage(3)), /Cell1/)
   assert.equal((await sheet('offset',[[850,650]])).getPageCount(),1)
+  // Two sheets of the first drawing followed by one sheet of the next.
+  const spread = page('First').replace('</root>', '<mxCell id="5" parent="1" vertex="1" value="Right">'+
+    '<mxGeometry x="450" y="20" width="100" height="40" as="geometry"/></mxCell></root>')
+  const drawings = ('<mxfile>'+spread+page('Last')+'</mxfile>').replaceAll(
+    '<mxGraphModel>', '<mxGraphModel page="1" pageWidth="400" pageHeight="300" pageScale="1">')
+  for (const gradient of [false,true]) {
+    write('spread.drawio', gradient ? drawings.replace('<mxGraphModel ',
+      '<mxGraphModel background="#eeeeff" backgroundGradient="#15396a" backgroundGradientDirection="east" ') : drawings)
+    const timing = run(['-a','-o','spread.pdf','spread.drawio'],0,{DRAWIO_PROFILE:'1'})
+    assert.equal(timing.includes('"preview":true'),!gradient)
+    const printed = await PDFDocument.load(readFileSync(join(dir,'spread.pdf')))
+    // WebView2 can split a label across PDF text runs. Only remove the reader's line breaks.
+    const labels = printed.getPages().map(page => pageText(page).replace(/[\r\n]/g,''))
+    assert.deepEqual(labels, ['Visible-First','Right','Visible-Last'])
+  }
   const output = '50%20off.drawio.PDF'
   const pdf = await PDFDocument.load(convert(source,output,'-g','1..2','-e','--crop','-s','1.2'))
   assert.equal(pdf.getPageCount(),2)
