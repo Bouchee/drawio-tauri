@@ -257,28 +257,43 @@ fn numbered_pdf_outputs_are_assigned_in_input_order() {
 }
 
 #[test]
-fn recursive_import_matches_desktop_formats_and_cli_csv() {
+fn scan_follows_desktop_export_list_without_changing_open_permissions() {
     let dir = tempfile::tempdir().unwrap();
-    let formats = [
-        "drawio", "DIO", "xml", "png", "svg", "pdf", "vsdx", "VsTx", "vssx", "vsd", "vst", "vss",
-        "mmd", "mermaid",
+    let matrix = [
+        ("drawio", Some(Format::Drawio), true),
+        ("DIO", Some(Format::Dio), true),
+        ("xml", Some(Format::Xml), true),
+        ("png", Some(Format::Embedded), true),
+        ("SVG", Some(Format::Embedded), true),
+        ("pdf", Some(Format::Embedded), true),
+        ("vsdx", Some(Format::Import), true),
+        ("VsTx", Some(Format::Import), false),
+        ("vssx", Some(Format::Import), false),
+        ("vsd", Some(Format::Import), false),
+        ("vst", Some(Format::Import), false),
+        ("vss", Some(Format::Import), false),
+        ("mmd", Some(Format::Import), true),
+        ("mermaid", Some(Format::Import), true),
+        ("csv", None, true),
+        ("vdx", None, false),
+        ("vsx", None, false),
+        ("txt", None, false),
     ];
-    for ext in formats {
+    let mut expected = Vec::new();
+    for (ext, kind, scan) in matrix {
         let path = dir.path().join(format!("sample.{ext}"));
-        assert!(crate::diagram_path(&path));
-        fs::write(path, b"").unwrap();
-    }
-    for ext in ["csv", "vdx", "vsx", "txt"] {
-        let path = dir.path().join(format!("sample.{ext}"));
-        assert!(!crate::diagram_path(&path));
-        fs::write(path, b"").unwrap();
+        assert_eq!(classify(&path), kind);
+        fs::write(&path, b"").unwrap();
+        if scan {
+            expected.push(path);
+        }
     }
     let mut found = vec![];
     inputs(dir.path(), true, Path::new(""), &mut found).unwrap();
-    assert_eq!(found.len(), formats.len() + 1);
-    assert!(found
-        .iter()
-        .all(|p| crate::diagram_path(p) || extension(p) == "csv"));
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(found.len(), SCAN_EXTENSIONS.len());
 }
 #[test]
 #[cfg(unix)]

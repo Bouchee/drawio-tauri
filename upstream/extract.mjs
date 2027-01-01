@@ -31,8 +31,14 @@ export function copyDesktop(app, out, version) {
     'Review changes to the upstream company configuration allowlist')
   mkdirSync('src-tauri/gen',{recursive:true})
   writeFileSync('src-tauri/gen/editor-keys.txt',keys)
+  // Read the official directory allowlist as data. Explicit files follow the editor's import rules.
+  const mainProcess = script(main,'electron.js')
+  const scan = mainProcess.match(/var exportableExts = (\[[^\]]+\]);/)?.[1]
+  assert(scan && /^\[\s*'\.[a-z0-9]+'(?:,\s*'\.[a-z0-9]+')*\s*\]$/.test(scan),'Review directory export formats')
+  const extensions = JSON.parse(scan.replaceAll("'",'"')).map(ext=>ext.slice(1))
+  writeFileSync('src-tauri/gen/scan-extensions.rs','const SCAN_EXTENSIONS: &[&str] = &'+JSON.stringify(extensions)+';\n')
   return {
-    mainProcess:script(main,'electron.js'),
+    mainProcess,
     windowBounds:script(main,'window-bounds.js'),
     desktop:script(web.js.files.diagramly.files,'ElectronApp.js'),
     renderer:script(web.js.files,'export.js'),

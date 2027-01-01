@@ -1,4 +1,6 @@
+mod embedded;
 mod html;
+use crate::format::{classify, Format};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
 use serde::Serialize;
@@ -155,6 +157,8 @@ fn extension(p: &Path) -> String {
         .to_string_lossy()
         .to_ascii_lowercase()
 }
+include!("../../gen/scan-extensions.rs");
+
 fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for item in fs::read_dir(dir)? {
         let item = item?;
@@ -166,7 +170,7 @@ fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> i
         if kind.is_dir() && recursive && path != skip {
             inputs(&path, true, skip, out)?
         }
-        if kind.is_file() && (crate::diagram_path(&path) || extension(&path) == "csv") {
+        if kind.is_file() && SCAN_EXTENSIONS.contains(&extension(&path).as_str()) {
             out.push(path)
         }
     }
@@ -201,7 +205,10 @@ impl Job {
     }
 
     fn native_diagram(&self) -> bool {
-        matches!(extension(&self.input).as_str(), "drawio" | "dio" | "xml")
+        matches!(
+            classify(&self.input),
+            Some(Format::Drawio | Format::Dio | Format::Xml)
+        )
     }
 }
 struct Active {
@@ -301,6 +308,15 @@ impl Batch {
                 files.push(root.clone())
             }
             for input in files {
+                // A skipped preview is still an input. Never overwrite it with another job.
+                sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
+                if folder
+                    && classify(&input) == Some(Format::Embedded)
+                    && !embedded::contains_diagram(&extension(&input), &fs::read(&input)?)
+                {
+                    println!("Skipping {} (no diagram data)", input.display());
+                    continue;
+                }
                 let relative = input.strip_prefix(base).unwrap();
                 let output = single
                     .cloned()
@@ -314,7 +330,6 @@ impl Batch {
                         }
                     }
                 }
-                sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
                 let parent = output
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
@@ -344,7 +359,7 @@ impl Batch {
         if !existing_outputs.is_disjoint(&sources) {
             return Err(invalid("Output would replace input; specify another -o"));
         }
-        if queue.is_empty() && !args.check {
+        if sources.is_empty() && !args.check {
             return Err(invalid("No matching files"));
         }
         Ok(Self {
@@ -415,6 +430,7 @@ fn job_payload(batch: &mut Batch, label: &str, job_id: usize) -> Result<serde_js
     if batch.args.options.format == "pdf" {
         value["pdfBatch"] = super::export::pdf_batch();
     }
+    value["nativeDiagram"] = job.native_diagram().into();
     value["name"] = job
         .input
         .file_name()

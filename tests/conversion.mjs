@@ -428,11 +428,11 @@ test('only an unmodified single CLI diagram reuses its graph and restores paper 
   window.diagramImport = {foreign:()=>false,model:()=>node}
   window.installExports(ui,assert.fail)
   assert.equal(ui.print,undefined)
-  const run = extra => window.renderCli(ui,{format:'pdf',name:'doc.drawio',data:'',...extra},1)
+  const run = extra => window.renderCli(ui,{format:'pdf',nativeDiagram:true,name:'doc.drawio',data:'',...extra},1)
   await assert.rejects(run(),/rendering active graph/)
   assert(!Object.hasOwn(graph,'getPageSize'))
   assert.equal(graph.view.getBackgroundPageBounds,original)
-  for (const options of [{embed:true},{name:'doc.svg'},{from:1,to:1},{normalize:true}]) {
+  for (const options of [{embed:true},{name:'doc.svg',nativeDiagram:false},{from:1,to:1},{normalize:true}]) {
     await assert.rejects(run(options),/snapshot/)
   }
   pages.push({getAttribute:()=>null,node:{firstElementChild:{nodeName:'mxGraphModel'}},remove(){}})

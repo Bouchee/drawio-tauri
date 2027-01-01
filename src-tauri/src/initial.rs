@@ -37,14 +37,7 @@ pub fn reopen(app: AppHandle, path: PathBuf) {
 }
 
 pub fn open(app: &AppHandle, path: PathBuf, single: bool) -> Result<(), String> {
-    let supported = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| {
-            ["drawio", "dio", "xml", "png", "svg", "pdf"]
-                .iter()
-                .any(|s| ext.eq_ignore_ascii_case(s))
-        });
+    let supported = matches!(crate::format::classify(&path), Some(kind) if kind != crate::format::Format::Import);
     // Finder and Explorer may own keyboard focus when delivering the open event.
     let window = app.get_webview_window("main").filter(|w| {
         single && supported && w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true)

@@ -171,7 +171,7 @@ fn remember(window: &WebviewWindow, doc: &mut Document) {
         return;
     }
     let path = &doc.path;
-    if !crate::diagram_path(path) {
+    if crate::format::classify(path).is_none() {
         return;
     }
     if let Err(error) = update_recent(&recent_path(window.app_handle()), Some(path)) {

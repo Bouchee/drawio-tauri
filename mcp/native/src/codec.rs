@@ -1,5 +1,5 @@
 // draw.io stores Base64(raw DEFLATE(encodeURIComponent(xml))).
-use crate::Result;
+use super::Result;
 use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
     Engine,

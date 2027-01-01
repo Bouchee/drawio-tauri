@@ -140,7 +140,7 @@ window.renderCli = async (ui, job, jobId) => {
   if (format === 'pdf') {
     const title = window.getExportTitle(job.outputName)
     // The preview requires the complete input. Keep explicit single-page selections on the original path.
-    const reusePage = /\.(drawio|dio|xml)$/i.test(name) && (job.allPages ? pageCount > 1 : pageCount === 1) && !job.embed &&
+    const reusePage = job.nativeDiagram && (job.allPages ? pageCount > 1 : pageCount === 1) && !job.embed &&
       job.from == null && job.to == null && !layers && !job.allLayersBounds &&
       !job.normalize && !job.layout && size === 'diagram'
     return ui.desktopPdf({title, reusePage, excludedPages, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
