@@ -217,12 +217,12 @@ test('CLI fits one SVG per raster and applies the fitted stroke scale only to pa
   const scales = []
   let calls = 0, pending = true
   const graph = {
-    shadowVisible:true, hasPendingOutlines:()=>pending,
+    view:{},shadowVisible:true, hasPendingOutlines:()=>pending,
     waitForOutlines(done){assert.equal(this,graph); pending=false; queueMicrotask(done)},
     createSvgImageExport:()=>({drawState(){scales.push(this.rasterScale)}}),
     getSvg(...args) {
       calls++
-      const svg = {width:116,height:36,style:{setProperty(){}},getAttribute(k){return this[k]}}
+      const svg = {width:116,height:36,querySelectorAll:()=>[],style:{setProperty(){}},getAttribute(k){return this[k]}}
       const image = args[7] ?? this.createSvgImageExport()
       image.drawState(null,{root:{parentNode:svg}})
       return svg
@@ -243,6 +243,7 @@ test('CLI fits one SVG per raster and applies the fitted stroke scale only to pa
     app.match(/Editor\.prototype\.getMaxCanvasScale=function[^}]+};/)[0] +
     app.match(/EditorUi\.getSvgPixelSize=function[^}]+};/)[0],context)
   runInNewContext(readFileSync(new URL('../bridge/cli.js',import.meta.url),'utf8'),context)
+  runInNewContext(readFileSync(new URL('../dist/export.js',import.meta.url),'utf8'),context)
   editor.extractGraphModel = node=>node
   const ui = {editor,setFileData(){editor.extractGraphModel({nodeName:'mxGraphModel'},true)},createPageGraph(){},createImageDataUri:c=>'data:image/png;base64,'+c.width+'x'+c.height}
   const run = options => window.renderCli(ui,{name:'test.drawio',data:'',format:'png',transparent:true,...options},0)
@@ -394,14 +395,16 @@ test('only an unmodified single CLI diagram reuses its graph and restores paper 
   }
   const original = graph.view.getBackgroundPageBounds
   const ui = {
-    currentPage:tab, pages, editor:{graph,extractGraphModel:n=>n}, setFileData(){this.editor.extractGraphModel(node,true)}, getFileData(){throw Error('snapshot')}
+    currentPage:tab, pages, editor:{graph,extractGraphModel:n=>n}, setFileData(){this.editor.extractGraphModel(node,true)},
+    getFileData(){throw Error('snapshot')}, getXmlFileData(){throw Error('snapshot')}
   }
   const node = {nodeName:'mxfile', getElementsByTagName:()=>pages,removeAttribute(){}}
   const window = {
     desktopCli:true, cliJobId:1, getExportTitle(){}
   }
   const context = {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils:{getXml(){}},TextEncoder,TextDecoder,atob}
-  for (const file of ['export','import','cli']) {
+  runInNewContext(readFileSync(new URL('../dist/export.js',import.meta.url),'utf8'),context)
+  for (const file of ['import','cli']) {
     runInNewContext(readFileSync(new URL('../bridge/'+file+'.js',import.meta.url),'utf8'),context)
   }
   window.diagramImport = {foreign:()=>false,model:()=>node}
@@ -414,7 +417,7 @@ test('only an unmodified single CLI diagram reuses its graph and restores paper 
   for (const options of [{embed:true},{name:'doc.svg'},{from:1,to:1},{normalize:true}]) {
     await assert.rejects(run(options),/snapshot/)
   }
-  pages.push({remove(){}})
+  pages.push({node:{firstElementChild:{nodeName:'mxGraphModel'}},remove(){}})
   await assert.rejects(run(),/snapshot/)
 })
 
@@ -503,7 +506,7 @@ test('Windows CLI keeps uncertain and crossing cells and restores the drawing af
     if (pages.length===2) throw Error('end of test')
     return '<svg viewBox="0 0 100 100"/>'
   }}
-  runInNewContext(readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8'),
+  runInNewContext(readFileSync(new URL('../dist/export.js',import.meta.url),'utf8'),
     {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils,mxscript(){throw Error('end of test')}})
   window.installExports(ui,assert.fail)
   await assert.rejects(ui.desktopPdf({jobId:0,pdfBatch:{cliSheets:12},to:1,reusePage:true}),/end of test/)

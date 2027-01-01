@@ -291,14 +291,10 @@ window.installExports = (ui,invoke) => {
     let rows = fit ? options.down : 1
     let layout
     if (!tight) {
-      graph.getPageSize = () => new mxRectangle(0, 0, pageWidth, pageHeight)
+      window.installExportPaper(graph)
       layout = graph.getPageLayout()
       cols = Math.max(1, layout.width)
       rows = Math.max(1, layout.height)
-      const {scale, translate} = graph.view
-      graph.view.getBackgroundPageBounds = () => new mxRectangle(
-        scale * (translate.x + layout.x * pageWidth), scale * (translate.y + layout.y * pageHeight),
-        scale * cols * pageWidth, scale * rows * pageHeight)
     }
     const background = transparent ? null : graph.background && graph.background !== 'none'
       ? graph.background : theme === 'dark' ? '#121212' : '#ffffff'
@@ -521,8 +517,12 @@ window.installExports = (ui,invoke) => {
         }
       }
     }
-    let xml = options.xml || ui.getFileData(true)
-    const node = mxUtils.parseXml(xml).documentElement
+    // Only editable PDFs need createFileData's metadata. Keep caller-supplied snapshots intact.
+    let xml = options.xml || (options.embed ? ui.getFileData(true) : null)
+    // The uncompressed writer moves empty inactive pages instead of cloning them.
+    const blank = !xml && ui.pages?.some(p => p !== ui.currentPage &&
+      p.node.firstElementChild?.nodeName !== 'mxGraphModel' && !mxUtils.getNodeValue(p.node))
+    const node = xml ? mxUtils.parseXml(xml).documentElement : ui.getXmlFileData(true,false,!blank)
     if (options.restore) options = {...options, ...settings(node)}
     // DiagramPage assigns new IDs when absent. The renderer uses the original ID or the no-page key.
     const pageIds = options.extras && Array.from(node.getElementsByTagName('diagram'), page => page.getAttribute('id'))

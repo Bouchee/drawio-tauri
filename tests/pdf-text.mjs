@@ -144,7 +144,7 @@ test('a clipped longer label can veto a complete run with a different reading', 
 })
 
 // Run the actual export entry point. PDFLib checks that arrays belong to its realm.
-const exportsJs = readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8')
+const exportsJs = readFileSync(new URL('../dist/export.js',import.meta.url),'utf8')
 const install = compileFunction(source+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources',
   'mxPrintPreview','mxRectangle'])
 async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {}) {
@@ -152,15 +152,18 @@ async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {
   const invokeBytes = async (...args) => (await invoke(...args)).buffer
   const window = {desktopCli,mxClient:{IS_MAC:options?.mac},PDFLib}
   const xml = '<mxfile/>'
+  const snapshot = {xml,setAttribute(){},removeAttribute(){}}
   const mxUtils = {getXml:root=>root.xml,
-    parseXml:()=>({documentElement:{xml,setAttribute(){},removeAttribute(){}}})}
+    getNodeValue:node=>node.textContent,
+    parseXml:()=>{viewer.parses?.push('parse');return {documentElement:snapshot}}}
   install(window,PDFLib,{webpSupported:true},mxUtils,{isPageLink:Boolean},viewer.document ?? {fonts:{}},
     {get:key=>key},viewer.Preview,viewer.Rectangle)
   const ui = {
     desktopPdfBatch:editor?.pdfBatch, desktopPdfSeries:editor?.pdfSeries,
-    showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>xml, updatePageRoot(){},
+    showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>{viewer.parses?.push('serialize');return xml},
+    getXmlFileData:(all,current,plain)=>{viewer.parses?.push(plain?'snapshot':'compressed');return snapshot}, updatePageRoot(){},
     editor:{addFontCss(){},convertImages:(_,done)=>done()},
-    getPagesForNode:()=>items.map(({svg})=>({getId:()=>svg,getName:()=>svg})),
+    getPagesForNode:()=>items.map(({svg})=>({node:{firstElementChild:{nodeName:'mxGraphModel'}},getId:()=>svg,getName:()=>svg})),
     createPageGraph(_,i) {
       const {svg,label='⽂',width=100,height=200,pageScale=1,link,note,image} = items[i]
       const size = {width,height}
@@ -176,6 +179,7 @@ async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {
         getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
     }
   }
+  if (viewer.blank) ui.pages=[{node:{textContent:''}}]
   if (options?.reusePage) {
     ui.pages = ui.getPagesForNode()
     ui.currentPage = ui.pages[0]
@@ -540,4 +544,32 @@ test('merges exact Type 3 glyphs only and keeps references outside CharProcs ali
   assert.equal(glyphs.get(name('different')),different)
   assert.equal(glyphs.get(name('filtered')),filtered)
   for (const ref of [original,alias,different,filtered,program]) assert(ctx.lookup(ref) instanceof PDFLib.PDFRawStream)
+})
+
+test('non-editable PDF takes a DOM snapshot and preserves supplied XML', async () => {
+  const page = await sharedFontPages(1)
+  for (const [options,expected] of [
+    [{embed:false},['snapshot']],
+    [{embed:false,xml:'<mxfile/>'},['parse']],
+    [{embed:true},['serialize','parse']]
+  ]) {
+    const parses=[]
+    await exportSheets([{svg:'page'}],()=>page,null,null,options,{parses})
+    assert.deepEqual(parses,expected)
+  }
+  const parses = []
+  await exportSheets([{svg:'page'}],()=>page,null,null,{embed:false},{parses,blank:true})
+  assert.deepEqual(parses,['compressed'])
+})
+
+test('export paper uses the scaled page even when hidden and preserves layout offsets', () => {
+  const window = {}
+  class Rectangle { constructor(x,y,width,height){Object.assign(this,{x,y,width,height})} }
+  install(window,PDFLib,{}, {}, {}, {}, {}, null,Rectangle)
+  const graph={pageVisible:false,pageFormat:{width:200,height:300},pageScale:0.5,
+    getPageLayout:()=>({x:-1,y:2,width:3,height:1})}
+  graph.view={graph,scale:2,translate:{x:10,y:5}}
+  window.installExportPaper(graph)
+  assert.deepEqual(graph.getPageSize(),new Rectangle(0,0,100,150))
+  assert.deepEqual(graph.view.getBackgroundPageBounds(),new Rectangle(-180,610,600,300))
 })

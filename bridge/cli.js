@@ -84,15 +84,12 @@ window.renderCli = async (ui, job, jobId) => {
   graph.fixedGraphBounds = null
   // A hidden page normally uses the scroll tile size. Exports use the paper size.
   if (size === 'page' && jobId === window.cliJobId) {
-    graph.getPageSize = function() {
-      return new mxRectangle(0, 0, this.pageFormat.width * this.pageScale, this.pageFormat.height * this.pageScale)
-    }
+    window.installExportPaper(graph)
     // In a multi-page SVG, temporary graphs must crop to the same layout as the active graph.
     const create = ui.createPageGraph.bind(ui)
     ui.createPageGraph = (...args) => {
       const page = create(...args)
-      page.getPageSize = graph.getPageSize
-      page.view.getBackgroundPageBounds = graph.view.getBackgroundPageBounds
+      window.installExportPaper(page)
       return page
     }
   }
