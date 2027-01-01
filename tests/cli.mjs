@@ -227,6 +227,14 @@ try {
     htmlZoom:false,htmlLayers:false,htmlTags:false,htmlLightbox:false,htmlFit:false
   })].join(''))
   assert.match(custom,/style="" data-mxgraph=/)
+  for (const htmlFit of [false,true]) {
+    for (const htmlZoom of [false,true]) {
+      const options = {htmlFit,htmlZoom,htmlTags:false,htmlLayers:false}
+      const flags = ['--html-fit',String(htmlFit),'--html-zoom',String(htmlZoom),'--html-tags','false','--html-layers','false']
+      const out = convert(escapedTitle+'.xml','layout.html',...flags)
+      assert.equal(out.toString(),[...buildHtmlExport(special,escapedTitle,options)].join(''))
+    }
+  }
   const viewer = JSON.parse(custom.match(/data-mxgraph="([^"]+)"/)[1].replaceAll('&quot;','"'))
   assert.equal(viewer.page,1)
   assert.match(viewer.xml,/One.*Two/s)

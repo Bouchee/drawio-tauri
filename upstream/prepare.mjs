@@ -1,5 +1,6 @@
 import {existsSync, cpSync, readFileSync, writeFileSync, rmSync} from 'node:fs'
 import {resolve} from 'node:path'
+import {pathToFileURL} from 'node:url'
 import assert from 'node:assert/strict'
 import {copyDesktop} from './extract.mjs'
 import {prepareNative} from './patches/native.mjs'
@@ -21,6 +22,22 @@ assert(app && existsSync(app), `Fusion requires official draw.io ${version}. Set
 const out = process.argv[2] === '--smoke' ? 'src-tauri/target/smoke-web' : 'dist'
 rmSync(out,{recursive:true,force:true})
 const upstream = copyDesktop(app,out,version)
+
+// Generate the Rust fast path's markup from the verified, standalone viewer generator.
+// Only the escaped title and the streamed data-mxgraph JSON vary within each layout.
+const {buildHtmlExport} = await import(pathToFileURL(resolve(out,'html-export.js')))
+const layouts = []
+for (const htmlFit of [false,true]) {
+  for (const htmlZoom of [false,true]) {
+    const options = {htmlFit,htmlZoom,htmlTags:false,htmlLayers:false}
+    const html = [...buildHtmlExport('xml','DRAWIO_TITLE',options)].join('')
+    const parts = html.split(/DRAWIO_TITLE|(?<=data-mxgraph=")[^"]+/)
+    assert.equal(parts.length,3,'Review the HTML viewer template')
+    layouts.push(parts)
+  }
+}
+writeFileSync('src-tauri/gen/html-layouts.rs',
+  'const HTML_LAYOUTS: [[&str; 3]; 4] = '+JSON.stringify(layouts)+';\n')
 assert.equal(upstream.desktop,readFileSync(source+'/js/diagramly/ElectronApp.js','utf8').replaceAll('\r\n','\n'),'Editor and desktop menu revisions differ')
 
 const formats = ['pdf-text.js','export.js','import.js']
