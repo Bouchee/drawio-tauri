@@ -143,22 +143,34 @@ window.renderCli = async (ui, job, jobId) => {
   }
   if (!['png','jpg','jpeg'].includes(format)) throw Error('Unsupported format: ' + format)
   const png = format === 'png'
-  // exportToCanvas can fit a width itself. Page strokes need the scale before the SVG exists.
+  // exportToCanvas can fit a width itself. Avoid rounding 255/122 * 122 up to 256.
   const canvasWidth = width && !height && size !== 'page' ? width * (1 - Number.EPSILON) : null
-  let rasterScale = scale
+  let editor = ui.editor, drawing = graph
   if (canvasWidth == null && (width || height)) {
-    // Match exportToCanvas: tracing a transparent image can move connected edges and labels.
-    if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
-    const svg = graph.getSvg(null, null, border, false, null, true, null, null,
-      null, graph.shadowVisible, null, theme, size)
-    if (graph.shadowVisible) graph.addSvgShadow(svg)
-    // exportToCanvas rounds up. Avoid a spurious pixel when 255/122 * 122 exceeds 255.
-    rasterScale = fit(parseInt(svg.getAttribute('width')), parseInt(svg.getAttribute('height'))) * (1 - Number.EPSILON)
+    // Fit the actual SVG after outlines, cropping and shadows, before the upstream canvas limit.
+    const fitted = (w,h) => fit(w,h) * (1 - Number.EPSILON)
+    editor = Object.create(ui.editor)
+    editor.getMaxCanvasScale = (w,h) => ui.editor.getMaxCanvasScale(w,h,fitted(w,h))
+    if (size === 'page') {
+      // Page strokes need the same scale before drawing. The root already includes the border.
+      drawing = Object.create(graph)
+      drawing.waitForOutlines = graph.waitForOutlines.bind(graph)
+      drawing.getSvg = graph.getSvg.bind(graph)
+      const image = graph.createSvgImageExport()
+      const draw = image.drawState
+      image.drawState = (state,canvas) => {
+        const [w,h] = EditorUi.getSvgPixelSize(canvas.root.parentNode)
+        const extra = graph.shadowVisible ? graph.addSvgShadow(null,null,true) : 0
+        image.rasterScale = fitted(w + extra,h + extra)
+        return draw.call(image,state,canvas)
+      }
+      drawing.createSvgImageExport = () => image
+    }
   }
-  const {canvas, root} = await new Promise((resolve, reject) => ui.editor.exportToCanvas(
+  const {canvas, root} = await new Promise((resolve, reject) => editor.exportToCanvas(
     (canvas, root) => resolve({canvas, root}), canvasWidth, {}, null, reject, false, true,
-    rasterScale, png && !!job.transparent, graph.shadowVisible,
-    null, graph, border, false, false, theme, size))
+    scale, png && !!job.transparent, graph.shadowVisible,
+    null, drawing, border, false, false, theme, size))
   try {
     window.checkExportImages(root)
     if ((width && canvas.width > width) || (height && canvas.height > height) ||

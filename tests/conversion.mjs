@@ -163,6 +163,49 @@ test('CLI isolates math and external fonts across documents', async () => {
   }
 })
 
+test('CLI fits one SVG per raster and applies the fitted stroke scale only to paper', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const app = readFileSync(new URL('../dist/js/app.min.js',import.meta.url),'utf8')
+  const scales = []
+  let calls = 0, pending = true
+  const graph = {
+    shadowVisible:true, hasPendingOutlines:()=>pending,
+    waitForOutlines(done){assert.equal(this,graph); pending=false; queueMicrotask(done)},
+    createSvgImageExport:()=>({drawState(){scales.push(this.rasterScale)}}),
+    getSvg(...args) {
+      calls++
+      const svg = {width:116,height:36,style:{setProperty(){}},getAttribute(k){return this[k]}}
+      const image = args[7] ?? this.createSvgImageExport()
+      image.drawState(null,{root:{parentNode:svg}})
+      return svg
+    },
+    addSvgShadow(svg,group,createOnly) {
+      if (!createOnly) {svg.width+=6;svg.height+=6}
+      return 6
+    }
+  }
+  const editor = {graph,convertImages:(svg,done)=>done(svg),embedExtFonts:done=>done(),loadFonts:done=>done(),
+    isHtmlInCanvasExport:()=>true,drawSvgWithHtmlInCanvas:(svg,canvas,ctx,done)=>done()}
+  const window = {cliJobId:0,diagramImport:{foreign:()=>false,model:()=>({})},transformDiagram(){},checkExportImages(){}}
+  const context = {window,Editor:{prototype:editor},EditorUi:{},mxConstants:{},mxClient:{},Image:class {},
+    mxUtils:{getXml(){},bind:(self,fn)=>fn.bind(self)},TextEncoder,TextDecoder,atob,
+    document:{fonts:{},createElement:()=>({setAttribute(k,v){this[k]=v},getContext:()=>({scale(){}})})}}
+  // Exercise the packaged exportToCanvas, including its retry after waiting for image outlines.
+  runInNewContext(app.match(/Editor\.prototype\.exportToCanvas=function[\s\S]*?(?=Editor\.crcTable=)/)[0] +
+    app.match(/Editor\.prototype\.getMaxCanvasScale=function[^}]+};/)[0] +
+    app.match(/EditorUi\.getSvgPixelSize=function[^}]+};/)[0],context)
+  runInNewContext(readFileSync(new URL('../bridge/cli.js',import.meta.url),'utf8'),context)
+  const ui = {editor,setFileData(){},createPageGraph(){},createImageDataUri:c=>'data:image/png;base64,'+c.width+'x'+c.height}
+  const run = options => window.renderCli(ui,{name:'test.drawio',data:'',format:'png',transparent:true,...options},0)
+  assert.equal(await run({size:'page',width:255}),'255x88')
+  assert.equal(await run({width:400,height:84}),'244x84')
+  assert.equal(await run({height:42}),'122x42')
+  assert.equal(await run({}),'122x42')
+  assert.equal(calls,4)
+  assert.deepEqual(scales,[255/122*(1-Number.EPSILON),1,1,1])
+})
+
 test('only an untouched startup document accepts a system open', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')

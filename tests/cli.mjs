@@ -77,6 +77,9 @@ try {
   assert.equal(convert('shadow.drawio','shadow.png','--width','733').readUInt32BE(16),733)
   const paper = convert('shadow.drawio','shadow-page.png','--size','page','--width','720')
   assert.deepEqual([paper.readUInt32BE(16),paper.readUInt32BE(20)],[720,491])
+  const scaled = convert('shadow.drawio','scaled.png','--size','page','--scale','2')
+  const sized = convert('shadow.drawio','sized.png','--size','page','--height',String(scaled.readUInt32BE(20)))
+  assert(sized.equals(scaled),'fitting a page must preserve scaled strokes and shadow')
   const boxed = convert('shadow.drawio','shadow-box.png','--width','448','--height','120')
   assert(boxed.readUInt32BE(16) <= 448 && boxed.readUInt32BE(20) === 120)
   const remote = 'https://example.invalid/plot.png?token=private-link'
