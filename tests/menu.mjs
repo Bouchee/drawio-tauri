@@ -260,6 +260,18 @@ export async function testMenu(ui, invoke) {
       ui.handleError = error => { refused = error.message === 'test refusal' }
       await ui.actions.get('cut').funct()
       check(refused && graph.model.contains(cell), 'refused cut keeps the selection')
+      let finish
+      navigator.clipboard.writeText = xml => new Promise(resolve => {
+        check(xml === mxUtils.getXml(graph.encodeCells([cell])), 'cut XML')
+        finish = resolve
+      })
+      const pending = ui.actions.get('cut').funct()
+      check(finish && graph.model.contains(cell), 'cut waits for clipboard')
+      graph.model.setValue(cell,label+'!')
+      finish()
+      await pending
+      check(graph.model.contains(cell), 'edit during cut preserves cell')
+      graph.model.setValue(cell,label)
     } finally {
       ui.handleError = handle
       if (old) Object.defineProperty(navigator, 'clipboard', old)

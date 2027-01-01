@@ -6,6 +6,11 @@ export function menuCode(out, upstream, source, newWindowCall) {
   const {desktop,menuLabels,appMenu,contextMenu,printOptions} = upstream
   assert.match(menuLabels,/export function getMenuLabels\(locale\)/)
   const menus = readFileSync(source+'/js/diagramly/Menus.js','utf8').replaceAll('\r\n','\n')
+  const editorUi = readFileSync(source+'/js/diagramly/EditorUi.js','utf8').replaceAll('\r\n','\n')
+  const copyXml = section(editorUi,'EditorUi.prototype.copyXml = function(cut)','EditorUi.prototype.pasteXml =')
+  const selection = section(copyXml,'cells = graph.getSelectionCells();','// Some browsers return no promise')
+  assert.match(selection,/var xml = mxUtils\.getXml\(graph\.encodeCells\(cells\)\);$/)
+  assert.doesNotMatch(selection,/navigator\.clipboard|graph\.removeCells/)
   assert.match(printOptions,/export function getPrintOptions\(pageWidth, pageHeight\)/)
   assert.doesNotMatch(printOptions,/^import |\b(?:require|eval)\(/m)
   const libraries = section(desktop,"this.actions.addAction('newLibrary...",'// Replaces import action')
@@ -60,7 +65,12 @@ window.desktopMenus = (() => {
   ${section(appMenu,'function getMenuKey(item, menuKey)','export default class AppMenu')}
   ${contextTemplate.replace(/^export /gm,'')}
   ${printOptions.replace(/^export /gm,'')}
-  return {getContextMenuTemplate,getMenuLabels,readMenus,findSettings,getZoomFactor,getEditCommand,getPrintOptions}
+  function encodeSelection(graph,cut) {
+    let cells
+    ${selection}
+    return {cells,xml}
+  }
+  return {encodeSelection,getContextMenuTemplate,getMenuLabels,readMenus,findSettings,getZoomFactor,getEditCommand,getPrintOptions}
 })()
 window.installDesktopPreferences = function(editorUi,urlParams,enforcedSettings,validateDelay) {
   ${preferences}

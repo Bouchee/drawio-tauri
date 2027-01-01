@@ -211,11 +211,6 @@ window.installMenu = (ui,invoke) => {
     return () => file === ui.getCurrentFile() && page === ui.currentPage && layer === graph.getDefaultParent() &&
       (!focused || document.hasFocus()) && writable()
   }
-  const selection = cut => {
-    let cells = graph.getSelectionCells()
-    if (cut) cells = graph.getCutCells(cells)
-    return mxUtils.sortCells(graph.getExportableCells(graph.model.getTopmostCells(cells)))
-  }
   const remember = (cells,xml,cut) => {
     mxClipboard.copy(graph,cells)
     graph.lastPasteXml = cut ? null : xml
@@ -231,9 +226,8 @@ window.installMenu = (ui,invoke) => {
     let changed = false
     const invalidate = () => { changed = true }
     try {
-      const cells = selection(true)
+      const {cells,xml} = window.desktopMenus.encodeSelection(graph,true)
       if (!cells.length) return
-      const xml = mxUtils.getXml(graph.encodeCells(cells))
       model.addListener(mxEvent.CHANGE,invalidate)
       await navigator.clipboard.writeText(xml)
       if (!changed && model === graph.model && live()) remember(cells,xml,true)
@@ -253,9 +247,8 @@ window.installMenu = (ui,invoke) => {
       const cut = type === 'cut'
       if (cut && !writable()) return
       try {
-        const cells = selection(cut)
+        const {cells,xml} = window.desktopMenus.encodeSelection(graph,cut)
         if (!cells.length) return
-        const xml = mxUtils.getXml(graph.encodeCells(cells))
         event.clipboardData.setData('text/plain', xml)
         event.preventDefault()
         remember(cells,xml,cut)
