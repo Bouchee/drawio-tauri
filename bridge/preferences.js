@@ -32,13 +32,14 @@ window.loadDesktopPlugins = () => {
 }
 
 window.installPreferences = (ui,updateSpellCheck) => {
-  const flags = {disableUpdate:'1'}, enforced = {}
-  for (const [name,key,method,fallback] of [
-    ['enableSpellCheck','desktop.spellCheck','toggleSpellCheck',location.hostname !== 'tauri.localhost'],
-    ['enableStoreBkp','desktop.backup','toggleStoreBkp',true],
-    ['isGoogleFontsEnabled','desktop.googleFonts','toggleGoogleFonts',false]
+  const flags = {disableUpdate:'1'}, enforced = {}, selections = {}
+  for (const [name,key,method,action,fallback] of [
+    ['enableSpellCheck','desktop.spellCheck','toggleSpellCheck','spellCheck',location.hostname !== 'tauri.localhost'],
+    ['enableStoreBkp','desktop.backup','toggleStoreBkp','autoBkp',true],
+    ['isGoogleFontsEnabled','desktop.googleFonts','toggleGoogleFonts','googleFonts',false]
   ]) {
     const selected = () => window.desktopSetting(key,fallback)
+    selections[action] = selected
     flags[name] = selected() ? '1' : '0'
     if (window.desktopPolicy?.[key]?.locked) enforced[name] = selected()
     ui[method] = () => {
@@ -52,5 +53,14 @@ window.installPreferences = (ui,updateSpellCheck) => {
     if (/^\d+$/.test(value) && seconds <= 2147483) return seconds
     ui.alert(mxResources.get('invalidInput'))
     return -1
+  })
+  for (const [action,selected] of Object.entries(selections)) {
+    ui.actions.get(action).setSelectedCallback(selected)
+  }
+  window.addEventListener('storage', event => {
+    if (event.key == null || event.key.startsWith('desktop.')) {
+      updateSpellCheck()
+      ui.scheduleAppMenuUpdate?.()
+    }
   })
 }
