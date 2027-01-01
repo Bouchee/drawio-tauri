@@ -145,7 +145,9 @@ test('a clipped longer label can veto a complete run with a different reading', 
 
 // Run the actual export entry point. PDFLib checks that arrays belong to its realm.
 const exportsJs = readFileSync(new URL('../dist/export.js',import.meta.url),'utf8')
-const install = compileFunction(source+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources',
+const app = readFileSync(new URL('../dist/js/app.min.js',import.meta.url),'utf8')
+const pixelSize = app.match(/EditorUi\.getSvgPixelSize=function[^}]+};/)[0]
+const install = compileFunction(source+'\nconst EditorUi = {};'+pixelSize+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources',
   'mxPrintPreview','mxRectangle'])
 async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {}) {
   const desktopCli = !editor
@@ -164,10 +166,10 @@ async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {
     showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>{viewer.parses?.push('serialize');return xml},
     getXmlFileData:(all,current,plain)=>{viewer.parses?.push(plain?'snapshot':'compressed');return snapshot}, updatePageRoot(){},
     editor:{addFontCss(){},convertImages:(_,done)=>done()},
-    getPagesForNode:()=>items.map(({svg})=>({node:{firstElementChild:{nodeName:'mxGraphModel'}},getId:()=>svg,getName:()=>svg})),
+    getPagesForNode:()=>items.map(({svg})=>({node:{remove(){},firstElementChild:{nodeName:'mxGraphModel'}},getId:()=>svg,getName:()=>svg})),
     createPageGraph(_,i) {
       const {svg,label='⽂',width=100,height=200,pageScale=1,link,note,image} = items[i]
-      const size = {width,height}
+      const size = {width,height,viewBox:items[i].viewBox}
       const root = {get xml(){return typeof svg==='function' ? svg(this) : svg},
         setAttribute(key,value){this[key]=value},getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
         querySelectorAll:selector=>selector === 'foreignObject' ? [] : selector === 'image, img, use'
@@ -573,4 +575,22 @@ test('export paper uses the scaled page even when hidden and preserves layout of
   window.installExportPaper(graph)
   assert.deepEqual(graph.getPageSize(),new Rectangle(0,0,100,150))
   assert.deepEqual(graph.view.getBackgroundPageBounds(),new Rectangle(-180,610,600,300))
+})
+
+test('desktop and CLI crop the same page to the requested bounds using the SVG viewBox', async () => {
+  const page = await sharedFontPages(1,121,61)
+  const pages = [{svg:'skip'},{svg:'chosen',width:null,height:null,viewBox:'0 0 120.5 60.25'}]
+  for (const editor of [null,{}]) {
+    const options = {from:2,to:2,width:241,height:100,scale:3}
+    const data = await exportSheets(pages,(_, {width,height,svg})=>{
+      assert.deepEqual([width,height,svg],[121,61,'chosen'])
+      return page
+    },null,editor,options)
+    const pdf = await PDFLib.PDFDocument.load(data)
+    assert.equal(pdf.getPageCount(),1)
+    assert.deepEqual(pdf.getPage(0).getSize(),{width:144,height:72})
+    for (const from of [0,1.5,3]) {
+      await assert.rejects(exportSheets(pages,assert.fail,null,editor,{...options,from}),/pages|Page out of range/)
+    }
+  }
 })

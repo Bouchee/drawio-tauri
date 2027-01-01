@@ -207,7 +207,7 @@ for (const bundle of ['app','viewer-static']) test('CLI reuses validated XML and
       return {documentElement:{nodeName:'mxfile',getElementsByTagName:()=>pages,getAttribute:()=>null,removeAttribute(){}}}
     }}}
   runInNewContext(app.match(/EditorUi\.prototype\.setFileData=function[\s\S]*?(?=EditorUi\.prototype\.)/)[0],context)
-  for (const file of ['import','cli']) runInNewContext(readFileSync(new URL('../bridge/'+file+'.js',import.meta.url),'utf8'),context)
+  for (const file of ['export','import','cli']) runInNewContext(readFileSync(new URL('../bridge/'+file+'.js',import.meta.url),'utf8'),context)
   const run = from=>window.renderCli(ui,{format:'xml',name:'test.drawio',data:btoa(source),from},0)
   parsed = extracted = serialized = validation = 0
   const extract = ui.editor.extractGraphModel
@@ -216,7 +216,7 @@ for (const bundle of ['app','viewer-static']) test('CLI reuses validated XML and
   assert.equal(new TextDecoder().decode(output),'b')
   assert.deepEqual(Array.from(ui.pages,p=>p.getId()),['b'])
   assert.equal(ui.editor.extractGraphModel,extract)
-  await assert.rejects(run(3),/Page out of range/)
+  for (const from of [0,1.5,3]) await assert.rejects(run(from),/Page out of range/)
   assert.equal(ui.editor.extractGraphModel,extract)
   await run()
   assert.deepEqual(Array.from(ui.pages,p=>p.getId()),['a','b'])
@@ -468,7 +468,7 @@ test('a full editor takes the preloaded viewer job only once, then reads the nex
     getFileData(){return this.data}}
   context.EditorUi={readEmbedBlob:(blob,mode,done)=>blob.text().then(text=>done('data:,'+text))}
   context.Blob=Blob
-  for (const path of ['bridge/cli.js','bridge/desktop.js','upstream/patches/viewer.js']) {
+  for (const path of ['bridge/export.js','bridge/cli.js','bridge/desktop.js','upstream/patches/viewer.js']) {
     runInNewContext(readFileSync(new URL('../'+path,import.meta.url),'utf8'),context)
   }
   await context.startViewer(()=>window.desktopReady(ui))
@@ -514,7 +514,7 @@ test('Windows CLI keeps uncertain and crossing cells and restores the drawing af
     parentNode:{insertBefore(node,next){nodes.splice(next ? nodes.indexOf(next) : nodes.length,0,node)}}
   }))
   const nodes = cells.slice(), pages = []
-  const svg = {diagramOrigin:{x:0,y:0},getAttribute:()=>100,setAttribute(){},querySelector:()=>null,
+  const svg = {diagramOrigin:{x:0,y:0},getAttribute:key=>key==='viewBox'?null:'100px',setAttribute(){},querySelector:()=>null,
     querySelectorAll:key=>key==='g[data-cell-id]' ? nodes.slice() : []}
   const graph = {
     model:{root,getRoot:()=>root,getCell:id=>cells.find(c=>c.id===id),getChildCount:c=>c.id==='child' ? 1 : 0},
@@ -534,7 +534,7 @@ test('Windows CLI keeps uncertain and crossing cells and restores the drawing af
     return '<svg viewBox="0 0 100 100"/>'
   }}
   runInNewContext(readFileSync(new URL('../dist/export.js',import.meta.url),'utf8'),
-    {window,Editor:{webpSupported:true},document:{fonts:{}},mxUtils,mxscript(){throw Error('end of test')}})
+    {window,Editor:{webpSupported:true},EditorUi:{getSvgPixelSize:()=>[100,100]},document:{fonts:{}},mxUtils,mxscript(){throw Error('end of test')}})
   window.installExports(ui,assert.fail)
   await assert.rejects(ui.desktopPdf({jobId:0,pdfBatch:{cliSheets:12},to:1,reusePage:true}),/end of test/)
   const all = cells.map(c=>c.id)
@@ -564,6 +564,8 @@ for (const bundle of ['app','viewer-static']) test('CLI SVG reports errors and e
     document:{fonts:{}},mxConstants:{},mxResources:{get:k=>k},
     mxUtils:{bind:(obj,f)=>f.bind(obj),getXml(){serializations++;return '<svg/>'},parseXml(){parses++;return {documentElement:root}}}}
   runInNewContext(app.match(/EditorUi\.prototype\.exportSvg=function[\s\S]*?(?=EditorUi\.prototype\.)/)[0],context)
+  runInNewContext(app.match(/EditorUi\.getSvgPixelSize=function[^}]+};/)[0],context)
+  runInNewContext(script('bridge/export.js'),context)
   runInNewContext(script('bridge/cli.js'),context)
   const run=opts=>window.renderCli(ui,{name:'file.drawio',data:'',format:'svg',...opts},0)
   await run({embed:true,uncompressed:true})
@@ -574,13 +576,16 @@ for (const bundle of ['app','viewer-static']) test('CLI SVG reports errors and e
   await run({embed:true,uncompressed:true,width:200})
   assert.deepEqual(calls,[true,false,true])
   assert.equal(root.width,'200px')
+  root.getAttribute = k=>k==='viewBox'?'0 0 120.5 60.25':null
+  await run({width:241,height:100,scale:3})
+  assert.deepEqual([root.width,root.height],['200px','100px'])
   assert.equal(parses,0)
   // A switch without a div can finish synchronously and invoke the completion twice.
   context.Editor.foreignObjectImages = true
   ui.replaceAlternateContent = (svg,theme,done)=>{done(svg);done(svg)}
   await run({embed:true,uncompressed:true})
   assert.deepEqual(calls,[true,false,true,true])
-  assert.equal(serializations,4)
+  assert.equal(serializations,5)
   graph.getSvg=()=>{throw Error('controlled SVG failure')}
   await assert.rejects(run({}),/controlled SVG failure/)
 })

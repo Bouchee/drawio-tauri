@@ -6,6 +6,22 @@ window.checkExportImages = root => {
   }
 }
 
+// Page numbers are one-based and inclusive in both export entry points.
+window.checkExportRange = (from,to,count) => {
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to || to > count) {
+    throw Error(window.desktopCli ? 'Page out of range: ' + from + '..' + to : mxResources.get('pages') + ': 1–' + count)
+  }
+}
+
+// A requested bounding box overrides the scale without stretching the drawing.
+window.exportScale = ({width,height,scale = 1},w,h) => {
+  const factor = width || height ? Math.min(width ? width/w : Infinity, height ? height/h : Infinity) : scale
+  if (![w,h,factor].every(n => Number.isFinite(n) && n > 0)) {
+    throw Error(mxResources.get('drawingTooLarge'))
+  }
+  return factor
+}
+
 window.installExports = (ui,invoke) => {
   const fail = error => ui.handleError({message: error?.message || String(error)})
 
@@ -331,18 +347,14 @@ window.installExports = (ui,invoke) => {
     }
     await new Promise(resolve => ui.editor.convertImages(root, resolve))
     window.checkExportImages(root)
-    const drawingWidth = parseInt(root.getAttribute('width'))
-    const drawingHeight = parseInt(root.getAttribute('height'))
+    const [drawingWidth,drawingHeight] = EditorUi.getSvgPixelSize(root)
     const width = crop ? drawingWidth : pageWidth
     const height = crop ? drawingHeight : pageHeight
     const units = fit ? Math.max(drawingWidth / (width * cols), drawingHeight / (height * rows)) : 1
     const tileWidth = width * units
     const tileHeight = height * units
-    const factor = options.width || options.height
-      ? Math.min(options.width ? options.width / width : Infinity, options.height ? options.height / height : Infinity)
-      : scale
-    if (!Number.isFinite(factor) || factor <= 0 || !(width > 0 && height > 0) ||
-        cols < 1 || rows < 1 || cols * rows > 500) throw new Error(mxResources.get('drawingTooLarge'))
+    const factor = window.exportScale(options,width,height)
+    if (cols < 1 || rows < 1 || cols * rows > 500) throw new Error(mxResources.get('drawingTooLarge'))
     const notes = [], links = []
     graph.view.states.visit((id, state) => {
       const href = graph.getLinkForCell(state.cell)
@@ -531,9 +543,7 @@ window.installExports = (ui,invoke) => {
     const tabs = ui.getPagesForNode(node)
     const linkPages = options.excludedPages?.length ? tabs.concat(options.excludedPages) : tabs
     const {from = 1, to = tabs.length} = options
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to || to > tabs.length) {
-      throw new Error(mxResources.get('pages') + ': 1–' + tabs.length)
-    }
+    window.checkExportRange(from,to,tabs.length)
     if (from !== 1 || to !== tabs.length) {
       tabs.forEach((tab, index) => {
         if (index < from - 1 || index >= to) tab.node.remove()

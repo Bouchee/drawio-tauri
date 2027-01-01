@@ -46,7 +46,7 @@ window.renderCli = async (ui, job, jobId) => {
   function setRange(count) {
     pageCount = count
     to = job.to ?? (all ? count : from)
-    if (from < 1 || from > to || to > count) throw Error('Page out of range: ' + from + '..' + to)
+    window.checkExportRange(from,to,count)
     if (to > from && ['png','jpg','jpeg'].includes(format)) throw Error('Select one page for raster output')
   }
   if (format === 'html') {
@@ -148,8 +148,6 @@ window.renderCli = async (ui, job, jobId) => {
       pdfBatch:job.pdfBatch, jobId})
   }
 
-  // Fit to the smaller requested dimension without changing the aspect ratio.
-  const fit = (w,h) => Math.min(width ? width/w : Infinity, height ? height/h : Infinity)
   const scale = width || height ? 1 : job.scale ?? 1
   if (format === 'svg') {
     const target = {'new-win':'blank','same-win':'self'}[job.svgLinksTarget]
@@ -160,9 +158,8 @@ window.renderCli = async (ui, job, jobId) => {
     if (width || height) {
       // The combined SVG is complete when exportSvg hands it to the font pass.
       exporter.embedFonts = (root,...args) => {
-        const w = parseFloat(root.getAttribute('width'))
-        const h = parseFloat(root.getAttribute('height'))
-        const factor = fit(w,h)
+        const [w,h] = EditorUi.getSvgPixelSize(root)
+        const factor = window.exportScale(job,w,h)
         root.setAttribute('width', Math.max(1, Math.round(w*factor)) + 'px')
         root.setAttribute('height', Math.max(1, Math.round(h*factor)) + 'px')
         return ui.embedFonts(root,...args)
@@ -184,7 +181,7 @@ window.renderCli = async (ui, job, jobId) => {
   let editor = ui.editor, drawing = graph
   if (canvasWidth == null && (width || height)) {
     // Fit the actual SVG after outlines, cropping and shadows, before the upstream canvas limit.
-    const fitted = (w,h) => fit(w,h) * (1 - Number.EPSILON)
+    const fitted = (w,h) => window.exportScale(job,w,h) * (1 - Number.EPSILON)
     editor = Object.create(ui.editor)
     editor.getMaxCanvasScale = (w,h) => ui.editor.getMaxCanvasScale(w,h,fitted(w,h))
     if (size === 'page') {
