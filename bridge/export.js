@@ -277,7 +277,7 @@ window.installExports = (ui,invoke) => {
     }
   }
 
-  async function render(graph, tab, options, keepOnePage, allowPreview) {
+  async function render(graph, tab, options, keepOnePage, allowPreview, pages) {
     const {crop, scale = 1, border = 0, transparent = false, theme = 'light'} = options
     if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
     await document.fonts.ready
@@ -347,12 +347,14 @@ window.installExports = (ui,invoke) => {
     graph.view.states.visit((id, state) => {
       const href = graph.getLinkForCell(state.cell)
       const text = options.notes && graph.convertValueToNote(state.cell)
-      if (!text && !Graph.isPageLink(href)) return
+      // Resolve against the export snapshot, even if the editor has switched documents.
+      const target = Graph.isPageLink(href) && ui.getPageByLink(href,pages)
+      if (!text && !target) return
       const x = state.x / graph.view.scale - graph.view.translate.x + root.diagramOrigin.x
       const y = state.y / graph.view.scale - graph.view.translate.y + root.diagramOrigin.y
       const bottom = y + state.height / graph.view.scale
       if (text) notes.push({text, x, y:bottom})
-      if (Graph.isPageLink(href)) links.push({target:href.slice(href.indexOf(',') + 1),
+      if (target) links.push({target:target.getId(),
         left:x, top:y, right:x + state.width / graph.view.scale, bottom})
     })
     const labels = pdfLabels(root)
@@ -507,7 +509,7 @@ window.installExports = (ui,invoke) => {
         const pageSize = Object.getOwnPropertyDescriptor(graph, 'getPageSize')
         const bounds = Object.getOwnPropertyDescriptor(view, 'getBackgroundPageBounds')
         try {
-          return {sheets:await render(graph, tab, options, true, allowPreview)}
+          return {sheets:await render(graph, tab, options, true, allowPreview, [tab])}
         } finally {
           // render overrides these methods with paper dimensions specific to this job.
           if (pageSize) Object.defineProperty(graph, 'getPageSize', pageSize)
@@ -527,6 +529,7 @@ window.installExports = (ui,invoke) => {
     // DiagramPage assigns new IDs when absent. The renderer uses the original ID or the no-page key.
     const pageIds = options.extras && Array.from(node.getElementsByTagName('diagram'), page => page.getAttribute('id'))
     const tabs = ui.getPagesForNode(node)
+    const linkPages = options.excludedPages?.length ? tabs.concat(options.excludedPages) : tabs
     const {from = 1, to = tabs.length} = options
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to || to > tabs.length) {
       throw new Error(mxResources.get('pages') + ': 1–' + tabs.length)
@@ -561,7 +564,7 @@ window.installExports = (ui,invoke) => {
       try {
         if (options.extras) window.applyDesktopExportViewState(graph,options.extras,pageIds[i])
         if (options.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
-        sheets.push(...await render(graph, tab, options, i === to - 1 && !sheets.length, allowPreview))
+        sheets.push(...await render(graph, tab, options, i === to - 1 && !sheets.length, allowPreview, linkPages))
       } finally {
         graph.container.remove()
       }

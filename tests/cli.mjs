@@ -195,6 +195,21 @@ try {
   const annotations = doc.getPage(0).node.Annots()
   const target = annotations.lookup(0).lookup(PDFName.of('Dest'))
   assert.equal(target.get(0).toString(),doc.getPage(1).ref.toString())
+  for (const [id,extra,index] of [[' Two ','',1],['unknown','',null],[' Two ',page(' Two '),2]]) {
+    const data=linked.replace('data:page/id,Two','data:page/id,'+id).replace('</mxfile>',extra+'</mxfile>')
+    write('spaces.drawio',data)
+    const pdf=await PDFDocument.load(convert('spaces.drawio','spaces.pdf','-a','--crop'))
+    const links=pdf.getPage(0).node.Annots()
+    if (index == null) assert.equal(links?.size() ?? 0,0)
+    else {
+      assert.equal(links?.size(),1)
+      assert.equal(links.lookup(0).lookup(PDFName.of('Dest')).get(0).toString(),pdf.getPage(index).ref.toString())
+    }
+    if (extra) {
+      const partial=await PDFDocument.load(convert('spaces.drawio','partial.pdf','-g','1..2','--crop'))
+      assert.equal(partial.getPage(0).node.Annots()?.size() ?? 0,0)
+    }
+  }
   const single = await PDFDocument.load(convert('linked.drawio','single.pdf','-p','1','--crop'))
   assert.equal(single.getPage(0).node.Annots()?.size() ?? 0,0)
   assert.match(convert(output,'pdf.xml','-u').toString(), /Visible-Two/)

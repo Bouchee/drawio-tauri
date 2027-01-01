@@ -417,7 +417,7 @@ test('only an unmodified single CLI diagram reuses its graph and restores paper 
   for (const options of [{embed:true},{name:'doc.svg'},{from:1,to:1},{normalize:true}]) {
     await assert.rejects(run(options),/snapshot/)
   }
-  pages.push({node:{firstElementChild:{nodeName:'mxGraphModel'}},remove(){}})
+  pages.push({getAttribute:()=>null,node:{firstElementChild:{nodeName:'mxGraphModel'}},remove(){}})
   await assert.rejects(run(),/snapshot/)
 })
 

@@ -40,6 +40,7 @@ window.renderCli = async (ui, job, jobId) => {
   const all = job.allPages || (format === 'xml' && job.from == null)
   const layers = job.layers ? job.layers.split(',').map(Number) : null
   let pageCount, to
+  const excludedPages = []
   function setRange(count) {
     pageCount = count
     to = job.to ?? (all ? count : from)
@@ -66,6 +67,11 @@ window.renderCli = async (ui, job, jobId) => {
     if (from === 1 && to === pageCount && !layers) return
     for (const [i,page] of Array.from(pages).entries()) {
       if (i < from - 1 || i >= to) {
+        // Preserve exact PDF link targets so trimming cannot redirect a link to a different page.
+        if (format === 'pdf') {
+          const id = page.getAttribute('id')
+          if (id != null) excludedPages.push({getId:()=>id})
+        }
         page.remove()
         node.removeAttribute('pages')
       } else if (layers) {
@@ -135,7 +141,7 @@ window.renderCli = async (ui, job, jobId) => {
     const reusePage = /\.(drawio|dio|xml)$/i.test(name) && (job.allPages ? pageCount > 1 : pageCount === 1) && !job.embed &&
       job.from == null && job.to == null && !layers && !job.allLayersBounds &&
       !job.normalize && !job.layout && size === 'diagram'
-    return ui.desktopPdf({title, reusePage, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
+    return ui.desktopPdf({title, reusePage, excludedPages, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
       width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null,
       pdfBatch:job.pdfBatch, jobId})
   }

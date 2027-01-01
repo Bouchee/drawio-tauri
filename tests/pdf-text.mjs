@@ -159,6 +159,7 @@ async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {
   install(window,PDFLib,{webpSupported:true},mxUtils,{isPageLink:Boolean},viewer.document ?? {fonts:{}},
     {get:key=>key},viewer.Preview,viewer.Rectangle)
   const ui = {
+    getPageByLink:(href,tabs)=>tabs.find(tab=>href==='page,'+tab.getId()),
     desktopPdfBatch:editor?.pdfBatch, desktopPdfSeries:editor?.pdfSeries,
     showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>{viewer.parses?.push('serialize');return xml},
     getXmlFileData:(all,current,plain)=>{viewer.parses?.push(plain?'snapshot':'compressed');return snapshot}, updatePageRoot(){},
