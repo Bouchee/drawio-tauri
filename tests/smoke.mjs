@@ -340,6 +340,7 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
       }
       if (f?.fileHandle?.name === 'config-preferences.drawio') {
         ui.alert = () => {}
+        EditorUi.setStoredLayoutSettings('p1-layout',{spacing:137})
         ui.setSimpleLibraryOn('aws4',true)
         for (const format of ['png','jpeg','webp','svg']) {
           if (!ui.isExportPresetsEnabled(format)) throw Error('missing presets '+format)
@@ -376,6 +377,10 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         return invoke('close_editor')
       }
       if (f?.fileHandle?.name === 'config-restart.drawio') {
+        if (EditorUi.getStoredLayoutSettings('p1-layout')?.spacing !== 137) throw Error('layout options lost on restart')
+        EditorUi.setStoredLayoutSettings('p1-layout',null)
+        if (EditorUi.getStoredLayoutSettings('p1-layout') != null) throw Error('layout options not cleared')
+        await invoke('report',{message:'PASS desktop layout preference restart and clear'})
         if (!ui.isSimpleLibraryOn('aws4')) throw Error('Fusion library selection lost on restart')
         ui.setSimpleLibraryOn('aws4',false)
         for (const format of ['png','jpeg','webp','svg']) {

@@ -57,9 +57,7 @@ mxscript('js/PreConfig.js', function() {
                 Graph.prototype.isTrackpadWheelEvent = () => window.desktopPrecise === true;
             }
             Editor.fusionThemeOffered = true;
-            Editor.isSettingsEnabled = () => true;
             App.initPluginCallback();
-            EditorUi.prototype.isScratchpadEnabled = () => true;
         }
         mxScriptsLoaded = true;
         checkAllLoaded();
