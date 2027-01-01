@@ -92,8 +92,8 @@ try {
     const policy = dir+'/policy.drawio'
     writeFileSync(policy,readFileSync(file))
     process.env.DRAWIO_CONFIG_FILE = dir+'/policy.json'
-    writeFileSync(process.env.DRAWIO_CONFIG_FILE,JSON.stringify({enforced:{enableStoreBkp:true,enableSpellCheck:false,defaultGridSize:17}}))
-    process.env.DRAWIO_CONFIG = JSON.stringify({defaults:{enableSpellCheck:true}})
+    writeFileSync(process.env.DRAWIO_CONFIG_FILE,'\uFEFF'+JSON.stringify({enforced:{enableStoreBkp:true,enableSpellCheck:false,defaultGridSize:17}}))
+    process.env.DRAWIO_CONFIG = '\uFEFF'+JSON.stringify({defaults:{enableSpellCheck:true}})
     checkRun([policy],/PASS desktop policy/,mkdtempSync(resolve(dir,'policy-')))
     delete process.env.DRAWIO_CONFIG
     delete process.env.DRAWIO_CONFIG_FILE
@@ -255,7 +255,7 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         localStorage.setItem('desktop.backup','0')
         const disabled=!backup.isSelected()
         backup.funct()
-        const enabled=backup.isSelected() && window.desktopSetting('desktop.backup',true)
+        const enabled=backup.isSelected() && window.desktopSetting('desktop.backup')
         localStorage.removeItem('desktop.backup')
         const graph=ui.editor.graph
         graph.insertVertex(graph.getDefaultParent(),null,'recent edit',0,0,80,40)

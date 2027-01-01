@@ -449,3 +449,28 @@ test('URL open validates direct XML, extracts wrappers and rejects stale GraphML
   assert.equal(errors.length,3)
   assert.equal(opened.length,3)
 })
+
+test('desktop menus and consumers agree on defaults, overrides and locks', () => {
+  for (const hostname of ['localhost','tauri.localhost']) {
+    const values = new Map(), selected = {}, policy = {}
+    const window = {desktopPolicy:policy,addEventListener(){},installDesktopPreferences(){}}
+    const ui = {menus:{},actions:{get:id=>({setSelectedCallback:fn=>{selected[id]=fn}})}}
+    runInNewContext(script('preferences'),{window,location:{hostname},document:{createElement:()=>({}),head:{appendChild(){}}},
+      localStorage:{getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)}})
+    window.installPreferences(ui,()=>{})
+    for (const [key,action,initial] of [['desktop.backup','autoBkp',true],['desktop.googleFonts','googleFonts',false],
+      ['desktop.spellCheck','spellCheck',hostname==='localhost']]) {
+      const check = expected => {
+        assert.equal(window.desktopSetting(key),expected)
+        assert.equal(selected[action](),expected)
+      }
+      check(initial)
+      policy[key]={value:!initial,locked:false}
+      check(!initial)
+      values.set(key,initial?'1':'0')
+      check(initial)
+      policy[key].locked=true
+      check(!initial)
+    }
+  }
+})

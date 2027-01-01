@@ -64,7 +64,7 @@
               : {data:(await asUrl(new Blob([value]))).split(',')[1]}
           },
           async close() {
-            const modified = await invoke('write_document', {id, ...payload, saveAs, backup:window.desktopSetting('desktop.backup',true)})
+            const modified = await invoke('write_document', {id, ...payload, saveAs, backup:window.desktopSetting('desktop.backup')})
             committed = true
             if (saveAs) {
               saveAs = false

@@ -75,7 +75,7 @@ window.installMac = (ui,invoke) => {
     }
   })
 
-  const spellEnabled = () => window.desktopSetting('desktop.spellCheck',location.hostname !== 'tauri.localhost')
+  const spellEnabled = () => window.desktopSetting('desktop.spellCheck')
   const updateSpellCheck = () => {
     if (graph.cellEditor.textarea) graph.cellEditor.textarea.spellcheck = spellEnabled()
   }
