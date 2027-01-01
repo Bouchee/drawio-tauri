@@ -22,7 +22,11 @@ for (const hostname of ['localhost','tauri.localhost']) {
 }
 const editor = readFileSync(join(dir,'js/app.min.js'),'utf8')
 assert.equal(editor.match(/!window\.desktopCli\)&&[^;]{0,80}\/faq\/math-typesetting"/g)?.length,2)
-assert.equal(editor.match(/window\.desktopCli&&!mxClient\.IS_CHROMEAPP[^;]{0,130}\/print-diagram/g)?.length,2)
+const printStart = editor.lastIndexOf('PrintDialog.prototype.create=')
+const printDialog = editor.slice(printStart,editor.indexOf('this.container=',printStart))
+assert.equal(printDialog.match(/!window\.desktopCli/g)?.length,2,'Notes control and export value')
+assert.equal(printDialog.match(/window\.desktopCli&&!mxClient\.IS_CHROMEAPP/g)?.length,2,'print help')
+assert.equal(printDialog.match(/\/print-diagram/g)?.length,2)
 const initLanguage = editor.match(/window\.mxLanguage=[^;]*\|\|function\(\)\{.*?return \w+\}\(\);/s)?.[0]
 assert(initLanguage?.includes('urlParams.appLang'))
 for (const [saved,expected] of [['','pt'],['zh-tw','zh-tw']]) {
