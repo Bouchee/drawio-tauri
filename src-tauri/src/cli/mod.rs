@@ -26,7 +26,7 @@ pub struct Args {
     /// Open a blank document when no input is given
     #[arg(short = 'c', long, conflicts_with = "export")]
     pub create: bool,
-    /// Desktop interface scale (0.5 to 3)
+    /// Desktop interface scale (0.25 to 5)
     #[arg(short='z', long, value_parser=parse_zoom, conflicts_with="export")]
     pub zoom: Option<f64>,
     #[arg(short = 'r', long)]
@@ -147,8 +147,8 @@ pub fn mark(stage: &str) {
 fn parse_zoom(raw: &str) -> Result<f64, String> {
     raw.parse::<f64>()
         .ok()
-        .filter(|v| (0.5..=3.).contains(v))
-        .ok_or_else(|| "Expected a zoom factor between 0.5 and 3".into())
+        .filter(|v| crate::platform::INTERFACE_ZOOM.contains(v))
+        .ok_or_else(|| "Expected a zoom factor between 0.25 and 5".into())
 }
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
