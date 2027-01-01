@@ -361,6 +361,7 @@ test('desktopLive issues revisions on demand and loses undo ownership after a us
     'util/mxUndoableEdit','util/mxPoint','util/mxRectangle','model/mxGeometry','model/mxCell','model/mxGraphModel']) {
     load('drawio/src/main/webapp/mxgraph/src/'+name)
   }
+  load('bridge/document-save')
   load('bridge/live')
   const {window,mxEvent,mxGraphModel,mxUndoManager,mxCell} = context
   const model = new mxGraphModel(), undoManager = new mxUndoManager()
@@ -370,7 +371,7 @@ test('desktopLive issues revisions on demand and loses undo ownership after a us
     isEditing:()=>false,isEnabled:()=>true,isCellLocked:()=>false,
     insertVertex:(parent,id,label)=>model.add(parent,new mxCell(label))
   }
-  const file = {getTitle:()=>'example',isModified:()=>true}
+  const file = {getTitle:()=>'example',isModified:()=>true,isEditable:()=>true}
   window.installLive({editor:{graph,undoManager},getCurrentFile:()=>file},()=>true,()=>false)
   const read = () => window.desktopLive('get_active_document',{}).revision
   const insert = revision => window.desktopLive('insert_cells',{revision,cells:[{x:0,y:0,label:'A'}]},Date.now()+3500)

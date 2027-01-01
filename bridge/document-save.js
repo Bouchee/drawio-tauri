@@ -1,3 +1,6 @@
+// Window locks disable the graph, but users must still be able to save a lock they just set.
+window.desktopCanEdit = (ui,file) => !!file && file === ui.getCurrentFile() && file.isEditable()
+
 // LocalFile serializes using its current title and handle, including for PNG and PDF.
 window.installDocumentSave = (ui, drafts) => {
   // LocalFile.saveFile calls saveDraft even when the browser timer is off.
@@ -55,7 +58,7 @@ window.installDocumentSave = (ui, drafts) => {
       if (!saveAs && !file.invalidFileHandle && file.fileHandle?.queryPermission) {
         const permission = await file.fileHandle.queryPermission({mode:'readwrite'})
         if (!current()) return false
-        if (permission !== 'granted') {
+        if (!window.desktopCanEdit(ui,file) || permission !== 'granted') {
           saveAs = await new Promise(resolve => ui.confirm(mxResources.get('errorSavingFileReadOnlyMode'),
             () => resolve(true), () => resolve(false), mxResources.get('saveAs'), mxResources.get('cancel'),
             null, () => setTimeout(() => resolve(false), 0)))

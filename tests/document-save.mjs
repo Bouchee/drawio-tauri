@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 globalThis.window = {}
 globalThis.document = {}
-globalThis.LocalFile = class {}
+globalThis.LocalFile = class {isEditable(){return this.editable !== false}}
 globalThis.Editor = {addRetryToError() {}}
 globalThis.App = {MODE_DEVICE:'device'}
 globalThis.mxResources = {get:key=>key}
@@ -98,12 +98,12 @@ test('manual save waits for autosave and checks the active document',async () =>
 })
 
 test('Read-only Save offers Save As without changing the original on cancellation',async () => {
-  for (const accept of [false,true,null]) {
+  for (const [editable,permission] of [[true,'denied'],[false,'granted']]) for (const accept of [false,true,null]) {
     const original = {queryPermission:async ({mode}) => {
       assert.equal(mode,'readwrite')
-      return 'denied'
+      return permission
     }}
-    const file = Object.assign(new LocalFile(),{fileHandle:original,getTitle:()=>'original.drawio',isModified:()=>true})
+    const file = Object.assign(new LocalFile(),{editable,fileHandle:original,getTitle:()=>'original.drawio',isModified:()=>true})
     let picked = false
     window.showSaveFilePicker = async () => { picked = true; throw new DOMException('Cancelled','AbortError') }
     const ui = {

@@ -167,7 +167,7 @@ window.installMenu = (ui,invoke) => {
       const file = ui.getCurrentFile()
       const cell = graph.cellEditor.editingCell
       const id = token
-      const live = () => id === token && !ui.dialog && file && file === ui.getCurrentFile() && file.isEditable() &&
+      const live = () => id === token && !ui.dialog && window.desktopCanEdit(ui,file) &&
         graph.isEnabled() && graph.isEditing() && cell === graph.cellEditor.editingCell &&
         graph.cellEditor.isContentEditing() && graph.cellEditor.textarea?.contains(image) &&
         image.isConnected && image.isContentEditable && image.src === src && (image.currentSrc || src) === src
@@ -202,14 +202,15 @@ window.installMenu = (ui,invoke) => {
 
   // Cocoa can dispatch a menu click without the Meta keydown that arms draw.io's clipboard element.
   const canvas = () => !ui.dialog && !editingText() && graph.isEnabled() && !graph.isMouseDown
-  const writable = () => canvas() && ui.getCurrentFile()?.isEditable() && !graph.isCellLocked(graph.getDefaultParent())
+  const writable = (file=ui.getCurrentFile()) => canvas() && window.desktopCanEdit(ui,file) && !graph.isCellLocked(graph.getDefaultParent())
+  const canCut = cells => cells.every(cell => !graph.isCellLocked(cell) && graph.isCellDeletable(cell))
   const editTarget = () => {
     const file = ui.getCurrentFile()
     const page = ui.currentPage
     const layer = graph.getDefaultParent()
     const focused = document.hasFocus()
-    return () => file === ui.getCurrentFile() && page === ui.currentPage && layer === graph.getDefaultParent() &&
-      (!focused || document.hasFocus()) && writable()
+    return () => page === ui.currentPage && layer === graph.getDefaultParent() &&
+      (!focused || document.hasFocus()) && writable(file)
   }
   const remember = (cells,xml,cut) => {
     mxClipboard.copy(graph,cells)
@@ -227,10 +228,10 @@ window.installMenu = (ui,invoke) => {
     const invalidate = () => { changed = true }
     try {
       const {cells,xml} = window.desktopMenus.encodeSelection(graph,true)
-      if (!cells.length) return
+      if (!cells.length || !canCut(cells)) return
       model.addListener(mxEvent.CHANGE,invalidate)
       await navigator.clipboard.writeText(xml)
-      if (!changed && model === graph.model && live()) remember(cells,xml,true)
+      if (!changed && model === graph.model && live() && canCut(cells)) remember(cells,xml,true)
     } catch (error) { ui.handleError(error) }
     finally { model.removeListener(invalidate) }
   }
@@ -248,7 +249,7 @@ window.installMenu = (ui,invoke) => {
       if (cut && !writable()) return
       try {
         const {cells,xml} = window.desktopMenus.encodeSelection(graph,cut)
-        if (!cells.length) return
+        if (!cells.length || (cut && !canCut(cells))) return
         event.clipboardData.setData('text/plain', xml)
         event.preventDefault()
         remember(cells,xml,cut)

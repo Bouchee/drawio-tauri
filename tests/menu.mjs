@@ -262,6 +262,27 @@ export async function testMenu(ui, invoke) {
         writeText: async () => { throw Error('test refusal') }
       }})
       ui.handleError = error => { refused = error.message === 'test refusal' }
+      const file = ui.getCurrentFile()
+      const editable = file.editable
+      const style = graph.model.getStyle(cell)
+      try {
+        // Permission can change before the descriptor event disables the graph.
+        file.editable = false
+        check(graph.isEnabled() && !file.isEditable(), 'stale enabled canvas')
+        await window.checkLiveBusy('read-only file')
+        await ui.actions.get('cut').funct()
+        const copy = new DataTransfer()
+        check(send('copy',copy) && copy.getData('text/plain').includes(label), 'read-only copy')
+        send('paste',copy)
+        check(!refused && graph.getChildVertices(layer).length === 1, 'read-only clipboard')
+        file.editable = editable
+        graph.setCellStyles('deletable','0',[cell])
+        await ui.actions.get('cut').funct()
+        check(!refused && graph.model.contains(cell), 'non-deletable cut')
+      } finally {
+        file.editable = editable
+        graph.model.setStyle(cell,style)
+      }
       await ui.actions.get('cut').funct()
       check(refused && graph.model.contains(cell), 'refused cut keeps the selection')
       let finish

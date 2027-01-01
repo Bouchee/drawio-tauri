@@ -91,7 +91,8 @@ window.installLive = (ui, ready, busy) => {
         }))
       } else if (name !== 'get_active_document') {
         if (!revision || args.revision !== revision) throw Error('Canvas changed. Read the target again.')
-        if (Date.now()>expires || busy() || editing || graph.isMouseDown || !graph.isEnabled() || ui.dialogs?.length ||
+        if (Date.now()>expires || busy() || editing || graph.isMouseDown || !graph.isEnabled() ||
+            !window.desktopCanEdit(ui,file) || ui.dialogs?.length ||
             file.savingFile || file.inConflictState || model.updateLevel) throw Error('Editor busy or read-only')
         if (name === 'undo') {
           keys(args,['revision'])
