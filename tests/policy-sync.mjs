@@ -408,3 +408,44 @@ test('URL libraries parse once, preserve icon titles and tags, and reject non-ar
   assert.deepEqual(errors,['notALibraryFile'])
   assert.deepEqual({parsed,decoded},{parsed:3,decoded:3})
 })
+
+test('URL open validates direct XML, extracts wrappers and rejects stale GraphML conversions', async () => {
+  const window = {}, opened = [], errors = []
+  let current = {}, serialized = 0, parsed = 0, input, switched = false
+  const ui = {
+    getCurrentFile:()=>current, handleError:e=>errors.push(e.message), openLocalFile:(...args)=>opened.push(args),
+    importGraphML(xml,done) {
+      if (switched) current = {}
+      done('<mxfile><diagram/></mxfile>')
+    }
+  }
+  const model = {nodeName:'mxfile',getElementsByTagName:()=>[{}]}
+  const roots = new Map([
+    ['<?xml version="1.0"?><mxfile/>',model],['<svg/>',{nodeName:'svg'}],
+    ['<graphml/>',{nodeName:'graphml',children:[{nodeName:'graph'}]}],
+    ['<mxfile><diagram/></mxfile>',model],['damaged',{...model,error:true}]
+  ])
+  runInNewContext(script('import'),{
+    window, URL, File, Blob, mxClient:{},EditorUi:{isVisioFilename:()=>false},mxResources:{get:key=>key},
+    Editor:{extractGraphModel:root=>root?.nodeName==='svg'?model:root?.nodeName==='mxfile'?root:null,
+      extractParserError:root=>root?.error?'damaged':null},
+    mxUtils:{parseXml(xml){parsed++;return {documentElement:roots.get(xml)}},getXml(){serialized++;return '<mxfile/>'}}
+  })
+  window.installUrlImport(ui,null,async()=>input)
+  const open = xml=>{input=xml; return ui.desktopUrlImport('openFrom','https://example.invalid/sample.xml')}
+  await open('<?xml version="1.0"?><mxfile/>')
+  assert.deepEqual({parsed,serialized},{parsed:1,serialized:0})
+  assert.deepEqual(opened[0],[input,'sample.xml',true])
+  await open('<svg/>')
+  assert.equal(serialized,1)
+  assert.deepEqual(opened[1],['<mxfile/>','sample.xml',true])
+  await open('<graphml/>')
+  assert.deepEqual(opened[2],['<mxfile><diagram/></mxfile>','sample.drawio',true])
+  switched = true
+  await open('<graphml/>')
+  assert.equal(errors[0],'fileChanged')
+  await open('damaged')
+  await open('invalid')
+  assert.equal(errors.length,3)
+  assert.equal(opened.length,3)
+})

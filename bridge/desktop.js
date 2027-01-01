@@ -478,7 +478,7 @@
               throw e
             })
           }
-          const next = draftChoice?.file || await readSelection(selected)
+          let next = draftChoice?.file || await readSelection(selected)
           const data = ui.validateFileData(next.getData())
           // The normal window loader also recognizes foreign content such as GraphML in .xml files.
           if (open.canReuse && !draftChoice && !/^\s*(?:<\?xml[^>]*>\s*)?<(?:mxfile|mxGraphModel|mxlibrary)\b/.test(data)) {
@@ -496,14 +496,20 @@
             return
           }
           // Decode all pages before detaching the current document or clearing its draft.
+          let root
           try {
-            const root = data && mxUtils.parseXml(data).documentElement
+            root = data && mxUtils.parseXml(data).documentElement
+            if (!draftChoice && root?.nodeName === 'graphml') {
+              const result = await window.diagramImport.graphML(ui,root,data,selected.name)
+              next = new LocalFile(ui,result.data,result.title,true)
+              root = result.model
+            }
             // WebKit can return complete pages alongside a parsererror for a damaged tail.
             if (!root || Editor.extractParserError(root) != null || !ui.getPagesForNode(root).length) {
               throw Error(mxResources.get('notADiagramFile'))
             }
           } catch (error) {
-            if (draftChoice || !next.fileHandle) throw error
+            if (draftChoice || !next.fileHandle || root?.nodeName === 'graphml') throw error
             recovery = await recoverSelection(next,data,error)
             if (!recovery) return
           }
