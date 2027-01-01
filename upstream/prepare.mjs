@@ -48,10 +48,13 @@ const entries = {
   'cli.html':['preferences.js',...formats,'cli.js','desktop.js']
 }
 for (const name of new Set(Object.values(entries).flat())) {
-  if (['company.js','menu.js','export.js','cli.js'].includes(name)) continue
+  if (['company.js','menu.js','export.js','cli.js','live.js'].includes(name)) continue
   const file = name === 'mac.js' ? 'environment.js' : name
   cpSync('bridge/'+file, out+'/'+name)
 }
+const edits = JSON.parse(readFileSync('src-tauri/src/live/edits.json','utf8'))
+writeFileSync(out+'/live.js',readFileSync('bridge/live.js','utf8')
+  .replace('/* live edits */ {}',()=>JSON.stringify(edits)))
 const pdf = 'node_modules/@cantoo/pdf-lib'
 cpSync(pdf+'/dist/pdf-lib.min.js',out+'/pdf-lib.min.js')
 cpSync(pdf+'/LICENSE.md',out+'/pdf-lib.LICENSE.md')

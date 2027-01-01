@@ -791,6 +791,20 @@ fn editor(c: &mut Client, tmp: &Path, bin: &Path) {
         }
         assert_eq!(&current(c)["revision"], rev);
         c.bad("undo", json!({"revision":rev}));
+        for cells in [
+            vec![
+                json!({"x":1,"y":2,"label":"safe"}),
+                json!({"x":100001,"y":0,"label":"reject"}),
+            ],
+            vec![json!({"x":1,"y":2,"label":"excess"}); 101],
+        ] {
+            c.bad(insert, json!({"revision":rev,"cells":cells}));
+        }
+        c.bad(
+            connect,
+            json!({"revision":rev,"source":"a","target":"b","label":"x".repeat(4097)}),
+        );
+        c.bad(update, json!({"revision":rev,"cells":[{"id":"a"}]}));
         c.bad(
             update,
             json!({"revision":rev,"cells":[{"id":"a","label":"bad"},{"id":"missing","x":1}]}),

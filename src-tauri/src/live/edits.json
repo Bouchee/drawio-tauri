@@ -1,0 +1,35 @@
+{
+  "fields": {
+    "revision": {"type":"string","minLength":1},
+    "id": {"type":"string"},
+    "label": {"type":"string","maxLength":4096,"pattern":"^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]*$","description":"Plain text. The editor measures the limit in UTF-16 code units."},
+    "position": {"type":"number","minimum":-100000,"maximum":100000},
+    "size": {"type":"number","minimum":1,"maximum":100000},
+    "color": {"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},
+    "cells": {"type":"array","minItems":1,"maxItems":100}
+  },
+  "cell": {"label":"label","x":"position","y":"position","width":"size","height":"size","fill":"color","stroke":"color"},
+  "operations": {
+    "insert_cells": {
+      "description":"Insert rectangles on the active layer. Coordinates are diagram units.",
+      "args":{"revision":"revision","cells":"cells"},
+      "required":["revision","cells"],
+      "cellRequired":["x","y","label"]
+    },
+    "update_cells": {
+      "description":"Edit each vertex ID at most once. Supply at least one change per vertex. Positions are relative to the parent.",
+      "args":{"revision":"revision","cells":"cells"},
+      "required":["revision","cells"],
+      "cellExtra":{"id":"id"},"cellRequired":["id"],"minProperties":2
+    },
+    "connect_cells": {
+      "description":"Connect two distinct live vertices by ID with an orthogonal arrow.",
+      "args":{"revision":"revision","source":"id","target":"id","label":"label"},
+      "required":["revision","source","target"]
+    },
+    "undo": {
+      "description":"Undo only the latest MCP edit on the same canvas, if still on top.",
+      "args":{"revision":"revision"},"required":["revision"]
+    }
+  }
+}

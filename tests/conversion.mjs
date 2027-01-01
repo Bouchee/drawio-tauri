@@ -362,7 +362,7 @@ test('desktopLive issues revisions on demand and loses undo ownership after a us
     load('drawio/src/main/webapp/mxgraph/src/'+name)
   }
   load('bridge/document-save')
-  load('bridge/live')
+  load('dist/live')
   const {window,mxEvent,mxGraphModel,mxUndoManager,mxCell} = context
   const model = new mxGraphModel(), undoManager = new mxUndoManager()
   model.addListener(mxEvent.UNDO,(_,event)=>undoManager.undoableEditHappened(event.getProperty('edit')))
@@ -401,6 +401,19 @@ test('desktopLive issues revisions on demand and loses undo ownership after a us
   undoManager.undo()
   assert.match(undo(read()).error,/No current MCP edit/)
   assert.equal(model.getCell(cell.id).value,'A')
+
+  const revision=read(), history=undoManager.indexOfNextAdd
+  const valid={x:-100000,y:100000,width:1,height:100000,label:'A'.repeat(4096)}
+  const batch=cells=>window.desktopLive('insert_cells',{revision:read(),cells},Date.now()+3500)
+  for (const invalid of [{x:-100001},{y:100001},{width:0},{height:100001},{y:NaN},
+    {label:'A'.repeat(4097)},{label:'\0'},{stroke:'#xyz'},{fill:123},{id:'illegal'}]) {
+    assert(batch([valid,{...valid,...invalid}]).error)
+  }
+  for(const cells of [[],Array(101).fill(valid),[{x:1,y:2}]]) assert(batch(cells).error)
+  assert.equal(read(),revision)
+  assert.equal(undoManager.indexOfNextAdd,history)
+  assert.equal(batch([valid]).ids.length,1)
+  assert.equal(batch(Array(100).fill({...valid,label:'short'})).ids.length,100)
 })
 
 test('only an unmodified single CLI diagram reuses its graph and restores paper settings on failure', async () => {
