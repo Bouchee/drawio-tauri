@@ -230,6 +230,10 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
   }
   const ready=window.desktopReady
   window.desktopReady=ui=>{
+    // A real focus after the initial read refreshes history independently of fileLoaded.
+    let focuses = 0
+    window.addEventListener('focus',()=>{ if (window.recentReads) focuses++ })
+    const startupReads = () => (window.recentReads || 0) - focuses
     ready(ui)
     if(window.desktopCli) return
     const invoke=window.__TAURI__.core.invoke
@@ -250,7 +254,11 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
     setTimeout(async()=>{
       const f=ui.getCurrentFile()
       if (f?.fileHandle?.name === 'recent-save.drawio') {
-        const reads=window.recentReads
+        const reads=startupReads()
+        const initialFocuses=focuses
+        const beforeFocus=window.recentReads
+        window.dispatchEvent(new Event('focus'))
+        if (window.recentReads!==beforeFocus+1) throw Error('focus must refresh history once')
         const backup=ui.actions.get('autoBkp')
         localStorage.setItem('desktop.backup','0')
         const disabled=!backup.isSelected()
@@ -271,13 +279,13 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         }
         const saved=await ui.saveFile(true)
         const paths=await invoke('recent_files')
-        await invoke('report',{message:'recent test '+JSON.stringify({reads,disabled,enabled,browserWrites,saved,paths})})
+        await invoke('report',{message:'recent test '+JSON.stringify({reads,initialFocuses,disabled,enabled,browserWrites,saved,paths})})
         if (reads===1 && disabled && enabled && !browserWrites && saved && paths[0]===target.path)
           await invoke('report',{message:'PASS recent save'})
         return invoke('close_editor')
       }
       if (denied) {
-        if (window.recentReads!==1) throw Error('missing startup history')
+        if (startupReads()!==1) throw Error('startup history '+window.recentReads+' focus '+focuses)
         if (loads.join()!=='blank' || !f || f.fileHandle || !ui.editor.graph.isEnabled()) throw Error('startup fallback '+loads)
         ui.openLocalFile(ui.emptyDiagramXml,'retry.drawio',true)
         if (ui.getCurrentFile()?.getTitle()!=='retry.drawio') throw Error('retry after failed startup')
@@ -679,7 +687,7 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         return
       }
       if(f && !f.fileHandle) {
-        if (window.recentReads!==1) throw Error('blank startup history '+window.recentReads)
+        if (startupReads()!==1) throw Error('blank startup history '+window.recentReads+' focus '+focuses)
         let calls=0, cancel, ended=false
         window.showSaveFilePicker = () => new Promise((resolve,reject) => {
           calls++
