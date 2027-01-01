@@ -114,9 +114,35 @@ export async function testSync(ui, invoke) {
     rejected = false
     try { await write(file().fileHandle.id, 'stale') } catch { rejected = true }
     check(rejected, 'stale save refused')
+    const merging = file()
+    const diff = ui.diffPages
+    const shadow = merging.getShadowPages()
+    const sync = merging.synchronizeFile
+    const ownSync = Object.hasOwn(merging,'synchronizeFile')
+    merging.synchronizeFile = () => { throw Error('injected sync failure') }
+    try { await merge() }
+    finally {
+      if (ownSync) merging.synchronizeFile = sync
+      else delete merging.synchronizeFile
+    }
+    check(error?.includes('injected sync failure') && ui.diffPages === diff &&
+      merging.fileHandle === localHandle && cell('b').value === 'B', 'failed merge changed state')
+    error = null
     // A draft opened read-only can become writable before the next sync.
-    file().setEditable(false)
-    await merge()
+    merging.setEditable(false)
+    let passes = 0
+    const ownDiff = Object.hasOwn(ui,'diffPages')
+    const count = ui.diffPages = function(...args) {
+      if (args[0] === shadow && args.length === 2) passes++
+      return diff.apply(this,args)
+    }
+    try {
+      await merge()
+      check(ui.diffPages === count && passes === 2, 'merge diff passes: '+passes)
+    } finally {
+      if (ownDiff) ui.diffPages = diff
+      else delete ui.diffPages
+    }
     check(file().isEditable() && graph.isEnabled(), 'merged file adopts current permissions')
     check(!error && file().isModified() && cell('a').value === 'Local' &&
       cell('b').value === 'Remote', 'disjoint changes merged '+error)
