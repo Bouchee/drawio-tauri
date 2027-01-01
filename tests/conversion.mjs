@@ -442,11 +442,11 @@ test('only an unmodified single CLI diagram reuses its graph and restores paper 
 test('a full editor takes the preloaded viewer job only once, then reads the next job', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')
-  const requests = [], completed = []
+  const requests = [], completed = [], decoded = []
   const invoke = async (command,{jobId,data}) => {
     if (command === 'cli_job') {
       requests.push(jobId)
-      return {data:'YQ==',name:jobId+'.drawio'}
+      return {data:btoa('input'+jobId),name:jobId+'.drawio',format:'xml'}
     }
     assert.equal(command,'cli_done')
     completed.push([jobId,data])
@@ -454,19 +454,28 @@ test('a full editor takes the preloaded viewer job only once, then reads the nex
   }
   const window = {
     desktopCli:true,cliViewer:true,cliSvg:true,cliJobId:0,addEventListener(){},
-    __TAURI__:{core:{invoke}},renderCli:async (_,job)=>job.name
+    __TAURI__:{core:{invoke}},diagramImport:{foreign:()=>false},transformDiagram(){}
   }
   const DOMParser = class {
     parseFromString(){ return {documentElement:{getElementsByTagName:key=>key==='diagram' ? [{},{}] : []}} }
   }
-  const context = {window,DOMParser,TextDecoder,Uint8Array,atob}
-  for (const path of ['bridge/desktop.js','upstream/patches/viewer.js']) {
+  class Decoder extends TextDecoder {
+    decode(bytes){const value=super.decode(bytes);decoded.push(value);return value}
+  }
+  const context = {window,DOMParser,TextDecoder:Decoder,TextEncoder,Uint8Array,atob,Editor:{}}
+  const ui={editor:{graph:{},resetGraph(){},extractGraphModel:n=>n},
+    setFileData(data){this.data=data;this.editor.extractGraphModel({nodeName:'mxGraphModel'},true)},
+    getFileData(){return this.data}}
+  context.EditorUi={readEmbedBlob:(blob,mode,done)=>blob.text().then(text=>done('data:,'+text))}
+  context.Blob=Blob
+  for (const path of ['bridge/cli.js','bridge/desktop.js','upstream/patches/viewer.js']) {
     runInNewContext(readFileSync(new URL('../'+path,import.meta.url),'utf8'),context)
   }
-  await context.startViewer(()=>window.desktopReady({}))
+  await context.startViewer(()=>window.desktopReady(ui))
   await new Promise(resolve=>setImmediate(resolve))
   assert.deepEqual(requests,[0,3])
-  assert.deepEqual(completed,[[0,'0.drawio'],[3,'3.drawio']])
+  assert.deepEqual(completed,[[0,'input0'],[3,'input3']])
+  assert.deepEqual(decoded,['input0','input3'])
 })
 
 test('CLI viewer rejects unsupported shapes, fonts and multiple pages before rendering', async () => {

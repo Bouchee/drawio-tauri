@@ -4,6 +4,9 @@ window.canReuseCli = ui => {
   return !isolated(ui.editor.graph) && !ui.pages?.some(page => isolated(page.viewState))
 }
 
+const decodeCliBytes = base64 => Uint8Array.fromBase64?.(base64) ?? Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+window.decodeCliText = data => new TextDecoder('utf-8',{fatal:true}).decode(decodeCliBytes(data))
+
 window.renderCli = async (ui, job, jobId) => {
   const trace = key => { if (window.cliProfile) window.cliProfile[key]=Date.now() }
   trace("received")
@@ -16,15 +19,14 @@ window.renderCli = async (ui, job, jobId) => {
   // Never fit a diagram to the empty viewport of a headless editor.
   Editor.fitDiagramOnPage = false
   const encode = text => new TextEncoder().encode(text)
-  const decode = base64 => Uint8Array.fromBase64?.(base64) ?? Uint8Array.from(atob(base64), c => c.charCodeAt(0))
 
   async function readDiagram() {
     if (/\.png$/i.test(name)) return ui.extractGraphModelFromPng('data:image/png;base64,' + data)
     if (/\.pdf$/i.test(name)) return window.diagramImport.pdf('data:application/pdf;base64,' + data)
     if (window.diagramImport.foreign(name)) {
-      return window.diagramImport.convert(ui,new File([decode(data)],name),name,job.mermaidImage)
+      return window.diagramImport.convert(ui,new File([decodeCliBytes(data)],name),name,job.mermaidImage)
     }
-    const text = new TextDecoder('utf-8', {fatal:true}).decode(decode(data))
+    const text = job.decodedXml ?? window.decodeCliText(data)
     if (/\.csv$/i.test(name)) {
       // CSV inserts into the open graph, so clear the previous batch item first.
       ui.setFileData(ui.emptyDiagramXml)
