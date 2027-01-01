@@ -215,7 +215,10 @@ function restoreSearchText(pdf, labels) {
     if (!(stream instanceof PDFLib.PDFRawStream)) continue
     const bytes = PDFLib.decodePDFRawStream(stream).decode()
     const data = PDFLib.arrayAsString(bytes)
-    if (/\bBI\b|\/ActualText\b/.test(data)) return
+    if (/\bBI\b/.test(data)) return
+    // WebView2 supplies ActualText on live pages. Preserve its spans and
+    // repair only unambiguous font mappings for readers that ignore them.
+    if (/\/ActualText\b/.test(data)) return restoreUnicode(pdf, page, runs, original, labels)
     const objects = Array.from(data.matchAll(/(?<!\S)BT(?=\s)[\s\S]*?\sET(?!\S)/g))
     if (!objects.length) continue
     const ops = PDFLib.parseContentStream(bytes)

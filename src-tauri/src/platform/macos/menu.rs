@@ -57,6 +57,7 @@ struct Bar {
     menus: Vec<Entry>,
     labels: Labels,
     blocked: bool,
+    settings_enabled: bool,
 }
 
 // app-menu.js normalizes shortcuts before IPC. Accept only its Command combinations.
@@ -221,7 +222,7 @@ impl Bar {
                 app,
                 "settings",
                 self.label("settings", "Settings…"),
-                !self.blocked,
+                !self.blocked && self.settings_enabled,
                 Some("Cmd+Comma"),
             )?)
             .separator()
@@ -296,6 +297,7 @@ pub fn update_menu(
     menus: Vec<Entry>,
     labels: Labels,
     blocked: bool,
+    settings_enabled: bool,
 ) -> Result<(), String> {
     if !valid_entries(&menus, "", &mut HashSet::new()) {
         return Err("Invalid editor menu".into());
@@ -306,6 +308,7 @@ pub fn update_menu(
         menus,
         labels,
         blocked,
+        settings_enabled,
     };
     if !window.is_focused().map_err(|e| e.to_string())? {
         #[cfg(debug_assertions)]
@@ -400,7 +403,7 @@ pub fn dispatch(app: &AppHandle, event: MenuEvent) {
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 #[tauri::command]
-pub fn test_menu_key(window: tauri::WebviewWindow, settings: bool) -> Result<(), String> {
+pub fn test_menu_key(window: tauri::WebviewWindow, settings: bool) -> Result<bool, String> {
     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
     use objc2_foundation::{NSPoint, NSString};
     if std::env::var("DRAWIO_SMOKE_TEST").as_deref() != Ok("1") {
@@ -438,10 +441,20 @@ pub fn test_menu_key(window: tauri::WebviewWindow, settings: bool) -> Result<(),
     let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.0,number,None,&key,&key,false,if settings {43} else {0}).ok_or("No key event")?;
     let menu = app.mainMenu().ok_or("Missing menu")?;
-    if !menu.performKeyEquivalent(&event) {
+    let enabled = !settings
+        || menu
+            .itemAtIndex(0)
+            .and_then(|item| item.submenu())
+            .ok_or("Missing application menu")?
+            .itemArray()
+            .iter()
+            .find(|item| item.keyEquivalent() == key)
+            .ok_or("Missing Settings shortcut")?
+            .isEnabled();
+    if !menu.performKeyEquivalent(&event) && enabled {
         return Err("Missing menu shortcut".into());
     }
-    Ok(())
+    Ok(enabled)
 }
 
 // Smoke tests exchange data through a private AppKit pasteboard; never touch the user's clipboard.

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {replace} from './helpers.mjs'
+import {readFileSync,writeFileSync} from 'node:fs'
 
 // A second Fusion layout can move the edge after WebKit has already clamped the scroll.
 function patchScroll(code) {
@@ -25,97 +25,107 @@ function patchScroll(code) {
   return code
 }
 
-export function patchEditor(out) {
-  const editor = out+'/js/app.min.js'
+// Check each upstream assumption in memory before writing either large bundle.
+function patchBundle(path, patch) {
+  let code = readFileSync(path,'utf8')
+  patch((pattern,replacement,count) => {
+    if (count == null) assert.match(code,pattern,path)
+    else assert.equal(code.match(pattern)?.length,count,'Review '+path+' '+pattern)
+    code = code.replace(pattern,replacement)
+  })
+  writeFileSync(path,code)
+}
+
+function patchSharedMenus(replace, count) {
+  // These paired checks guard preferences and scratchpad. Never enable browser document storage.
+  replace(/isLocalStorage\|\|mxClient\.IS_CHROMEAPP|mxClient\.IS_CHROMEAPP\|\|isLocalStorage/g,
+    'Editor.isSettingsEnabled()',count)
+  replace(/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItems?\(\w+,\[?"plugins")/g,
+    '!window.desktopCli',1)
+  replace(/(\w+)\.insertTemplateEnabled&&\s*!\1\.isOffline\(\)(?=&&\s*(?:\1\.menus|this)\.add(?:MenuItems|SimpleMenuHint)\()/g,'$1.insertTemplateEnabled')
+}
+
+function patchApp(replace) {
   // Keep the original listener identity and order, including selection and text editing events.
   let format = 0
-  replace(editor, /(Format\.prototype\.init=function\(\)\{var [^;]+,([\w$]+)=[\w$]+\.graph;this\.update=mxUtils\.bind\(this,function\(([\w$]+),([\w$]+)\)\{)this\.refresh\(\)/g,
+  replace(/(Format\.prototype\.init=function\(\)\{var [^;]+,([\w$]+)=[\w$]+\.graph;this\.update=mxUtils\.bind\(this,function\(([\w$]+),([\w$]+)\)\{)this\.refresh\(\)/g,
     (_, start, graph, sender, event) => {
       assert.equal(++format,1,'Duplicate format update handler')
       return start+'if ('+sender+'!=='+graph+'.model||!'+graph+'.desktopKeepFormat?.('+event+'))this.refresh()'
     })
   // Check the rendered labels before the upstream change listener hides the canvas.
   let math = 0
-  replace(editor, /(function\(([\w$]+),([\w$]+)\)\{if\(null!=this\.graph\.container&&this\.graph\.mathEnabled\))(Editor\.mathOutputSize&&\(this\.graph\.container\.style\.visibility="hidden"\),Editor\.MathJaxRender\(this\.graph\.container\))/g,
+  replace(/(function\(([\w$]+),([\w$]+)\)\{if\(null!=this\.graph\.container&&this\.graph\.mathEnabled\))(Editor\.mathOutputSize&&\(this\.graph\.container\.style\.visibility="hidden"\),Editor\.MathJaxRender\(this\.graph\.container\))/g,
     (_, start, source, event, render) => {
       assert.equal(++math,1,'Duplicate math refresh handler')
       return start+'this.graph.desktopMathCurrent?.('+source+','+event+')||('+render+')'
     })
   // exportImage receives the converted SVG alongside the canvas. Fail inside its save error handler.
-  let imageExport = 0
-  replace(editor, /this\.editor\.exportToCanvas\(mxUtils\.bind\(this,function\([\w$]+\)\{if\(![\w$]+\)\{[\w$]+\|\|this\.spinner\.stop\(\);try\{/g, start => {
-    assert.equal(++imageExport,1,'Duplicate image export callback')
-    return start+'window.checkExportImages(arguments[1]);'
-  })
+  replace(/this\.editor\.exportToCanvas\(mxUtils\.bind\(this,function\([\w$]+\)\{if\(![\w$]+\)\{[\w$]+\|\|this\.spinner\.stop\(\);try\{/g,
+    '$&window.checkExportImages(arguments[1]);',1)
   // Defer only App.start's default document while the native host opens a file.
-  let startup = 0
-  replace(editor, /(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g, create => {
-    assert.equal(++startup,1,'Duplicate startup document')
-    return 'window.desktopOpenPending?(window.desktopOpenPending=false,void(this.desktopBlank=()=>'+create+')):'+create
-  })
+  replace(/(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g,
+    'window.desktopOpenPending?(window.desktopOpenPending=false,void(this.desktopBlank=()=>$&)):$&',1)
   // Keep the captured stencil paths and the upstream registration order.
   let libraries = 0
-  replace(editor, /this\.addAlibabaCloudPalette\(\);[\s\S]*?this\.addSignsPalette\([\w$]+,[\w$]+\);/g, factories => {
+  replace(/this\.addAlibabaCloudPalette\(\);[\s\S]*?this\.addSignsPalette\([\w$]+,[\w$]+\);/g, factories => {
     assert.equal(++libraries,1,'Duplicate specialist libraries')
     return '{const register=()=>{'+factories+'};this.registerDesktopPalettes?this.registerDesktopPalettes(register):register()}'
   })
   let scrollSections = 0
-  replace(editor,/\.getUnclampedScroll=function[\s\S]*?(?=,"undefined"!==typeof ResizeObserver)/g,code => {
+  replace(/\.getUnclampedScroll=function[\s\S]*?(?=,"undefined"!==typeof ResizeObserver)/g,code => {
     assert.equal(++scrollSections,1,'Duplicate getUnclampedScroll')
     return patchScroll(code)
   })
-  // Keep browser document storage off. Enable local configuration, preferences and the
-  // local scratchpad. Assert the upstream guards still exist after upgrades.
-  const allowDesktop = '(isLocalStorage||!window.desktopCli)'
-  replace(editor,/isLocalStorage(?=\)try\{var \w+=localStorage\.getItem\("\.drawio-config"\);[^;]*\.language)/,allowDesktop)
-  replace(editor,/(null==urlParams\.lang&&)isLocalStorage(?=&&[^;]{0,55}mxSettings\.settings\.language)/g,'$1'+allowDesktop)
+  // Initialize the upstream capability itself before redirecting its consumers.
+  replace(/(Editor\.isSettingsEnabled=\s*function\(\)\{return"undefined"!==typeof window\.mxSettings&&)\(isLocalStorage\|\|mxClient\.IS_CHROMEAPP\)/,
+    '$1(isLocalStorage||!window.desktopCli||mxClient.IS_CHROMEAPP)')
+  // Init.js reads the locale before Editor exists.
+  replace(/isLocalStorage(?=\)try\{var \w+=localStorage\.getItem\("\.drawio-config"\);[^;]*\.language)/,'(isLocalStorage||!window.desktopCli)')
+  replace(/(null==urlParams\.lang&&)isLocalStorage(?=&&[^;]{0,55}mxSettings\.settings\.language)/g,'$1Editor.isSettingsEnabled()',3)
   // Let Init.js resolve the system locale and saved language just as in Electron.
-  replace(editor,/window\.mxIsElectron(?=&&\(\w+=urlParams\.appLang,)/,'!window.desktopCli')
+  replace(/window\.mxIsElectron(?=&&\(\w+=urlParams\.appLang,)/,'!window.desktopCli')
   // Use Editor.featureDefaults for desktop, including theme, config and URL overrides.
-  replace(editor,/(Editor\.getFeaturePlatform=function\(\)\{return )window\.mxIsElectron(?=\?"desktop")/,'$1!window.desktopCli')
+  replace(/(Editor\.getFeaturePlatform=function\(\)\{return )window\.mxIsElectron(?=\?"desktop")/,'$1!window.desktopCli')
   // Keep the built-in Help input and Fusion's search hook. Register the desktop actions when Help opens.
-  replace(editor,/(this\.put\("help",new Menu\(mxUtils\.bind\(this,function\(\w+,\w+\)\{if\(mxClient\.IS_CHROMEAPP\|\|!)\w+\.isOffline\(\)/,'$1window.desktopCli')
-  replace(editor,/EditorUi\.isElectronApp(?=\?\(\w+\.actions\.addAction\("website\.\.\.")/,'!window.desktopCli')
-  replace(editor,/\b\w+\.actions\.addAction\("check4Updates",function\(\)\{\w+\.checkForUpdates\(\)\}\),\w+\.actions\.addAction\("restartToUpdate",function\(\)\{\w+\.installUpdate\(\)\}\),/,'')
-  replace(editor,/"1"!=urlParams\.disableUpdate&&this\.addMenuItems\(\w+,\[[^\]]+"restartToUpdate":"check4Updates","-"\],\w+\),/,'')
+  replace(/(this\.put\("help",new Menu\(mxUtils\.bind\(this,function\(\w+,\w+\)\{if\(mxClient\.IS_CHROMEAPP\|\|!)\w+\.isOffline\(\)/,'$1window.desktopCli')
+  replace(/EditorUi\.isElectronApp(?=\?\(\w+\.actions\.addAction\("website\.\.\.")/,'!window.desktopCli')
+  replace(/\b\w+\.actions\.addAction\("check4Updates",function\(\)\{\w+\.checkForUpdates\(\)\}\),\w+\.actions\.addAction\("restartToUpdate",function\(\)\{\w+\.installUpdate\(\)\}\),/,'')
+  replace(/"1"!=urlParams\.disableUpdate&&this\.addMenuItems\(\w+,\[[^\]]+"restartToUpdate":"check4Updates","-"\],\w+\),/,'')
   // Offline mode disables cloud services. It is not a network fault for local desktop files.
-  replace(editor,/(prototype\.getNetworkStatus=function\(\)\{var \w+=null;if\()this\.isOffline\(!0\)/,
+  replace(/(prototype\.getNetworkStatus=function\(\)\{var \w+=null;if\()this\.isOffline\(!0\)/,
     '$1this.isOffline(!0)&&!this.isStandaloneApp()')
-  replace(editor,/EditorUi\.isElectronApp(?=\?\w+\.openLink\("[^"]+drawio-desktop\/wiki\/Getting-Support")/,'!window.desktopCli')
+  replace(/EditorUi\.isElectronApp(?=\?\w+\.openLink\("[^"]+drawio-desktop\/wiki\/Getting-Support")/,'!window.desktopCli')
   // Editor.js and Menus.js both expose the same math help link on desktop.
-  replace(editor,/EditorUi\.isElectronApp(?=\)&&[^;]{0,80}\/faq\/math-typesetting")/g,'!window.desktopCli')
+  replace(/EditorUi\.isElectronApp(?=\)&&[^;]{0,80}\/faq\/math-typesetting")/g,'!window.desktopCli')
   // Match desktop defaults without resetting an explicit autosave preference.
-  replace(editor,/(autosave[:=])!EditorUi\.isElectronApp/g,'$1false')
-  replace(editor,/mxClient\.IS_CHROMEAPP\|\|\s*EditorUi\.isElectronApp(?=\)this\.editor\.addListener\("autosaveChanged")/,'!window.desktopCli')
+  replace(/(autosave[:=])!EditorUi\.isElectronApp/g,'$1false')
+  replace(/mxClient\.IS_CHROMEAPP\|\|\s*EditorUi\.isElectronApp(?=\)this\.editor\.addListener\("autosaveChanged")/,'!window.desktopCli')
   // Dialog help still goes through the native external-link confirmation.
-  replace(editor,/\b\w+\.isOffline\(\)(?=\|\|\s*(?:null==\w+\|\|)?\w+\.appendChild\(\w+\.createHelpIcon\()/g,'window.desktopCli')
-  // Named export presets use the same desktop preferences as the last export.
-  replace(editor,/isLocalStorage(?=&&0<=mxUtils\.indexOf\(EditorUi\.exportPresetFormats,)/,allowDesktop)
-  // Enable both the configuration dialog and its startup reader.
-  replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\?\w+\.actions\.addAction\("configuration\.\.\.")/,allowDesktop)
-  replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\)\{var \w+=localStorage\.getItem\(Editor\.configurationKey\))/,allowDesktop)
-  replace(editor,/isLocalStorage(?=\)\{\w+\.updateOfflineLanguages\(\))/,allowDesktop)
-  replace(editor,/isLocalStorage(?=&&\s*"undefined"!==typeof JSON\)try\{delete mxSettings\.settings\.isNew)/,allowDesktop)
-  replace(editor,/isLocalStorage(?=&&\s*"undefined"!==typeof JSON&&mxSettings\.parse)/,allowDesktop)
-  replace(editor,/isLocalStorage(?=&&localStorage\.removeItem\(mxSettings\.key\))/,allowDesktop)
-  replace(editor,/isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP\)[^;]{0,65}"scratchpad")/g,allowDesktop)
-  replace(editor,/isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP\)&&window\.setTimeout\(mxUtils\.bind\(this,\s*function\(\)\{try\{var \w+=decodeURIComponent)/,allowDesktop)
+  replace(/\b\w+\.isOffline\(\)(?=\|\|\s*(?:null==\w+\|\|)?\w+\.appendChild\(\w+\.createHelpIcon\()/g,'window.desktopCli')
+  const settings = 'Editor.isSettingsEnabled()'
+  replace(/var mxSettings=\{[\s\S]*?(?=;\("undefined"==typeof mxLoadSettings)/, block => {
+    assert.equal(block.match(/\bisLocalStorage\b/g)?.length,3)
+    return block.replaceAll('isLocalStorage',settings)
+  })
+  replace(/(EditorUi\.(?:get|set)StoredLayoutSettings=function\(\w+(?:,\w+)?\)\{[^{}]*?if\()isLocalStorage/g,'$1'+settings,2)
+  replace(/isLocalStorage(?=&&0<=mxUtils\.indexOf\(EditorUi\.exportPresetFormats,)/,settings)
+  replace(/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed(?:\?\w+\.actions\.addAction\("configuration\.\.\."|\)\{var \w+=localStorage\.getItem\(Editor\.configurationKey\)))/g,settings,2)
   // Register the upstream embedding dialogs without enabling browser cloud storage.
-  replace(editor,/d\.isOffline\(\)\|\|(?="1"==urlParams.embed\|\|\s*\(d.actions.addAction\("microsoftOffice)/,'window.desktopCli||')
-  replace(editor,/c\.isOffline\(\)\|\|(?=\("1"!=urlParams.embed&&c.actions.put\("embedNotion)/,'window.desktopCli||')
-  replace(editor,/c\.isOffline\(\)\|\|(?=this.addMenuItems\(\w+,\s*\["embedIframe"\])/,'window.desktopCli||')
+  replace(/(\w+)\.isOffline\(\)\|\|(?="1"==urlParams.embed\|\|\s*\(\1\.actions\.addAction\("microsoftOffice)/,'window.desktopCli||')
+  replace(/(\w+)\.isOffline\(\)\|\|(?=\("1"!=urlParams.embed&&\1\.actions\.put\("embedNotion)/,'window.desktopCli||')
+  replace(/\w+\.isOffline\(\)\|\|(?=this\.addMenuItems\(\w+,\s*\["embedIframe"\])/,'window.desktopCli||')
   // Menus.js includes Embed under Export As in desktop Fusion.
-  replace(editor,/\b\w+\.isOffline\(\)(?=\|\|\s*\(\w+\.addSeparator\(\w+\),\w+\.menus\.addSubmenu\("embed")/,'window.desktopCli')
+  replace(/\b\w+\.isOffline\(\)(?=\|\|\s*\(\w+\.addSeparator\(\w+\),\w+\.menus\.addSubmenu\("embed")/,'window.desktopCli')
   // Select the desktop menu branches without installing Electron IPC handlers.
   // Menus.js places desktop preferences before Configuration in Simple and before Math in Classic.
-  replace(editor,/EditorUi\.isElectronApp&&((?:\w+\.menus|this)\.addMenuItems\(\w+,)x(,\w+\))/g,
-    'this.desktopItems&&$1this.desktopItems$2')
-  replace(editor,/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItem\(\w+,"plugins",)/,'!window.desktopCli')
-  replace(editor,/EditorUi\.isElectronApp(?=\|\|"draw.io"!=\w+\.getServiceName\(\)\|\|\w+\.addItem\(mxResources\.get\("openInNewWindow"\))/g,'!window.desktopCli')
-  replace(editor,/window\.mxIsElectron(?=\|\|\(\w+\.actions\.addAction\("dataSources\.\.\.")/,'!window.desktopCli')
+  replace(/EditorUi\.isElectronApp&&((?:\w+\.menus|this)\.addMenuItems\(\w+,)\w+(,\w+\))/g,
+    'this.desktopItems&&$1this.desktopItems$2',2)
+  replace(/EditorUi\.isElectronApp(?=\|\|"draw.io"!=\w+\.getServiceName\(\)\|\|\w+\.addItem\(mxResources\.get\("openInNewWindow"\))/g,'!window.desktopCli')
+  replace(/window\.mxIsElectron(?=\|\|\(\w+\.actions\.addAction\("dataSources\.\.\.")/,'!window.desktopCli')
   // Keep the three original FilenameDialogs. Only the native bridge may fetch their URLs.
   const urlMenus = []
-  replace(editor,/this\.put\("(importFrom|openFrom|openLibraryFrom)",new Menu[\s\S]*?mxResources\.get\("url"\)\);/g,
+  replace(/this\.put\("(importFrom|openFrom|openLibraryFrom)",new Menu[\s\S]*?mxResources\.get\("url"\)\);/g,
     (menu,mode) => {
       urlMenus.push(mode)
       const gate = /(\w+)\.isOffline\(\)\|\|(?=\(\w+\.addSeparator\(\w+\),\w+\.addItem\(mxResources\.get\("url"\))/
@@ -125,38 +135,44 @@ export function patchEditor(out) {
       return menu.replace(gate,'$1.desktopUrlImport&&').replace(callback,'$1url=>$2.desktopUrlImport("'+mode+'",url)')
     })
   assert.deepEqual(urlMenus,['importFrom','openFrom','openLibraryFrom'])
-  replace(editor,/EditorUi\.isElectronApp(?=\?\(c.menus.addMenuItems\(\w+,\["new","open"\])/,'!window.desktopCli')
-  replace(editor,/EditorUi\.isElectronApp(?=\|\|"atlassian"==c.getServiceName\(\)\?c.menus.addMenuItems\(\w+,\["import"\])/,'!window.desktopCli')
-  replace(editor,/c\.isOfflineApp\(\)(?=\?"upload":"makeCopy")/,'window.desktopCli')
-  replace(editor,/!c\.isOffline\(\)(?=\)\);if\(\(isLocalStorage\|\|!window.desktopCli\))/,'!window.desktopCli')
-  replace(editor,/c\.insertTemplateEnabled&&\s*!c\.isOffline\(\)/g,'c.insertTemplateEnabled')
-  replace(editor,/if\(null!=h&&null!=h\.fileObject&&null!=h\.fileObject\.path\)\{[^}]+pathFilename[^}]+\}/,
-    fields => fields.replaceAll('h.fileObject','h.fileHandle'))
-  replace(editor,/EditorUi\.isElectronApp(?=\)\{var \w+=a\.getPdfFileProperties\(a\.fileNode\)\.notes)/,'!window.desktopCli')
-  // Print help opens in the system browser, like the desktop math help link.
-  replace(editor,/\b\w+\.isOffline\(\)(?=&&!mxClient\.IS_CHROMEAPP[^;]{0,130}\/print-diagram)/g,'window.desktopCli')
-  // Expose the desktop Notes control and pass its value to the local PDF bridge.
-  replace(editor,/(\.lastPrintIcons:!1;null!=\w+&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
-  replace(editor,/(\.icons=\w+\.checked&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
-  const fusion = out+'/js/fusion.min.js'
+  replace(/EditorUi\.isElectronApp(?=\?\(\w+\.menus\.addMenuItems\(\w+,\["new","open"\])/,'!window.desktopCli')
+  replace(/EditorUi\.isElectronApp(?=\|\|"atlassian"==(\w+)\.getServiceName\(\)\?\1\.menus\.addMenuItems\(\w+,\["import"\])/,'!window.desktopCli')
+  replace(/\w+\.isOfflineApp\(\)(?=\?"upload":"makeCopy")/,'window.desktopCli')
+  replace(/!\w+\.isOffline\(\)(?=\)\);if\(isLocalStorage\|\|mxClient\.IS_CHROMEAPP\))/,'!window.desktopCli')
+  replace(/if\(null!=(\w+)&&null!=\1\.fileObject&&null!=\1\.fileObject\.path\)\{[^}]+pathFilename[^}]+\}/,
+    (fields,file) => fields.replaceAll(file+'.fileObject',file+'.fileHandle'))
+  replace(/EditorUi\.isElectronApp(?=\)\{var \w+=(\w+)\.getPdfFileProperties\(\1\.fileNode\)\.notes)/,'!window.desktopCli')
+  // Only the four-argument PrintDialog override gates the Notes control, its payload and two help links.
+  replace(/PrintDialog\.prototype\.create=function\([\w$]+,[\w$]+,[\w$]+,[\w$]+\)\{[\s\S]*?this\.container=[\w$]+};/g, dialog => {
+    const offline = /[\w$]+\.isOffline\(\)/g
+    assert.equal(dialog.match(/EditorUi\.isElectronApp/g)?.length,2,'Review PrintDialog Notes')
+    assert.equal(dialog.match(offline)?.length,2,'Review PrintDialog help')
+    return dialog.replaceAll('EditorUi.isElectronApp','!window.desktopCli').replace(offline,'window.desktopCli')
+  },1)
+  patchSharedMenus(replace,13)
+}
+
+function patchFusion(replace) {
   // Use Fusion's existing read/write pass once across tabs. Touch hit areas need the original order.
-  replace(fusion,/this\.applyControls\((\w+\[\w+\]\.elt)\)/,'this.applyControls($1,!EditorUi.prototype.isCoarsePointer())')
-  replace(fusion,/this\.addSimpleFillOpacity\((\w+\[\w+\]\.elt,\w+\[\w+\]\.panel)\)/,
+  replace(/this\.applyControls\((\w+\[\w+\]\.elt)\)/,'this.applyControls($1,!EditorUi.prototype.isCoarsePointer())')
+  replace(/this\.addSimpleFillOpacity\((\w+\[\w+\]\.elt,\w+\[\w+\]\.panel)\)/,
     'this.addSimpleFillOpacity($1,!EditorUi.prototype.isCoarsePointer())')
-  replace(fusion,/this\.applySimpleSteppers\(\w+\)(?=};Format\.prototype\.applySimpleSteppers=)/,'arguments[1]||$&')
-  replace(fusion,/this\.applySimpleSteppers\(\w+\)(?=\),\w+\.appendChild\()/,'arguments[2]||$&')
-  replace(fusion,/(\.classList\.toggle\("geSmMoreOpen",this\.isSimpleMoreExpanded\(\)\);)SimpleUi\.updateScrollThumb\((\w+)\)/,
+  replace(/this\.applySimpleSteppers\(\w+\)(?=};Format\.prototype\.applySimpleSteppers=)/,'arguments[1]||$&')
+  replace(/this\.applySimpleSteppers\(\w+\)(?=\),\w+\.appendChild\()/,'arguments[2]||$&')
+  replace(/(\.classList\.toggle\("geSmMoreOpen",this\.isSimpleMoreExpanded\(\)\);)SimpleUi\.updateScrollThumb\((\w+)\)/,
     '$1EditorUi.prototype.isCoarsePointer()||this.applySimpleSteppers($2);SimpleUi.updateScrollThumb($2)')
   // Preserve Fusion's font and checkbox measurements, then write the two widths before grid layout.
-  replace(fusion,/(Format\.prototype\.fitSimpleEffectLabels=function\(\)\{)([\s\S]*?)((\w+)\.style\.setProperty\("--sm-effect-text",Math\.floor\((\w+)\)\+"px"\),\4\.style\.setProperty\("--sm-effect-bold",Math\.ceil\((\w+)\+(\w+)\)\+1\+"px"\))([\s\S]*?)(?=this\.layoutSimpleEffectGrids\(\)\};)/,
+  replace(/(Format\.prototype\.fitSimpleEffectLabels=function\(\)\{)([\s\S]*?)((\w+)\.style\.setProperty\("--sm-effect-text",Math\.floor\((\w+)\)\+"px"\),\4\.style\.setProperty\("--sm-effect-bold",Math\.ceil\((\w+)\+(\w+)\)\+1\+"px"\))([\s\S]*?)(?=this\.layoutSimpleEffectGrids\(\)\};)/,
     (_, start, measure, write, label, width, bold, lead, rest) => {
       const fields = [label,width,bold,lead].join(',')
       return start+'const widths=[];'+measure+'widths.push(['+fields+'])'+rest+'for(const ['+fields+'] of widths){'+write+'}'
     })
-  // Fusion uses this flag to remember library switches across restarts.
-  replace(fusion,/(\.setSimpleLibraryOn=function\([^)]*\)\{var [^;]*?=)isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP;)/,'$1'+allowDesktop)
-  replace(fusion,/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItems\(\w+,\["plugins"\],)/,'!window.desktopCli')
-  replace(fusion,/(\.isSimpleOmnibox\(\)&&\(mxClient\.IS_CHROMEAPP\|\|!)this\.isOffline\(\)/,'$1window.desktopCli')
-  replace(fusion,/(\w+)\.insertTemplateEnabled&&!\1\.isOffline\(\)/g,'$1.insertTemplateEnabled')
-  replace(fusion,/h\.isOffline\(\)(?=\|\|\(this.simpleEmbedItem)/,'window.desktopCli')
+  patchSharedMenus(replace,6)
+  replace(/(\.isSimpleOmnibox\(\)&&\(mxClient\.IS_CHROMEAPP\|\|!)this\.isOffline\(\)/,'$1window.desktopCli')
+  replace(/\w+\.isOffline\(\)(?=\|\|\(this.simpleEmbedItem)/,'window.desktopCli')
+}
+
+export function patchEditor(out) {
+  patchBundle(out+'/js/app.min.js',patchApp)
+  patchBundle(out+'/js/fusion.min.js',patchFusion)
 }

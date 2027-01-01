@@ -233,6 +233,35 @@ mod tests {
     }
 
     #[test]
+    fn matches_upstream_display_changes() {
+        type Bounds = (i32, i32, u32, u32);
+        let cases: Vec<(Vec<Bounds>, Bounds, Bounds)> =
+            serde_json::from_str(include_str!("../../gen/window-placement.json")).unwrap();
+        for (screens, saved, expected) in cases {
+            for scale in [1.0, 1.5, 2.0] {
+                let physical = |(x, y, w, h): Bounds| {
+                    let px = |n: i32| (f64::from(n) * scale).round() as i32;
+                    area(px(x), px(y), px(w as i32) as u32, px(h as i32) as u32)
+                };
+                let r = physical(saved);
+                let frame = Frame {
+                    x: r.position.x,
+                    y: r.position.y,
+                    width: r.size.width - 16,
+                    height: r.size.height - 40,
+                    border_x: 16,
+                    border_y: 40,
+                };
+                let areas = screens.iter().map(|&s| (physical(s), scale));
+                let result = place(Some(frame), false, areas, (physical(screens[0]), scale));
+                let target = physical(expected);
+                assert_eq!(result.position, target.position, "{saved:?} at {scale}");
+                assert_eq!(result.size, target.size, "{saved:?} at {scale}");
+            }
+        }
+    }
+
+    #[test]
     fn fractional_scale_only_rounds_recentered_positions() {
         let mut f = Frame {
             x: -1000,

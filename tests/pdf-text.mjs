@@ -20,9 +20,11 @@ test('leaves ambiguous or incomplete labels alone', () => {
 })
 
 test('repairs unambiguous Quartz and WebView2 glyphs outside the codespace definition', async () => {
-  for (const [printed, labels, expected, single] of [
+  for (const [printed, labels, expected, single, marked] of [
     ['!"', ['中文'], '中文'],
     ['!"', ['中文'], '中文', true],
+    ['!"', ['中文'], '中文', true, true],
+    ['!"', ['中文','⽂'], '中⽂', true, true],
     ['!""', ['中文⽂'], '中⽂⽂'],
     ['!"', ['中文','⽂'], '中⽂'],
     ['!"', ['中门'], '中⽂']
@@ -42,8 +44,11 @@ endbfrange`}
 endcmap`))
     const font = ctx.obj({Type:'Font',Subtype:'Type1',BaseFont:'Helvetica',ToUnicode})
     page.setFontDictionary(PDFLib.PDFName.of('F1'), ctx.register(font))
-    page.addContentStream(ctx.register(ctx.flateStream('BT /F1 12 Tf ('+printed+') Tj ET')))
+    const body = 'BT /F1 12 Tf ('+printed+') Tj ET'
+    const stream = ctx.register(ctx.flateStream(marked ? '/Span << /ActualText <FEFF4E2D6587> >> BDC '+body+' EMC' : body))
+    page.addContentStream(stream)
     repair(pdf, labels)
+    if (marked) assert(page.Contents().asArray().includes(stream))
     const map = font.lookup(PDFLib.PDFName.of('ToUnicode'))
     assert.match(PDFLib.arrayAsString(PDFLib.decodePDFRawStream(map).decode()), /<0000> <2F42>/)
     const saved = await PDFLib.PDFDocument.load(await pdf.save())
@@ -139,36 +144,53 @@ test('a clipped longer label can veto a complete run with a different reading', 
 })
 
 // Run the actual export entry point. PDFLib checks that arrays belong to its realm.
-const exportsJs = readFileSync(new URL('../bridge/export.js',import.meta.url),'utf8')
-const install = compileFunction(source+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources'])
-async function exportSheets(items, invoke, pdfBatch, editor, options) {
+const exportsJs = readFileSync(new URL('../dist/export.js',import.meta.url),'utf8')
+const app = readFileSync(new URL('../dist/js/app.min.js',import.meta.url),'utf8')
+const pixelSize = app.match(/EditorUi\.getSvgPixelSize=function[^}]+};/)[0]
+const install = compileFunction(source+'\nconst EditorUi = {};'+pixelSize+'\n'+exportsJs,['window','PDFLib','Editor','mxUtils','Graph','document','mxResources',
+  'mxPrintPreview','mxRectangle'])
+async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {}) {
   const desktopCli = !editor
   const invokeBytes = async (...args) => (await invoke(...args)).buffer
-  const window = {desktopCli,mxClient:{IS_MAC:options?.mac},PDFLib,__TAURI__:{core:{invoke:invokeBytes}}}
+  const window = {desktopCli,mxClient:{IS_MAC:options?.mac},PDFLib}
   const xml = '<mxfile/>'
+  const snapshot = {xml,setAttribute(){},removeAttribute(){}}
   const mxUtils = {getXml:root=>root.xml,
-    parseXml:()=>({documentElement:{xml,setAttribute(){},removeAttribute(){}}})}
-  install(window,PDFLib,{webpSupported:true},mxUtils,{isPageLink:Boolean},{fonts:{}},{get:key=>key})
+    getNodeValue:node=>node.textContent,
+    parseXml:()=>{viewer.parses?.push('parse');return {documentElement:snapshot}}}
+  install(window,PDFLib,{webpSupported:true},mxUtils,{isPageLink:Boolean},viewer.document ?? {fonts:{}},
+    {get:key=>key},viewer.Preview,viewer.Rectangle)
   const ui = {
+    getPageByLink:(href,tabs)=>tabs.find(tab=>href==='page,'+tab.getId()),
     desktopPdfBatch:editor?.pdfBatch, desktopPdfSeries:editor?.pdfSeries,
-    showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>xml, updatePageRoot(){},
+    showPrintDialog(){}, actions:{get:()=>({})}, getFileData:()=>{viewer.parses?.push('serialize');return xml},
+    getXmlFileData:(all,current,plain)=>{viewer.parses?.push(plain?'snapshot':'compressed');return snapshot}, updatePageRoot(){},
     editor:{addFontCss(){},convertImages:(_,done)=>done()},
-    getPagesForNode:()=>items.map(({svg})=>({getId:()=>svg,getName:()=>svg})),
+    getPagesForNode:()=>items.map(({svg})=>({node:{remove(){},firstElementChild:{nodeName:'mxGraphModel'}},getId:()=>svg,getName:()=>svg})),
     createPageGraph(_,i) {
       const {svg,label='⽂',width=100,height=200,pageScale=1,link,note,image} = items[i]
-      const size = {width,height}
+      const size = {width,height,viewBox:items[i].viewBox}
       const root = {get xml(){return typeof svg==='function' ? svg(this) : svg},
         setAttribute(key,value){this[key]=value},getAttribute:key=>size[key],diagramOrigin:{x:0,y:0},
         querySelectorAll:selector=>selector === 'foreignObject' ? [] : selector === 'image, img, use'
           ? (image ? [{getAttribute:key=>key === 'href' ? image : null}] : [])
           : [{textContent:label}]}
       const states = {visit:fn=>fn('id',{x:5,y:10,width:40,height:20})}
-      return {container:{remove(){}},pageFormat:size,pageScale,hasPendingOutlines:()=>false,
+      return {container:{remove(){}},pageFormat:size,pageScale,cellRenderer:{},selectionCellsHandler:{},
+        getPrintBackground:color=>color,hasPendingOutlines:()=>false,
         getPageLayout:()=>items[i].layout,getSvg:()=>root,view:{scale:1,translate:{x:0,y:0},states},
         getLinkForCell:()=>link && 'page,'+link,convertValueToNote:()=>note}
     }
   }
-  window.installExports(ui)
+  if (viewer.blank) ui.pages=[{node:{textContent:''}}]
+  if (options?.reusePage) {
+    ui.pages = ui.getPagesForNode()
+    ui.currentPage = ui.pages[0]
+    ui.currentPage.root = {}
+    ui.editor.graph = {...ui.createPageGraph(null,0),model:{root:ui.currentPage.root},
+      foldingEnabled:true,cellRenderer:{},selectionCellsHandler:{}}
+  }
+  window.installExports(ui,invokeBytes)
   return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch,jobId:desktopCli ? 0 : undefined,...options})
 }
 
@@ -186,6 +208,85 @@ async function sharedFontPages(count, lastWidth = 100, height = 200) {
   return pdf.save()
 }
 
+test('CLI print preview paginates, restores the graph and retries SVG once on failure', async () => {
+  const item = {svg:'fallback',label:'文',layout:{x:0,y:0,width:1,height:1}}
+  const options = {crop:false,notes:false,reusePage:true,embed:false,to:1,title:'Preview'}
+  const nodes = new Set()
+  const parent = {append:node=>nodes.add(node)}
+  const document = {fonts:{},body:parent,head:parent,createElement:()=>({
+    children:[],append(node){this.children.push(node)},style:{},remove(){nodes.delete(this)},setAttribute(){},
+    querySelector(selector){return selector === ':scope > svg' ? this : null},
+    querySelectorAll:selector=>selector === 'foreignObject, text' ? [{textContent:'文'}] : [],
+    getBoundingClientRect(){return {x:0,y:this.y,width:100,height:200}}
+  })}
+  let graph,fail
+  class Preview {
+    constructor(g) { graph = g }
+    getClipBounds() {}
+    appendGraph(g) { graph = g; this.open(null,this.wnd) }
+    open(_,target) {
+      this.wnd = target
+      const {body,createElement} = target.document
+      const count = graph.getPageLayout().width
+      assert.equal(this.clipping,count > 1)
+      for (let i=0;i<count;i++) {
+        const page = createElement('div')
+        page.y = (this.renderedPageCount ?? 0) * 200
+        this.renderedPageCount = (this.renderedPageCount ?? 0) + 1
+        body.children.push(page)
+      }
+      graph.view.states = null
+      graph.view.decoratorPane = {}
+      if (fail === 'draw') throw Error('draw')
+    }
+  }
+  const viewer = {document,Preview,Rectangle:class {}}
+  const page = await sharedFontPages(1)
+  const calls = []
+  const capture = (command,args) => {
+    calls.push([command,args,nodes.size])
+    if (fail === 'both' || (fail === 'capture' && !args.svg)) throw Error('capture')
+    if (fail === 'count' && !args.svg) return sharedFontPages(2)
+    return page
+  }
+  for (fail of [null,'draw','capture','count','both']) {
+    calls.length = 0
+    const result = exportSheets([item],capture,null,null,options,viewer)
+    if (fail === 'both') await assert.rejects(result,/capture/)
+    else {
+      const pdf = await PDFLib.PDFDocument.load(await result)
+      assert.equal(pdf.getTitle(),'Preview')
+      assert.equal(pdf.getPageCount(),1)
+      assert.equal(pdf.getPages()[0].extractContents().find(c=>c.kind==='text').getText(),'文')
+    }
+    const expected = fail === 'draw' ? ['fallback'] : fail ? ['','fallback'] : ['']
+    assert.deepEqual(calls,expected.map(svg=>['capture_pdf',{svg,jobId:0,width:100,height:200,transparent:false},svg ? 0 : 2]))
+    assert.equal(nodes.size,0)
+    assert(graph.foldingEnabled && graph.view.states && !graph.view.decoratorPane)
+  }
+  // WebKit takes the sheets in order. WebView2 prints all sheets in one call.
+  fail = null
+  for (const items of [[{...item,layout:{...item.layout,width:2}}], [item,item]]) {
+    for (const batch of [null,{cliSheets:12}]) {
+      const captures = []
+      const out = await exportSheets(items,(_,args)=>{
+        captures.push(args.svg)
+        return batch ? sharedFontPages(2) : page
+      },batch,null,{...options,to:items.length},viewer)
+      assert.equal((await PDFLib.PDFDocument.load(out)).getPageCount(),2)
+      assert.deepEqual(captures, batch ? [''] : ['',''])
+      assert.equal(nodes.size,0)
+    }
+  }
+  for (const change of [{grid:true},{jobId:undefined},{scale:2},{selection:true}]) {
+    calls.length = 0
+    graph = fail = null
+    await exportSheets([item],capture,null,null,{...options,...change},viewer)
+    assert.equal(graph,null)
+    assert.deepEqual(calls.map(([,args])=>args.svg),['fallback'])
+  }
+})
+
 test('CLI tiles serialize one drawing per tab and only change its outer viewBox', async () => {
   let serializations = 0
   const draw = (tab,box) => `<svg viewBox="${box}"><svg viewBox="0 0 100 200"><text>${tab}</text></svg></svg>`
@@ -200,6 +301,24 @@ test('CLI tiles serialize one drawing per tab and only change its outer viewBox'
   assert.equal(serializations,2)
   assert.deepEqual(groups,['甲','乙'].map(tab=>Array.from({length:12},(_,i)=>draw(tab,i*100+' 0 100 200'))))
   assert.equal((await PDFLib.PDFDocument.load(bytes)).getPageCount(),24)
+})
+
+test('desktop PDF and print share the outer viewport across sheets without CLI capture arguments', async () => {
+  const draw = box => `<svg viewBox="${box}"><svg viewBox="0 0 8 8"/></svg>`
+  for (const printSvg of [false,true]) {
+    let writes = 0
+    const item = {svg:root=>{writes++;return draw(root.viewBox)}}
+    const batch = printSvg ? null : {sheets:8,cliSheets:12,bytes:8192}
+    const sent = []
+    await exportSheets([item],(_,args)=>{
+      assert.equal(args.viewBoxes,undefined)
+      const group = [args.svg,...args.following || []]
+      sent.push(...group)
+      return sharedFontPages(group.length)
+    },null,{pdfBatch:batch,embed:false},{crop:false,across:3,down:1,printSvg})
+    assert.deepEqual(sent,[0,100,200].map(x=>draw(x+' 0 100 200')))
+    assert.equal(writes,1)
+  }
 })
 
 test('Mac CLI crops one bounded drawing in row order and keeps editable or oversized pages separate', async () => {
@@ -446,4 +565,50 @@ test('merges exact Type 3 glyphs only and keeps references outside CharProcs ali
   assert.equal(glyphs.get(name('different')),different)
   assert.equal(glyphs.get(name('filtered')),filtered)
   for (const ref of [original,alias,different,filtered,program]) assert(ctx.lookup(ref) instanceof PDFLib.PDFRawStream)
+})
+
+test('non-editable PDF takes a DOM snapshot and preserves supplied XML', async () => {
+  const page = await sharedFontPages(1)
+  for (const [options,expected] of [
+    [{embed:false},['snapshot']],
+    [{embed:false,xml:'<mxfile/>'},['parse']],
+    [{embed:true},['serialize','parse']]
+  ]) {
+    const parses=[]
+    await exportSheets([{svg:'page'}],()=>page,null,null,options,{parses})
+    assert.deepEqual(parses,expected)
+  }
+  const parses = []
+  await exportSheets([{svg:'page'}],()=>page,null,null,{embed:false},{parses,blank:true})
+  assert.deepEqual(parses,['compressed'])
+})
+
+test('export paper uses the scaled page even when hidden and preserves layout offsets', () => {
+  const window = {}
+  class Rectangle { constructor(x,y,width,height){Object.assign(this,{x,y,width,height})} }
+  install(window,PDFLib,{}, {}, {}, {}, {}, null,Rectangle)
+  const graph={pageVisible:false,pageFormat:{width:200,height:300},pageScale:0.5,
+    getPageLayout:()=>({x:-1,y:2,width:3,height:1})}
+  graph.view={graph,scale:2,translate:{x:10,y:5}}
+  window.installExportPaper(graph)
+  assert.deepEqual(graph.getPageSize(),new Rectangle(0,0,100,150))
+  assert.deepEqual(graph.view.getBackgroundPageBounds(),new Rectangle(-180,610,600,300))
+})
+
+test('desktop and CLI crop the same page to the requested bounds using the SVG viewBox', async () => {
+  const page = await sharedFontPages(1,121,61)
+  const pages = [{svg:'skip'},{svg:'chosen',width:null,height:null,viewBox:'0 0 120.5 60.25'}]
+  for (const editor of [null,{}]) {
+    const options = {from:2,to:2,width:241,height:100,scale:3}
+    const data = await exportSheets(pages,(_, {width,height,svg})=>{
+      assert.deepEqual([width,height,svg],[121,61,'chosen'])
+      return page
+    },null,editor,options)
+    const pdf = await PDFLib.PDFDocument.load(data)
+    assert.equal(pdf.getPageCount(),1)
+    assert.deepEqual(pdf.getPage(0).getSize(),{width:144,height:72})
+    for (const from of [0,1.5,3]) {
+      await assert.rejects(exportSheets(pages,assert.fail,null,editor,{...options,from}),/pages|Page out of range/)
+    }
+  }
 })

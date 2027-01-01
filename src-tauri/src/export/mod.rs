@@ -310,9 +310,8 @@ impl PdfSession {
 
 #[cfg(target_os = "macos")]
 struct Capture {
-    crop: NSRect,
+    sheet: Sheet,
     output: PdfOutput,
-    transparent: bool,
     navigation: std::cell::OnceCell<Retained<WKNavigation>>,
 }
 
@@ -340,7 +339,7 @@ define_class!(
             if !self.ivars().accepts(navigation) {
                 return;
             }
-            self.capture(view);
+            self.ivars().sheet.capture(view, &self.ivars().output);
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -360,9 +359,9 @@ define_class!(
 );
 
 #[cfg(target_os = "macos")]
-impl DrawioPdfDelegate {
-    fn capture(&self, view: &WKWebView) {
-        let output = self.ivars().output.clone();
+impl Sheet {
+    fn capture(self, view: &WKWebView, output: &PdfOutput) {
+        let tx = output.clone();
         let done = RcBlock::new(move |data: *mut NSData, error: *mut NSError| {
             // WebKit owns both pointers for the duration of this completion block.
             let result = match unsafe { (data.as_ref(), error.as_ref()) } {
@@ -370,18 +369,15 @@ impl DrawioPdfDelegate {
                 (Some(pdf), None) => Ok(pdf.to_vec()),
                 _ => Err("WebKit returned no PDF".into()),
             };
-            let _ = output.try_send(result);
+            let _ = tx.try_send(result);
         });
-        // Delegate callbacks execute on the main thread. Transparency requires macOS 14.
+        // WKWebView callbacks execute on the main thread. Transparency requires macOS 14.
         unsafe {
-            let config = WKPDFConfiguration::new(self.mtm());
-            config.setRect(self.ivars().crop);
-            if self.ivars().transparent {
+            let config = WKPDFConfiguration::new(view.mtm());
+            config.setRect(self.crop());
+            if self.transparent {
                 if !config.respondsToSelector(sel!(setAllowTransparentBackground:)) {
-                    let _ = self
-                        .ivars()
-                        .output
-                        .try_send(Err("Transparent PDF requires macOS 14".into()));
+                    let _ = output.try_send(Err("Transparent PDF requires macOS 14".into()));
                     return;
                 }
                 config.setAllowTransparentBackground(true);
@@ -468,22 +464,16 @@ pub async fn capture_pdf(
 }
 
 #[cfg(target_os = "macos")]
-async fn capture_sheet(
-    window: &WebviewWindow,
+type LoadedSheet = MainThreadBound<(Retained<WKWebView>, Retained<DrawioPdfDelegate>)>;
+
+#[cfg(target_os = "macos")]
+fn load_sheet(
     svg: String,
     sheet: Sheet,
-    job_id: Option<usize>,
-    mut desktop: Option<&mut Option<PdfView>>,
-) -> Result<Vec<u8>, String> {
-    let (output, mut result) = mpsc::channel(1);
-    let session = if let Some(slot) = &mut desktop {
-        Some(slot.take())
-    } else {
-        super::cli::with_pdf_session(window, job_id, |job| job.reserve(&output, sheet))?
-    };
-    let reuse = session.is_some();
-    let cached = session.flatten();
-    let reply = output.clone();
+    output: PdfOutput,
+    reuse: bool,
+    cached: Option<PdfView>,
+) -> Result<LoadedSheet, String> {
     let width = sheet.width * sheet.cols;
     let height = sheet.height * sheet.rows;
     // An SVG image cannot run diagram scripts or reach the editor's IPC context.
@@ -492,11 +482,10 @@ async fn capture_sheet(
         STANDARD.encode(svg),
     );
     // WKWebView holds a weak delegate. Retain a fresh one for each sheet.
-    let capture = run_on_main(move |main| unsafe {
+    run_on_main(move |main| unsafe {
         let delegate = main.alloc::<DrawioPdfDelegate>().set_ivars(Capture {
             output,
-            crop: sheet.crop(),
-            transparent: sheet.transparent,
+            sheet,
             navigation: Default::default(),
         });
         let delegate: Retained<DrawioPdfDelegate> = msg_send![super(delegate), init];
@@ -505,7 +494,7 @@ async fn capture_sheet(
             let view = view.into_inner(main);
             if sheet.index > 0 {
                 // Only the next rectangle of this job's successfully loaded image can reuse it.
-                delegate.capture(&view);
+                sheet.capture(&view, &delegate.ivars().output);
                 return Ok(MainThreadBound::new((view, delegate), main));
             }
             view.setFrame(rect);
@@ -530,18 +519,56 @@ async fn capture_sheet(
                 .map_err(|_| "Duplicate PDF navigation")?;
         }
         Ok::<_, String>(MainThreadBound::new((view, delegate), main))
-    })?;
+    })
+}
+
+#[cfg(target_os = "macos")]
+async fn capture_sheet(
+    window: &WebviewWindow,
+    svg: String,
+    sheet: Sheet,
+    job_id: Option<usize>,
+    mut desktop: Option<&mut Option<PdfView>>,
+) -> Result<Vec<u8>, String> {
+    let (output, mut result) = mpsc::channel(1);
+    let session = if let Some(slot) = &mut desktop {
+        Some(slot.take())
+    } else {
+        super::cli::with_pdf_session(window, job_id, |job| job.reserve(&output, sheet))?
+    };
+    let reuse = session.is_some();
+    let cached = session.flatten();
+    let reply = output.clone();
+    // Only a reserved CLI job may capture its own mxPrintPreview page. A later tile
+    // also has an empty SVG, but belongs to the previous isolated image.
+    let capture = if svg.is_empty() && sheet.index == 0 {
+        if job_id.is_none() || !reuse || sheet.transparent {
+            return Err("Invalid PDF preview".into());
+        }
+        window
+            .with_webview(move |webview| {
+                // SAFETY: Tauri lends this WKWebView on the main thread for the callback.
+                let view = unsafe { &*webview.inner().cast::<WKWebView>() };
+                sheet.capture(view, &output);
+            })
+            .map_err(|err| err.to_string())?;
+        None
+    } else {
+        Some(load_sheet(svg, sheet, output, reuse, cached)?)
+    };
     let bytes = tokio::time::timeout(Duration::from_secs(30), result.recv())
         .await
         .map_err(|_| "PDF rendering timed out")?
         .ok_or("PDF rendering cancelled")??;
     if reuse {
-        let mut view = Some(run_on_main(move |main| {
-            let (view, _delegate) = capture.into_inner(main);
-            // SAFETY: disconnect the completed navigation on the view's main thread.
-            unsafe { view.setNavigationDelegate(None) };
-            MainThreadBound::new(view, main)
-        }));
+        let mut view = capture.map(|capture| {
+            run_on_main(move |main| {
+                let (view, _delegate) = capture.into_inner(main);
+                // SAFETY: disconnect the completed navigation on the view's main thread.
+                unsafe { view.setNavigationDelegate(None) };
+                MainThreadBound::new(view, main)
+            })
+        });
         if let Some(slot) = desktop {
             *slot = view;
             return Ok(bytes);
@@ -671,24 +698,37 @@ pub async fn capture_pdf(
     if !super::cli::allows_pdf_capture(&window, job_id) {
         return Err("Expired job".into());
     }
-    // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.
-    let limit = if job_id.is_some() {
-        MAX_CLI_PDF_SHEETS
-    } else {
-        MAX_PDF_SHEETS
-    };
-    let following = match view_boxes {
-        None => following,
-        Some(boxes) if job_id.is_some() && following.is_empty() => expand_views(&svg, &boxes)?,
-        Some(_) => return Err("Invalid PDF viewports".into()),
-    };
-    let html = pdf_html(svg, following, transparent, limit)?;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let source = dir.path().join("page.html");
     let output = dir.path().join("page.pdf");
-    std::fs::write(&source, html).map_err(|e| e.to_string())?;
-    let url = tauri::Url::from_file_path(&source).map_err(|_| "Invalid PDF source path")?;
-    win_pdf::print(window, url, output.clone(), width, height).await?;
+    // Only the active CLI PDF may print the prepared mxPrintPreview document.
+    let url = if svg.is_empty() {
+        if job_id.is_none() || transparent || !following.is_empty() || view_boxes.is_some() {
+            return Err("Invalid CLI print preview".into());
+        }
+        None
+    } else {
+        // NavigateToString has a 2 MB limit. Keep the wrapper local and the SVG inert.
+        let limit = if job_id.is_some() {
+            MAX_CLI_PDF_SHEETS
+        } else {
+            MAX_PDF_SHEETS
+        };
+        let following = match view_boxes {
+            None => following,
+            Some(boxes) if job_id.is_some() && following.is_empty() => expand_views(&svg, &boxes)?,
+            Some(_) => return Err("Invalid PDF viewports".into()),
+        };
+        let html = pdf_html(svg, following, transparent, limit)?;
+        let source = dir.path().join("page.html");
+        std::fs::write(&source, html).map_err(|e| e.to_string())?;
+        let url = tauri::Url::from_file_path(&source).map_err(|_| "Invalid PDF source path")?;
+        Some(url)
+    };
+    let direct = url.is_none();
+    win_pdf::print(window.clone(), url, output.clone(), width, height).await?;
+    if direct && !super::cli::allows_pdf_capture(&window, job_id) {
+        return Err("Expired job".into());
+    }
     let bytes = std::fs::read(output).map_err(|e| e.to_string())?;
     if !bytes.starts_with(b"%PDF-") {
         return Err("WebView2 did not produce a PDF".into());

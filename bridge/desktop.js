@@ -1,7 +1,7 @@
 (() => {
   const rawInvoke = window.__TAURI__.core.invoke
-  async function invoke(command,args) {
-    try { return await rawInvoke(command,args) }
+  async function invoke(command,args,options) {
+    try { return await rawInvoke(command,args,options) }
     catch (error) {
       if (typeof error === 'string' && error.startsWith('mx:')) {
         throw mxResources.get(error.slice(3),null,error)
@@ -17,7 +17,7 @@
   const asUrl = blob => new Promise((resolve, reject) =>
     EditorUi.readEmbedBlob(blob, 'dataUrl', resolve, event => reject(event.target.error)))
   let editorUi
-  function handle(entry) {
+  function handle(entry, saveAs = false) {
     if (!entry) throw new DOMException('Cancelled', 'AbortError')
     const {id, name} = entry
     // A handle has one immutable baseline. Synchronization registers a new handle.
@@ -43,7 +43,7 @@
       async getFile(library = false) {
         if (released) throw Error('Unknown document')
         if (!descriptor) {
-          const {data, modified} = await invoke('read_document', {id,library:library === true})
+          const {data, modified} = await invoke('read_document', {id,skipRecent:saveAs || library === true})
           if (released) throw Error('Unknown document')
           descriptor ??= describe(Uint8Array.fromBase64?.(data) ?? Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
         }
@@ -64,9 +64,12 @@
               : {data:(await asUrl(new Blob([value]))).split(',')[1]}
           },
           async close() {
-            const modified = await invoke('write_document', {id, ...payload, backup:window.desktopSetting('desktop.backup',true)})
+            const modified = await invoke('write_document', {id, ...payload, saveAs, backup:window.desktopSetting('desktop.backup')})
             committed = true
-            // Keep first reads on the native path for recent-file registration.
+            if (saveAs) {
+              saveAs = false
+              editorUi.refreshRecent()
+            }
             if (descriptor) descriptor = describe(content, modified)
           },
           async abort() { payload = content = undefined }
@@ -83,7 +86,7 @@
     const ext = name.split('.').pop().toLowerCase()
     const filters = purpose === 'saveLibrary' ? editorUi.createLibraryFileSystemFilters()
       : purpose === 'export' ? window.desktopExportFilters(ext) : editorUi.createFileSystemFilters(ext)
-    return handle(await invoke('pick',{purpose,source:source(),name,filters}))
+    return handle(await invoke('pick',{purpose,source:source(),name,filters}),purpose === 'save')
   }
   // Both launch paths consume the same first job, including job zero.
   let firstJob
@@ -95,7 +98,7 @@
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {
-        if (!window.cliSvg) window.installExports(ui)
+        if (!window.cliSvg) window.installExports(ui,invoke)
         do {
           const profile = window.cliProfile
           if (profile) profile.ready = Date.now()
@@ -140,6 +143,7 @@
       delete ui.desktopBlank
       // fileLoaded handles its own recovery dialog and creates a blank on cancellation.
       if (blank && !ui.getCurrentFile() && !ui.fileLoadedError) blank()
+      if (!liveReady) ui.refreshRecent()
       liveReady = true
     }
     if (window.desktopDiagnostics) report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
@@ -148,6 +152,7 @@
     syncTitle()
     const drafts = window.createDrafts(ui, payload => invoke('snapshot',payload))
     let closing = false
+    EditorUi.enableDrafts = false
     let draftTimer
     // WebKit can suspend timers when another editor covers this window.
     const tick = () => {
@@ -191,6 +196,9 @@
       return new LocalFile(ui,xml,desc.name,false,source,desc,editable)
     }
     window.readDesktopFile = async fileHandle => {
+      if (!pdfName(fileHandle.name)) {
+        return new Promise((resolve,reject) => ui.loadFileSystemEntry(fileHandle,resolve,reject))
+      }
       const desc = await fileHandle.getFile()
       const xml = window.diagramImport.pdf(await asUrl(desc))
       return boundFile(fileHandle,desc,xml)
@@ -241,10 +249,16 @@
         await source?.release?.()
       }
     }
+    function markUnsaved(file) {
+      file.setModified(true)
+      file.addUnsavedStatus()
+    }
+    // A null index releases the native locks without discarding a recovery candidate.
+    const cancelDraft = () => invoke('choose_draft',{index:null,restore:false}).catch(report)
     async function chooseDraft(source) {
       const list = await invoke('file_drafts',{id:source.id})
       if (!list.length) return
-      const {index,restore} = await new Promise(resolve => {
+      const choice = await new Promise(resolve => {
         const choose = restore => i => {
           ui.hideDialog()
           resolve({index:Number(i || 0),restore})
@@ -256,36 +270,29 @@
         ui.showDialog(dlg.container,size.width,size.height,true,false)
         dlg.init()
       })
-      if (restore) {
-        const xml = list[index].data
+      let file
+      if (choice.restore) {
+        const xml = list[choice.index].data
         window.diagramImport.model(xml,source.name)
-        const desc = await source.getFile()
-        const file = await boundFile(source,desc,xml)
-        return {index,restore,file}
+        file = await boundFile(source,await source.getFile(),xml)
       }
-      return {index,restore}
-    }
-    async function recover(source) {
-      const choice = await chooseDraft(source)
-      if (!choice) return false
-      const {index,restore,file} = choice
-      if (restore) {
-        ui.fileLoaded(file)
-        if (ui.fileLoadedError || ui.getCurrentFile() !== file) throw Error(mxResources.get('draftReadErr'))
-        ui.setMode(App.MODE_DEVICE)
-        file.setModified(true)
-        file.addUnsavedStatus()
-        finishOpen()
-      }
-      await invoke('choose_draft',{index,restore})
-      return restore
+      return {file,commit:() => invoke('choose_draft',choice)}
     }
     window.desktopOpen = async entry => {
       const source = handle(entry)
       if (!foreign(entry.name)) {
-        try { if (await recover(source)) return }
-        catch (error) {
-          await invoke('choose_draft',{index:null,restore:false}).catch(report)
+        try {
+          const draft = await chooseDraft(source)
+          if (draft?.file) {
+            ui.fileLoaded(draft.file)
+            if (ui.fileLoadedError || ui.getCurrentFile() !== draft.file) throw Error(mxResources.get('draftReadErr'))
+            markUnsaved(draft.file)
+            finishOpen()
+          }
+          if (draft) await draft.commit()
+          if (draft?.file) return
+        } catch (error) {
+          await cancelDraft()
           ui.handleError({message:String(error)})
           if (ui.getCurrentFile()?.fileHandle === source) return
         }
@@ -305,9 +312,7 @@
       }
       try {
         if (foreign(entry.name)) return await ui.openFileHandle(null,entry.name,await source.getFile(),true,source,null,null,fail)
-        const file = await window.readDesktopFile(source)
-        ui.fileLoaded(file)
-        ui.setMode(App.MODE_DEVICE)
+        ui.fileLoaded(await window.readDesktopFile(source))
       } catch (e) {
         fail(e)
       } finally {
@@ -315,12 +320,11 @@
       }
     }
     async function readSelection(source) {
-      if (pdfName(source.name)) return window.readDesktopFile(source)
-      if (foreign(source.name)) {
+      if (!pdfName(source.name) && foreign(source.name)) {
         const xml = await window.diagramImport.convert(ui,await source.getFile(),source.name)
         return new LocalFile(ui,xml,source.name.replace(/\.[^.]+$/,'.drawio'),true)
       }
-      return new Promise((resolve,reject) => ui.loadFileSystemEntry(source,resolve,reject))
+      return window.readDesktopFile(source)
     }
     // Keep the current document attached until the user accepts an upstream recovery candidate.
     async function recoverSelection(next,data,error) {
@@ -417,22 +421,15 @@
           if (recovery) ui.openRecoveredCopy(recovery,selected.name)
           else ui.fileLoaded(next,!!replacement)
           if (ui.fileLoadedError || (recovery ? ui.getCurrentFile() === file : ui.getCurrentFile() !== next)) {
-            if (discard && ui.getCurrentFile() === file) {
-              file.setModified(true)
-              file.addUnsavedStatus()
-            }
+            if (discard && ui.getCurrentFile() === file) markUnsaved(file)
             if (replacement) throw Error(mxResources.get('errorLoadingFile'))
             return
           }
-          if (draftChoice?.restore) {
-            next.setModified(true)
-            next.addUnsavedStatus()
-          }
+          if (draftChoice?.file) markUnsaved(next)
           await file?.fileHandle?.release?.()
           if (replacement) await drafts.clear()
           if (draftChoice) {
-            const {index,restore} = draftChoice
-            await invoke('choose_draft',{index,restore})
+            await draftChoice.commit()
             draftChoice = null
           }
           return true
@@ -469,11 +466,11 @@
           if (selected.id != null && !foreign(selected.name)) {
             // Release candidate locks even if reading a chosen draft fails.
             draftChoice = await chooseDraft(selected).catch(async e => {
-              await invoke('choose_draft',{index:null,restore:false}).catch(report)
+              await cancelDraft()
               throw e
             })
           }
-          const next = draftChoice?.file || await readSelection(selected)
+          let next = draftChoice?.file || await readSelection(selected)
           const data = ui.validateFileData(next.getData())
           // The normal window loader also recognizes foreign content such as GraphML in .xml files.
           if (open.canReuse && !draftChoice && !/^\s*(?:<\?xml[^>]*>\s*)?<(?:mxfile|mxGraphModel|mxlibrary)\b/.test(data)) {
@@ -491,14 +488,20 @@
             return
           }
           // Decode all pages before detaching the current document or clearing its draft.
+          let root
           try {
-            const root = data && mxUtils.parseXml(data).documentElement
+            root = data && mxUtils.parseXml(data).documentElement
+            if (!draftChoice && root?.nodeName === 'graphml') {
+              const result = await window.diagramImport.graphML(ui,root,data,selected.name)
+              next = new LocalFile(ui,result.data,result.title,true)
+              root = result.model
+            }
             // WebKit can return complete pages alongside a parsererror for a damaged tail.
             if (!root || Editor.extractParserError(root) != null || !ui.getPagesForNode(root).length) {
               throw Error(mxResources.get('notADiagramFile'))
             }
           } catch (error) {
-            if (draftChoice || !next.fileHandle) throw error
+            if (draftChoice || !next.fileHandle || root?.nodeName === 'graphml') throw error
             recovery = await recoverSelection(next,data,error)
             if (!recovery) return
           }
@@ -509,7 +512,7 @@
       } catch (e) {
         if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)})
       } finally {
-        if (draftChoice) await invoke('choose_draft',{index:null,restore:false}).catch(report)
+        if (draftChoice) await cancelDraft()
         if (selected && ui.getCurrentFile()?.fileHandle !== selected) await selected.release?.()
         closing = false
         if (paused && paused === ui.getCurrentFile() && paused.isModified() &&
@@ -518,12 +521,12 @@
         }
       }
     }
-    window.installExports(ui)
-    window.installMenu(ui)
+    window.installExports(ui,invoke)
+    window.installMenu(ui,invoke)
     window.installUrlImport(ui,asUrl,invoke)
     const syncBusy = window.installSync(ui,handle,invoke)
     window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
-    window.installLibraries(ui,handle)
+    window.installLibraries(ui,handle,invoke)
     invoke('ready').then(async ({initial, entry, draft, copy, pdfBatch, pdfSeries}) => {
       if (initial) offerInitial(ui.getCurrentFile())
       ui.desktopPdfBatch = pdfBatch
@@ -532,8 +535,7 @@
         const file = new LocalFile(ui,copy.xml,copy.title,true)
         ui.fileLoaded(file)
         if (ui.fileLoadedError || ui.getCurrentFile() !== file) throw Error(mxResources.get('errorLoadingFile'))
-        file.setModified(true)
-        file.addUnsavedStatus()
+        markUnsaved(file)
       }
       if (entry) await window.desktopOpen(entry)
       if (draft) await drafts.restore(draft)

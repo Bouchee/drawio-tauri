@@ -34,7 +34,6 @@ export function fileCode({desktop}) {
   const appMethods = desktop.replaceAll('App.prototype.', 'app.')
   const externalComms = section(appMethods,'app.isExternalDataComms =','// No model of the configuration')
   const aiModels = section(appMethods,'app.getAiModels =','// About draw.io')
-  const appVersion = section(desktop,'EditorUi.prototype.getAppVersion =','// Disables preview option')
   const documentDialogs = section(desktop,'EmbedDialog.showPreviewOption =','PrintDialog.electronPrint =')
   const isUnsaved = section(desktop,'const isUnsaved =', "electron.registerMsgListener('isModified'")
   assert.match(documentDialogs,/extension: 'pdf'/)
@@ -55,7 +54,6 @@ export function fileCode({desktop}) {
   const app = App.prototype
   ${externalComms}
   ${aiModels}
-  ${appVersion}
   ${history}
   LocalFile.prototype.isOlderDesktopVersion = function(latestFile) {
     ${staleCheck}

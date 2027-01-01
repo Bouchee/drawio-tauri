@@ -60,6 +60,8 @@ fn prepare(input: &Path, options: &Value, timeout: u64) -> Option<io::Result<Vec
     }
 }
 
+include!("../../gen/html-layouts.rs");
+
 // Field order is observable in the viewer's data-mxgraph attribute.
 #[derive(Serialize)]
 struct Viewer<'a> {
@@ -142,10 +144,6 @@ fn page_count(xml: &str) -> Option<u64> {
 }
 
 fn render(input: &Path, options: &Value) -> Option<Vec<u8>> {
-    if options["normalize"] == true || !options["layout"].is_null() || !options["layers"].is_null()
-    {
-        return None;
-    }
     let title = input.file_stem()?.to_str()?;
     // The editor recognizes Visio extensions before a query string.
     if title.contains('?') {
@@ -199,34 +197,13 @@ fn render(input: &Path, options: &Value) -> Option<Vec<u8>> {
         edit: text("htmlEditLink"),
     };
     let mut html = Html(Vec::with_capacity(xml.len()));
-    html.0.extend_from_slice(
-        br#"<!--[if IE]><meta http-equiv="X-UA-Compatible" content="IE=5,IE=9" ><![endif]-->
-<!DOCTYPE html>
-<html>
-<head>
-<title>"#,
-    );
+    let fit = options["htmlFit"] != false;
+    let [head, body, tail] =
+        HTML_LAYOUTS[2 * usize::from(fit) + usize::from(viewer.toolbar.is_some())];
+    html.0.extend_from_slice(head.as_bytes());
     html.write_all(title.as_bytes()).ok()?;
-    html.0.extend_from_slice(
-        br#"</title>
-<meta charset="utf-8"/>
-</head>
-<body>
-<div class="mxgraph" style=""#,
-    );
-    if options["htmlFit"] != false {
-        html.0.extend_from_slice(b"max-width:100%;");
-    }
-    if viewer.toolbar.is_some() {
-        html.0.extend_from_slice(b"border:1px solid transparent;");
-    }
-    html.0.extend_from_slice(br#"" data-mxgraph=""#);
+    html.0.extend_from_slice(body.as_bytes());
     serde_json::to_writer(&mut html, &viewer).ok()?;
-    html.0.extend_from_slice(
-        br#""></div>
-<script type="text/javascript" src="https://viewer.diagrams.net/js/viewer-static.min.js"></script>
-</body>
-</html>"#,
-    );
+    html.0.extend_from_slice(tail.as_bytes());
     Some(html.0)
 }

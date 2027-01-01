@@ -1,4 +1,6 @@
+mod embedded;
 mod html;
+use crate::format::{classify, Format};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
 use serde::Serialize;
@@ -24,7 +26,7 @@ pub struct Args {
     /// Open a blank document when no input is given
     #[arg(short = 'c', long, conflicts_with = "export")]
     pub create: bool,
-    /// Desktop interface scale (0.5 to 3)
+    /// Desktop interface scale (0.25 to 5)
     #[arg(short='z', long, value_parser=parse_zoom, conflicts_with="export")]
     pub zoom: Option<f64>,
     #[arg(short = 'r', long)]
@@ -45,7 +47,9 @@ pub struct Args {
     pub options: Options,
     pub inputs: Vec<PathBuf>,
 }
-const FORMATS: [&str; 8] = ["pdf", "png", "jpg", "jpeg", "svg", "xml", "html", "json"];
+include!("../../gen/cli-rules.rs");
+#[cfg(test)]
+mod upstream_tests;
 
 #[derive(clap::Args, Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -143,8 +147,8 @@ pub fn mark(stage: &str) {
 fn parse_zoom(raw: &str) -> Result<f64, String> {
     raw.parse::<f64>()
         .ok()
-        .filter(|v| (0.5..=3.).contains(v))
-        .ok_or_else(|| "Expected a zoom factor between 0.5 and 3".into())
+        .filter(|v| crate::platform::INTERFACE_ZOOM.contains(v))
+        .ok_or_else(|| "Expected a zoom factor between 0.25 and 5".into())
 }
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
@@ -155,6 +159,8 @@ fn extension(p: &Path) -> String {
         .to_string_lossy()
         .to_ascii_lowercase()
 }
+include!("../../gen/scan-extensions.rs");
+
 fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for item in fs::read_dir(dir)? {
         let item = item?;
@@ -166,7 +172,7 @@ fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> i
         if kind.is_dir() && recursive && path != skip {
             inputs(&path, true, skip, out)?
         }
-        if kind.is_file() && (crate::diagram_path(&path) || extension(&path) == "csv") {
+        if kind.is_file() && SCAN_EXTENSIONS.contains(&extension(&path).as_str()) {
             out.push(path)
         }
     }
@@ -201,7 +207,10 @@ impl Job {
     }
 
     fn native_diagram(&self) -> bool {
-        matches!(extension(&self.input).as_str(), "drawio" | "dio" | "xml")
+        matches!(
+            classify(&self.input),
+            Some(Format::Drawio | Format::Dio | Format::Xml)
+        )
     }
 }
 struct Active {
@@ -234,6 +243,31 @@ fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
         Err(e) => Err(e),
     }
 }
+impl Options {
+    // Resolve the destination extension before applying any format-specific rules.
+    fn normalize_export(&mut self) -> io::Result<()> {
+        let format = self.format.as_str();
+        if format == "html" {
+            if self.layout.is_some() {
+                return Err(invalid("Layout is not supported for HTML export"));
+            }
+            if self.normalize {
+                return Err(invalid("Normalize is not supported for HTML export"));
+            }
+            if self.layers.is_some() || self.all_layers_bounds {
+                return Err(invalid("Layer selection is not supported for HTML export"));
+            }
+        }
+        if self.optimize_svg && format != "svg" {
+            eprintln!("Warning: ignored for {format} export (SVG format only): --optimize-svg");
+            self.optimize_svg = false;
+        }
+        self.all_pages &= ALL_PAGE_FORMATS.contains(&format);
+        self.crop &= format == "pdf";
+        Ok(())
+    }
+}
+
 impl Batch {
     fn plan(mut args: Args) -> io::Result<Self> {
         let opt = &mut args.options;
@@ -275,6 +309,7 @@ impl Batch {
                 return Err(invalid("Unsupported output extension"));
             }
         }
+        opt.normalize_export()?;
         let mut queue = VecDeque::new();
         let mut outputs = HashSet::new();
         let mut sources = HashSet::new();
@@ -301,6 +336,15 @@ impl Batch {
                 files.push(root.clone())
             }
             for input in files {
+                // A skipped preview is still an input. Never overwrite it with another job.
+                sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
+                if folder
+                    && classify(&input) == Some(Format::Embedded)
+                    && !embedded::contains_diagram(&extension(&input), &fs::read(&input)?)
+                {
+                    println!("Skipping {} (no diagram data)", input.display());
+                    continue;
+                }
                 let relative = input.strip_prefix(base).unwrap();
                 let output = single
                     .cloned()
@@ -314,7 +358,6 @@ impl Batch {
                         }
                     }
                 }
-                sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
                 let parent = output
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
@@ -344,7 +387,7 @@ impl Batch {
         if !existing_outputs.is_disjoint(&sources) {
             return Err(invalid("Output would replace input; specify another -o"));
         }
-        if queue.is_empty() && !args.check {
+        if sources.is_empty() && !args.check {
             return Err(invalid("No matching files"));
         }
         Ok(Self {
@@ -415,6 +458,7 @@ fn job_payload(batch: &mut Batch, label: &str, job_id: usize) -> Result<serde_js
     if batch.args.options.format == "pdf" {
         value["pdfBatch"] = super::export::pdf_batch();
     }
+    value["nativeDiagram"] = job.native_diagram().into();
     value["name"] = job
         .input
         .file_name()
@@ -684,6 +728,14 @@ fn start(app: &tauri::AppHandle, index: usize) {
     let viewer = batch.use_viewer(&label);
     drop(batch);
     let mut config = app.config().app.windows[0].clone();
+    // Keep the configured offline and startup flags on the headless page.
+    config.url = tauri::WebviewUrl::App(
+        config
+            .url
+            .to_string()
+            .replacen("index.html", "cli.html", 1)
+            .into(),
+    );
     config.visible = false;
     config.focus = false;
     config.label = label.clone();

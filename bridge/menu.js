@@ -1,7 +1,6 @@
-window.installMenu = ui => {
+window.installMenu = (ui,invoke) => {
   const windows = location.hostname === 'tauri.localhost'
   const graph = ui.editor.graph
-  const invoke = window.__TAURI__.core.invoke
   const editingText = () => {
     const el = document.activeElement
     return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
@@ -79,6 +78,7 @@ window.installMenu = ui => {
   // WebKit omits the desktop rotation shortcut for Safari.
   if (!windows) ui.actions.get('turn').shortcut = Editor.ctrlKey + '+R'
   const menus = ui.menus
+  let settingsId
   if (!windows) {
     window.installAppMenuHelpers(ui,{
       registerMsgListener(name,listener) {
@@ -87,11 +87,13 @@ window.installMenu = ui => {
       sendMessage(name,data) {
         if (name === 'appMenuEdit') return document.execCommand(data)
         if (name !== 'appMenu') return
-        const {getMenuLabels,readMenus} = window.desktopMenus
+        const {getMenuLabels,readMenus,findSettings} = window.desktopMenus
         const entry = readMenus(data)
         if (!entry) return
+        const settings = findSettings(entry)?.item
+        settingsId = settings?.enabled ? settings.id : null
         const labels = getMenuLabels(entry.language ?? urlParams.appLang)
-        invoke('update_menu',{menus:entry.menus,labels,blocked:entry.blocked}).catch(error => {
+        invoke('update_menu',{menus:entry.menus,labels,blocked:entry.blocked,settingsEnabled:settingsId != null}).catch(error => {
           ui.lastAppMenu = null
           console.error(error)
         })
@@ -99,8 +101,6 @@ window.installMenu = ui => {
     })
   }
   window.installDesktopFileMenu.call(menus,ui)
-  const settings = () => ['simpleSettings','configuration'].map(id => ui.actions.get(id))
-    .find(action => action?.isVisible() && action.isEnabled())
   window.desktopMenu = command => {
     if (command.includes('/')) {
       const [group,key] = command.split('/')
@@ -108,7 +108,7 @@ window.installMenu = ui => {
     }
     if (editingText() && ['undo','redo','selectAll'].includes(command)) return document.execCommand(command)
     if (ui.dialog) return
-    if (command === 'settings') return settings()?.funct()
+    if (command === 'settings') return settingsId && window.activateMenuItem({id:settingsId})
     if (command === 'new') return openWindow('new_window')
     const action = ui.actions.get(command)
     if (action?.isEnabled()) return action.funct()
@@ -163,7 +163,7 @@ window.installMenu = ui => {
       const file = ui.getCurrentFile()
       const cell = graph.cellEditor.editingCell
       const id = token
-      const live = () => id === token && !ui.dialog && file && file === ui.getCurrentFile() && file.isEditable() &&
+      const live = () => id === token && !ui.dialog && window.desktopCanEdit(ui,file) &&
         graph.isEnabled() && graph.isEditing() && cell === graph.cellEditor.editingCell &&
         graph.cellEditor.isContentEditing() && graph.cellEditor.textarea?.contains(image) &&
         image.isConnected && image.isContentEditable && image.src === src && (image.currentSrc || src) === src
@@ -198,19 +198,15 @@ window.installMenu = ui => {
 
   // Cocoa can dispatch a menu click without the Meta keydown that arms draw.io's clipboard element.
   const canvas = () => !ui.dialog && !editingText() && graph.isEnabled() && !graph.isMouseDown
-  const writable = () => canvas() && ui.getCurrentFile()?.isEditable() && !graph.isCellLocked(graph.getDefaultParent())
+  const writable = (file=ui.getCurrentFile()) => canvas() && window.desktopCanEdit(ui,file) && !graph.isCellLocked(graph.getDefaultParent())
+  const canCut = cells => cells.every(cell => !graph.isCellLocked(cell) && graph.isCellDeletable(cell))
   const editTarget = () => {
     const file = ui.getCurrentFile()
     const page = ui.currentPage
     const layer = graph.getDefaultParent()
     const focused = document.hasFocus()
-    return () => file === ui.getCurrentFile() && page === ui.currentPage && layer === graph.getDefaultParent() &&
-      (!focused || document.hasFocus()) && writable()
-  }
-  const selection = cut => {
-    let cells = graph.getSelectionCells()
-    if (cut) cells = graph.getCutCells(cells)
-    return mxUtils.sortCells(graph.getExportableCells(graph.model.getTopmostCells(cells)))
+    return () => page === ui.currentPage && layer === graph.getDefaultParent() &&
+      (!focused || document.hasFocus()) && writable(file)
   }
   const remember = (cells,xml,cut) => {
     mxClipboard.copy(graph,cells)
@@ -227,12 +223,11 @@ window.installMenu = ui => {
     let changed = false
     const invalidate = () => { changed = true }
     try {
-      const cells = selection(true)
-      if (!cells.length) return
-      const xml = mxUtils.getXml(graph.encodeCells(cells))
+      const {cells,xml} = window.desktopMenus.encodeSelection(graph,true)
+      if (!cells.length || !canCut(cells)) return
       model.addListener(mxEvent.CHANGE,invalidate)
       await navigator.clipboard.writeText(xml)
-      if (!changed && model === graph.model && live()) remember(cells,xml,true)
+      if (!changed && model === graph.model && live() && canCut(cells)) remember(cells,xml,true)
     } catch (error) { ui.handleError(error) }
     finally { model.removeListener(invalidate) }
   }
@@ -249,9 +244,8 @@ window.installMenu = ui => {
       const cut = type === 'cut'
       if (cut && !writable()) return
       try {
-        const cells = selection(cut)
-        if (!cells.length) return
-        const xml = mxUtils.getXml(graph.encodeCells(cells))
+        const {cells,xml} = window.desktopMenus.encodeSelection(graph,cut)
+        if (!cells.length || (cut && !canCut(cells))) return
         event.clipboardData.setData('text/plain', xml)
         event.preventDefault()
         remember(cells,xml,cut)
@@ -264,12 +258,23 @@ window.installMenu = ui => {
     event.preventDefault()
     if (!writable()) return
     // Prefer editable diagrams over previews, and bitmaps over Office HTML placeholders.
-    const diagram = /^(<|%3C)(mxGraphModel|mxfile)/i.test(event.clipboardData.getData('text/plain'))
-    const image = Array.from(event.clipboardData.files).find(file => /^image\/(png|jpeg)$/i.test(file.type))
-    if (image && !diagram) {
+    const data = event.clipboardData
+    const image = Array.from(data.files).find(file => /^image\/(png|jpeg)$/i.test(file.type))
+    if (image || data.types.includes('text/html')) {
+      let xml = data.getData('text/plain').trim()
+      if (xml.startsWith('%')) {
+        try { xml = decodeURIComponent(xml).trim() } catch { xml = '' }
+      }
+      if (ui.isCompatibleString(xml)) {
+        try { ui.pasteXml(xml,true,true,event,false) }
+        catch (error) { ui.handleError(error) }
+        return
+      }
+    }
+    if (image) {
       const point = graph.getInsertPoint()
       return ui.importFiles([image], point.x, point.y, ui.maxImageSize)
     }
-    ui.pasteCells(event, document.createElement('div'), true, true, diagram)
+    ui.pasteCells(event, document.createElement('div'), true, true)
   }, true)
 }

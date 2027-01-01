@@ -25,9 +25,9 @@ function viewerSupports(node, preflight = false) {
 
 async function startViewer(startFullEditor) {
   const job = await window.preloadViewerJob()
-  const bytes = Uint8Array.fromBase64?.(job.data) ?? Uint8Array.from(atob(job.data),c=>c.charCodeAt(0))
-  const xml = new TextDecoder('utf-8',{fatal:true}).decode(bytes)
-  const root = new DOMParser().parseFromString(xml,'text/xml').documentElement
+  // A direct fallback keeps this job. A page reload gets the original bytes from the host.
+  job.decodedXml = window.decodeCliText(job.data)
+  const root = new DOMParser().parseFromString(job.decodedXml,'text/xml').documentElement
   if (!viewerSupports(root,true)) return startFullEditor()
 
   const load = src => new Promise((resolve,reject) => mxscript(src,resolve,null,null,null,reject))

@@ -149,9 +149,11 @@ fn link_policy() {
     }
 }
 
+pub(crate) const INTERFACE_ZOOM: std::ops::RangeInclusive<f64> = 0.25..=5.0;
+
 #[tauri::command]
 pub fn interface_zoom(window: WebviewWindow, scale: f64) -> Result<(), String> {
-    if !(0.25..=5.0).contains(&scale) {
+    if !INTERFACE_ZOOM.contains(&scale) {
         return Err("Invalid interface zoom".into());
     }
     window.set_zoom(scale).map_err(|e| e.to_string())

@@ -257,28 +257,43 @@ fn numbered_pdf_outputs_are_assigned_in_input_order() {
 }
 
 #[test]
-fn recursive_import_matches_desktop_formats_and_cli_csv() {
+fn scan_follows_desktop_export_list_without_changing_open_permissions() {
     let dir = tempfile::tempdir().unwrap();
-    let formats = [
-        "drawio", "DIO", "xml", "png", "svg", "pdf", "vsdx", "VsTx", "vssx", "vsd", "vst", "vss",
-        "mmd", "mermaid",
+    let matrix = [
+        ("drawio", Some(Format::Drawio), true),
+        ("DIO", Some(Format::Dio), true),
+        ("xml", Some(Format::Xml), true),
+        ("png", Some(Format::Embedded), true),
+        ("SVG", Some(Format::Embedded), true),
+        ("pdf", Some(Format::Embedded), true),
+        ("vsdx", Some(Format::Import), true),
+        ("VsTx", Some(Format::Import), false),
+        ("vssx", Some(Format::Import), false),
+        ("vsd", Some(Format::Import), false),
+        ("vst", Some(Format::Import), false),
+        ("vss", Some(Format::Import), false),
+        ("mmd", Some(Format::Import), true),
+        ("mermaid", Some(Format::Import), true),
+        ("csv", None, true),
+        ("vdx", None, false),
+        ("vsx", None, false),
+        ("txt", None, false),
     ];
-    for ext in formats {
+    let mut expected = Vec::new();
+    for (ext, kind, scan) in matrix {
         let path = dir.path().join(format!("sample.{ext}"));
-        assert!(crate::diagram_path(&path));
-        fs::write(path, b"").unwrap();
-    }
-    for ext in ["csv", "vdx", "vsx", "txt"] {
-        let path = dir.path().join(format!("sample.{ext}"));
-        assert!(!crate::diagram_path(&path));
-        fs::write(path, b"").unwrap();
+        assert_eq!(classify(&path), kind);
+        fs::write(&path, b"").unwrap();
+        if scan {
+            expected.push(path);
+        }
     }
     let mut found = vec![];
     inputs(dir.path(), true, Path::new(""), &mut found).unwrap();
-    assert_eq!(found.len(), formats.len() + 1);
-    assert!(found
-        .iter()
-        .all(|p| crate::diagram_path(p) || extension(p) == "csv"));
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(found.len(), SCAN_EXTENSIONS.len());
 }
 #[test]
 #[cfg(unix)]
@@ -378,5 +393,48 @@ fn viewer_requires_native_input_and_default_rendering() {
         &["--all-pages"],
     ] {
         assert!(!eligible("a.drawio", svg, flags), "{flags:?}");
+    }
+}
+
+#[test]
+fn effective_output_format_controls_export_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.drawio");
+    fs::write(&input, "test").unwrap();
+    let plan = |extra: &[&str], ext: &str| {
+        let out = dir.path().join(format!("target.{ext}"));
+        Batch::plan(
+            Args::try_parse_from(
+                ["app", "-x"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .chain(["-o", out.to_str().unwrap(), input.to_str().unwrap()]),
+            )
+            .unwrap(),
+        )
+    };
+    for flags in [
+        &["--normalize"][..],
+        &["--layout", "verticalFlow"],
+        &["--layers", "1"],
+        &["--all-layers-bounds"],
+    ] {
+        assert!(plan(flags, "html").is_err());
+    }
+    let png = plan(&["-a", "--optimize-svg", "--crop"], "png").unwrap();
+    let o = png.args.options;
+    assert!(!o.all_pages && !o.optimize_svg && !o.crop);
+    let svg = plan(&["-a", "--optimize-svg", "-f", "html"], "svg").unwrap();
+    assert!(svg.args.options.all_pages && svg.args.options.optimize_svg);
+}
+
+#[test]
+fn startup_accepts_the_interface_zoom_range() {
+    for arg in ["0.25", "0.5", "1.125", "3", "5"] {
+        let args = Args::try_parse_from(["app", "--zoom", arg]).unwrap();
+        assert_eq!(args.zoom, arg.parse().ok());
+    }
+    for arg in ["0.249", "5.01", "NaN", "inf", "0"] {
+        assert!(Args::try_parse_from(["app", "--zoom", arg]).is_err());
     }
 }

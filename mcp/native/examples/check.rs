@@ -114,6 +114,61 @@ fn model(s: &str) -> String {
 fn bytes(p: &Path) -> Vec<u8> {
     fs::read(p).unwrap()
 }
+// Run the editor's actual codec against the native page tools without the drawing worker.
+fn interop(host: &Path) {
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path();
+    let mut client = Client::new(host, tmp);
+    let cli = host.with_file_name(format!("drawio-tauri{}", env::consts::EXE_SUFFIX));
+    let export = |input: &Path, output: &str, flags: &[&str]| {
+        let path = tmp.join(output);
+        let result = Command::new(&cli)
+            .current_dir(tmp)
+            .env("HOME", tmp)
+            .env("CFFIXED_USER_HOME", tmp)
+            .env("WEBVIEW2_USER_DATA_FOLDER", tmp.join("webview"))
+            .args(["-x", "--timeout", "20"])
+            .args(flags)
+            .arg("-o")
+            .arg(&path)
+            .arg(input)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        path
+    };
+    let source = tmp.join("source.drawio");
+    fs::write(&source, format!(r#"<mxfile><diagram id="a" name="A">{XML}</diagram><diagram id="b" name="B">{XML}</diagram></mxfile>"#)).unwrap();
+    for (name, flags) in [("plain.xml", &["-u"][..]), ("compressed.xml", &[][..])] {
+        let file = export(&source, name, flags);
+        let model = client.get(&file, "a");
+        assert!(model.contains("输入"));
+        client.set(&file, "a", &model.replace("输入", "更新+50%"));
+        let text = fs::read_to_string(&file).unwrap();
+        let doc = Document::parse(&text).unwrap();
+        let page = doc.root_element().first_element_child().unwrap();
+        assert_eq!(page.first_element_child().is_some(), name == "plain.xml");
+        let roundtrip = export(&file, "decoded.xml", &["-u"]);
+        let xml = fs::read_to_string(roundtrip).unwrap();
+        assert!(xml.contains("更新+50%") && xml.contains("输入"));
+        println!("PASS CLI to MCP to CLI: {name}");
+    }
+    for ext in ["png", "svg"] {
+        let path = export(
+            &tmp.join("compressed.xml"),
+            &format!("image.drawio.{ext}"),
+            &["-e", "-p", "1"],
+        );
+        let before = bytes(&path);
+        assert!(client.get(&path, "0").contains("更新+50%"));
+        client.bad("set_page", json!({"path":path,"page":"0","content":XML}));
+        assert_eq!(bytes(&path), before);
+        let decoded = export(&path, "image.xml", &["-u"]);
+        assert!(fs::read_to_string(decoded).unwrap().contains("更新+50%"));
+        println!("PASS CLI and MCP read the same read-only {ext} diagram");
+    }
+}
+
 fn pages(host: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let mut client = Client::new(host, dir.path());
@@ -606,6 +661,9 @@ fn main() {
     #[cfg(windows)]
     let bin = app;
     let host = bin.join(format!("drawio-mcp{}", env::consts::EXE_SUFFIX));
+    if flag("--interop") {
+        return interop(&host);
+    }
     if flag("--pages") {
         return pages(&host);
     }
@@ -733,6 +791,20 @@ fn editor(c: &mut Client, tmp: &Path, bin: &Path) {
         }
         assert_eq!(&current(c)["revision"], rev);
         c.bad("undo", json!({"revision":rev}));
+        for cells in [
+            vec![
+                json!({"x":1,"y":2,"label":"safe"}),
+                json!({"x":100001,"y":0,"label":"reject"}),
+            ],
+            vec![json!({"x":1,"y":2,"label":"excess"}); 101],
+        ] {
+            c.bad(insert, json!({"revision":rev,"cells":cells}));
+        }
+        c.bad(
+            connect,
+            json!({"revision":rev,"source":"a","target":"b","label":"x".repeat(4097)}),
+        );
+        c.bad(update, json!({"revision":rev,"cells":[{"id":"a"}]}));
         c.bad(
             update,
             json!({"revision":rev,"cells":[{"id":"a","label":"bad"},{"id":"missing","x":1}]}),

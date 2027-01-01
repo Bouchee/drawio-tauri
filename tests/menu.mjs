@@ -88,24 +88,70 @@ export async function testMenu(ui, invoke) {
   graph.view.setUnit(unit === mxConstants.POINTS ? mxConstants.INCHES : mxConstants.POINTS)
   check(JSON.parse(localStorage.getItem(mxSettings.key))?.unit === graph.view.unit, 'persist units')
   graph.view.setUnit(unit)
-  async function shortcut(settings) {
-    if (mxClient.IS_WIN) return window.desktopMenu(settings ? 'settings' : 'selectAll')
+  async function shortcut(settings,enabled = true) {
+    if (mxClient.IS_WIN) {
+      if (!settings) return window.desktopMenu('selectAll')
+      const action = ui.actions.get('simpleSettings')
+      check(menuLabels('simpleMore').includes(action.getTitle()) && action.isEnabled(), 'Fusion settings entry')
+      return action.funct()
+    }
     for (let i=0; ; i++) {
-      try { await invoke('test_menu_key',{settings}); break }
+      try {
+        check(await invoke('test_menu_key',{settings}) === enabled,'native menu enabled state')
+        break
+      }
       catch (e) {
         if (String(e) !== 'Wrong focused window' || i >= 20) throw e
         await new Promise(resolve=>setTimeout(resolve,50))
       }
     }
   }
-  await shortcut(true)
-  for (let i=0; i<40 && !ui.dialog; i++) await new Promise(resolve=>setTimeout(resolve,25))
-  check(ui.dialog, 'settings in focused window')
+  async function openSettings() {
+    await shortcut(true)
+    for (let i=0; i<40 && !ui.dialog; i++) await new Promise(resolve=>setTimeout(resolve,25))
+    check(ui.dialogs?.length === 1, 'one settings dialog in focused window')
+  }
+  async function waitForCanvas() {
+    // Fusion keeps the modal overlay during its closing animation.
+    const blocked = () => mxClient.IS_MAC ? ui.isAppMenuBlocked() : ui.dialog || ui.spinner.active || ui.isBehindModal(graph.container)
+    for (let i=0; i<40 && blocked(); i++) await new Promise(resolve=>setTimeout(resolve,25))
+    check(!blocked(), 'dialog released canvas keyboard focus')
+  }
+  // The Windows editor uses Fusion's More menu. Only macOS has a native Settings shortcut.
+  if (mxClient.IS_WIN) {
+    const hidden = Menus.prototype.hiddenMenuItems
+    try {
+      Menus.prototype.hiddenMenuItems = {...hidden,simpleSettings:true}
+      check(!menuLabels('simpleMore').includes(ui.actions.get('simpleSettings').getTitle()), 'hidden Fusion settings')
+    } finally { Menus.prototype.hiddenMenuItems = hidden }
+  }
+  await openSettings()
   const languages = [...document.querySelectorAll('.geDialog select')].find(
     select => [...select.options].some(option => option.text === '简体中文'))
   check(languages?.options[0].text === mxResources.get('automatic'), 'Fusion language settings')
   check(document.querySelector('.geDialog').textContent.toLowerCase().includes(mxResources.get('spellCheck').toLowerCase()), 'Fusion spell checker')
   ui.hideDialog()
+  if (mxClient.IS_MAC) {
+    const hidden = Menus.prototype.hiddenMenuItems
+    try {
+      await waitForCanvas()
+      Menus.prototype.hiddenMenuItems = {...hidden,simpleSettings:true}
+      ui.updateAppMenu()
+      await openSettings()
+      check([...ui.dialog.container.querySelectorAll('[role=tab]')].some(tab => tab.textContent === mxResources.get('formatJson')),
+        'hidden theme settings open Configuration')
+      ui.hideDialog()
+      await waitForCanvas()
+      Menus.prototype.hiddenMenuItems.configuration = true
+      ui.updateAppMenu()
+      await shortcut(true,false)
+      check(!ui.dialog, 'hidden settings stay closed')
+      await invoke('report',{message:'PASS native Cmd+, settings, configuration and disabled'})
+    } finally {
+      Menus.prototype.hiddenMenuItems = hidden
+      ui.updateAppMenu()
+    }
+  }
   const send = (type, data) => {
     const event = new Event(type, {bubbles: true, cancelable: true})
     Object.defineProperty(event, 'clipboardData', {value: data})
@@ -113,10 +159,7 @@ export async function testMenu(ui, invoke) {
   }
   async function select(cell) {
     graph.clearSelection()
-    // Fusion keeps the modal overlay during its closing animation.
-    const blocked = () => mxClient.IS_MAC ? ui.isAppMenuBlocked() : ui.dialog || ui.spinner.active || ui.isBehindModal(graph.container)
-    for (let i=0; i<40 && blocked(); i++) await new Promise(resolve=>setTimeout(resolve,25))
-    check(!blocked(), 'dialog released canvas keyboard focus')
+    await waitForCanvas()
     // AppKit applies a focus request on a subsequent event-loop turn.
     await shortcut(false)
     for (let i=0; i<40 && !graph.isCellSelected(cell); i++) await new Promise(resolve=>setTimeout(resolve,25))
@@ -211,15 +254,19 @@ export async function testMenu(ui, invoke) {
     check(pendingImage, 'upstream copyAsImage action dispatched')
     const bytes = await pendingImage
     check(new Uint8Array(bytes).slice(0, 4).join(',') === '137,80,78,71', 'PNG signature')
-    const mixed = new DataTransfer()
-    mixed.setData('text/html', '<b>placeholder</b>')
-    mixed.setData('text/plain', mxUtils.getXml(graph.encodeCells([cell])))
-    mixed.items.add(new File([bytes], 'preview.png', {type: 'image/png'}))
-    check(send('paste', mixed), 'capture mixed clipboard')
-    const copy = graph.getChildVertices(layer).find(c => c !== cell)
-    check(copy?.value === label && copy.geometry.width === cell.geometry.width, 'prefer graph over preview')
-    graph.removeCells([copy])
-    graph.setSelectionCell(cell)
+    const xml = mxUtils.getXml(graph.encodeCells([cell]))
+    const declared = '  <?xml version="1.0"?>\n'+xml
+    for (const text of [xml, '  '+xml, declared, encodeURIComponent(declared)]) {
+      const mixed = new DataTransfer()
+      mixed.setData('text/html', '<b>placeholder</b>')
+      mixed.setData('text/plain', text)
+      mixed.items.add(new File([bytes], 'preview.png', {type: 'image/png'}))
+      check(send('paste', mixed), 'capture mixed clipboard')
+      const copy = graph.getChildVertices(layer).find(c => c !== cell)
+      check(copy?.value === label && copy.geometry.width === cell.geometry.width, 'prefer graph over preview')
+      graph.removeCells([copy])
+      graph.setSelectionCell(cell)
+    }
     const old = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const handle = ui.handleError
     let refused = false
@@ -228,8 +275,41 @@ export async function testMenu(ui, invoke) {
         writeText: async () => { throw Error('test refusal') }
       }})
       ui.handleError = error => { refused = error.message === 'test refusal' }
+      const file = ui.getCurrentFile()
+      const editable = file.editable
+      const style = graph.model.getStyle(cell)
+      try {
+        // Permission can change before the descriptor event disables the graph.
+        file.editable = false
+        check(graph.isEnabled() && !file.isEditable(), 'stale enabled canvas')
+        await window.checkLiveBusy('read-only file')
+        await ui.actions.get('cut').funct()
+        const copy = new DataTransfer()
+        check(send('copy',copy) && copy.getData('text/plain').includes(label), 'read-only copy')
+        send('paste',copy)
+        check(!refused && graph.getChildVertices(layer).length === 1, 'read-only clipboard')
+        file.editable = editable
+        graph.setCellStyles('deletable','0',[cell])
+        await ui.actions.get('cut').funct()
+        check(!refused && graph.model.contains(cell), 'non-deletable cut')
+      } finally {
+        file.editable = editable
+        graph.model.setStyle(cell,style)
+      }
       await ui.actions.get('cut').funct()
       check(refused && graph.model.contains(cell), 'refused cut keeps the selection')
+      let finish
+      navigator.clipboard.writeText = xml => new Promise(resolve => {
+        check(xml === mxUtils.getXml(graph.encodeCells([cell])), 'cut XML')
+        finish = resolve
+      })
+      const pending = ui.actions.get('cut').funct()
+      check(finish && graph.model.contains(cell), 'cut waits for clipboard')
+      graph.model.setValue(cell,label+'!')
+      finish()
+      await pending
+      check(graph.model.contains(cell), 'edit during cut preserves cell')
+      graph.model.setValue(cell,label)
     } finally {
       ui.handleError = handle
       if (old) Object.defineProperty(navigator, 'clipboard', old)
@@ -237,6 +317,7 @@ export async function testMenu(ui, invoke) {
     }
     const image = new DataTransfer()
     image.setData('text/html', '<span>placeholder</span>')
+    image.setData('text/plain', '<mxGraphModel')
     image.items.add(new File([bytes], 'clipboard.png', {type: 'image/png'}))
     check(send('paste', image), 'capture image paste')
     for (let i=0; i<100 && graph.getChildVertices(layer).length < 2; i++) {

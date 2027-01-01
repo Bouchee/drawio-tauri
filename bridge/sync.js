@@ -5,32 +5,33 @@ window.installSync = (ui, handle,invoke) => {
   let busy = false
   let warned
 
-  let paths = []
-  const refresh = () => invoke('recent_files').then(list => {
-    // App.addRecent displays ten items. Preserve the existing on-disk history.
-    paths = list.slice(0,10)
-    ui.scheduleAppMenuUpdate?.()
-  }).catch(fail)
+  let paths
+  // finishOpen starts the first read after the initial document or its fallback.
+  const refresh = ui.refreshRecent = () => {
+    paths ??= []
+    return invoke('recent_files').then(list => {
+      // App.addRecent displays ten items. Preserve the existing on-disk history.
+      paths = list.slice(0,10)
+      ui.scheduleAppMenuUpdate?.()
+    }).catch(fail)
+  }
   ui.editor.addListener('fileLoaded',() => {
-    refresh()
+    if (paths) refresh()
     const file = ui.getCurrentFile()
     if (file?.recordOwnState && !file.ownStateHashes) {
       file.recordOwnState()
       file.addListener('contentChanged', () => file.recordOwnState())
     }
   })
-  window.addEventListener('focus',refresh)
-  refresh()
+  window.addEventListener('focus',() => { if (paths) refresh() })
   window.installRecentMenu.call(ui.menus,{
-    getRecent: () => paths.map(window.recentEntry),
+    getRecent: () => (paths || []).map(window.recentEntry),
     resetRecent: () => invoke('clear_recent').then(refresh).catch(fail),
     // The host checks for unsaved edits again after opening the handle.
     openRecent: path => ui.openRecent(path).catch(fail)
   })
   async function read(source) {
-    const result = /\.pdf$/i.test(source.name)
-      ? await window.readDesktopFile(source)
-      : await new Promise((resolve, reject) => ui.loadFileSystemEntry(source, resolve, reject))
+    const result = await window.readDesktopFile(source)
     const pages = result.getShadowPages()
     if (!pages?.length || pages.some(page => !page)) throw new Error(mxResources.get('notADiagramFile'))
     return result
@@ -47,7 +48,7 @@ window.installSync = (ui, handle,invoke) => {
     success(backup)
   })
 
-  function canMerge(file, incoming) {
+  function mergeDiffs(file, incoming) {
     // DrawioFile.mergeFile patches whole file attributes separately from diffPages.
     const conflicts = (before, current, next) => current !== before && next !== before && current !== next
     if (conflicts(file.getShadowVars(), ui.fileNode?.getAttribute('vars') ?? null, incoming.getShadowVars())) return false
@@ -57,8 +58,10 @@ window.installSync = (ui, handle,invoke) => {
     if (Object.keys(current).some(key => conflicts(shadow[key], current[key], next[key]))) return false
 
     const base = file.getShadowPages()
-    const local = ui.diffPages(base, ui.pages)
-    const remote = ui.diffPages(base, incoming.getShadowPages())
+    const currentPages = ui.pages
+    const nextPages = incoming.getShadowPages()
+    const local = ui.diffPages(base, currentPages)
+    const remote = ui.diffPages(base, nextPages)
     if (local.i || local.r || remote.i || remote.r) return false
     const ids = cells => [
       ...Object.keys(cells?.u || {}), ...(cells?.r || []), ...(cells?.i || []).map(c => c.id)
@@ -70,7 +73,34 @@ window.installSync = (ui, handle,invoke) => {
       const edited = new Set(ids(other.cells))
       if (ids(patch.cells).some(cell => edited.has(cell))) return false
     }
-    return true
+    return {base, checked:new Map([[currentPages,local],[nextPages,remote]])}
+  }
+
+  function mergeFile(file,incoming,resolve,reject) {
+    const revision = file.lastChanged
+    const diffs = mergeDiffs(file,incoming)
+    if (!diffs) throw new Error(mxResources.get('saveFileOutOfSync'))
+    file.clearAutosave()
+    if (file.sync || file.isRealtime()) return file.synchronizeFile(resolve,reject,incoming)
+
+    // With a supplied LocalFile, upstream consumes both diffs synchronously, before patching.
+    const own = Object.hasOwn(ui,'diffPages')
+    const diff = ui.diffPages
+    ui.diffPages = function(base,pages) {
+      if (arguments.length === 2 && base === diffs.base && diffs.checked.has(pages)) {
+        if (file.lastChanged !== revision) throw new Error(mxResources.get('saveFileOutOfSync'))
+        const result = diffs.checked.get(pages)
+        diffs.checked.delete(pages)
+        return result
+      }
+      return diff.apply(this,arguments)
+    }
+    try { file.synchronizeFile(resolve,reject,incoming) }
+    finally {
+      diffs.checked.clear()
+      if (own) ui.diffPages = diff
+      else delete ui.diffPages
+    }
   }
 
   async function sync(manual = false, merge = false) {
@@ -124,9 +154,7 @@ window.installSync = (ui, handle,invoke) => {
         return conflict(file.isModified() ? 'merge' : 'synchronize')
       }
       if (file.isModified()) {
-        if (!canMerge(file, incoming)) throw new Error(mxResources.get('saveFileOutOfSync'))
-        file.clearAutosave()
-        await new Promise((resolve, reject) => file.synchronizeFile(resolve, reject, incoming))
+        await new Promise((resolve,reject) => mergeFile(file,incoming,resolve,reject))
         file.fileHandle = incoming.fileHandle
         file.desc = incoming.desc
         if (file.editable !== incoming.editable) file.setEditable(incoming.editable)

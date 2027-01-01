@@ -1,5 +1,5 @@
 use crate::{
-    live_ipc::{address, check, QUERIES},
+    live_ipc::{address, check, MAX_ARGS, QUERIES},
     Result,
 };
 use rmcp::model::{CallToolResult, ContentBlock, Tool};
@@ -24,37 +24,36 @@ pub fn tools() -> Result<Vec<Tool>> {
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
         }))?)
     }).collect::<Result<_>>()?;
+    let edits: Value =
+        serde_json::from_str(include_str!("../../../src-tauri/src/live/edits.json"))?;
+    let fields = &edits["fields"];
+    let properties = |mapping: &Value| -> Result<serde_json::Map<String, Value>> {
+        let mut props = serde_json::Map::new();
+        for (key, rule) in mapping.as_object().ok_or("Missing live fields")? {
+            let field = fields
+                .get(rule.as_str().ok_or("Invalid field name")?)
+                .ok_or("Unknown live field")?;
+            props.insert(key.clone(), field.clone());
+        }
+        Ok(props)
+    };
     for &name in &QUERIES[3..] {
-        let mut schema = json!({"type":"object","properties":{"revision":{"type":"string"}},"required":["revision"],"additionalProperties":false});
-        let description = match name {
-            "insert_cells" | "update_cells" => {
-                let insert = name == "insert_cells";
-                let mut props = json!({"label":{"type":"string","maxLength":4096},"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number","minimum":1},"height":{"type":"number","minimum":1},"fill":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"stroke":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"}});
-                let required = if insert {
-                    json!(["x", "y", "label"])
-                } else {
-                    props["id"] = json!({"type":"string"});
-                    json!(["id"])
-                };
-                schema["properties"]["cells"] = json!({"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","properties":props,"required":required,"additionalProperties":false}});
-                schema["required"] = json!(["revision", "cells"]);
-                if insert {
-                    "Insert rectangles on the active layer. Coordinates are diagram units."
-                } else {
-                    "Edit existing vertices by ID. Positions are relative to the parent. Plain text labels only."
-                }
+        let op = &edits["operations"][name];
+        let description = op["description"].as_str().ok_or("Missing live operation")?;
+        let mut props = properties(&op["args"])?;
+        if let Some(batch) = props.get_mut("cells") {
+            let mut cell = properties(&edits["cell"])?;
+            if let Some(extra) = op.get("cellExtra") {
+                cell.extend(properties(extra)?);
             }
-            "connect_cells" => {
-                for key in ["source", "target", "label"] {
-                    schema["properties"][key] = json!({"type":"string"});
-                }
-                schema["required"] = json!(["revision", "source", "target"]);
-                "Connect two live vertices by ID with an orthogonal arrow."
+            batch["items"] = json!({"type":"object","properties":cell,"required":op["cellRequired"],"additionalProperties":false});
+            if let Some(min) = op.get("minProperties") {
+                batch["items"]["minProperties"] = min.clone();
             }
-            _ => "Undo only the latest MCP edit on the same canvas, if still on top.",
-        };
+        }
+        let schema = json!({"type":"object","properties":props,"required":op["required"],"additionalProperties":false});
         tools.push(serde_json::from_value(json!({
-            "name":name,"description":format!("{description} Modifies the live Tauri canvas. Normal autosave applies. Supply revision from a fresh live read or previous edit. On conflict or timeout read again before deciding."),
+            "name":name,"description":format!("{description} Modifies the live Tauri canvas. Normal autosave applies. Arguments are limited to {MAX_ARGS} JSON bytes. Supply revision from a fresh live read or previous edit. On conflict or timeout read again before deciding."),
             "inputSchema":schema,"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}
         }))?);
     }
@@ -63,8 +62,8 @@ pub fn tools() -> Result<Vec<Tool>> {
 
 pub fn query(index: usize, args: Value) -> Result<CallToolResult> {
     let bytes = serde_json::to_vec(&args)?;
-    if bytes.len() > crate::live_ipc::MAX_ARGS {
-        return Err("Live arguments exceed 256 KiB".into());
+    if bytes.len() > MAX_ARGS {
+        return Err(format!("Live arguments exceed {MAX_ARGS} bytes").into());
     }
     let reply = exchange(index, &bytes)?;
     if reply.is_empty() {

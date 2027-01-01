@@ -356,3 +356,121 @@ test('Fusion batches effect widths without losing the checkbox state or grid mea
   assert.deepEqual(labels.map(label=>label.box.checked),[true,false])
   assert.deepEqual(labels.map(label=>label.parentNode.smEffectNeed.space),[3,3])
 })
+
+test('desktop migrates retired plugins before configuration and only loads public paths', () => {
+  const bootstrap = readFileSync(new URL('../dist/js/bootstrap.js',import.meta.url),'utf8')
+  for (const old of ['tips','plugins/tooltips.js','/plugins/tooltips.js','./plugins/tooltips.js','constructor']) {
+    const plugins = Object.freeze([old,'./plugins/anonymize.js','/plugins/explore.js','plugins/text.js','plugins/../plugins/update.js',
+      'https://example.invalid/plugins/tags.js','plugins/connect.js','//plugins/number.js','../plugins/props.js'])
+    const window = {installDesktopPdfReader(){},installDesktopFiles(){},installDeferredPalettes(){}}
+    const Editor = {showTooltipIcons:false}
+    const App = {
+      main(){
+        assert.equal(Editor.showTooltipIcons,old !== 'constructor')
+        Editor.showTooltipIcons = false // Explicit configuration takes precedence.
+      },
+      loadPlugins(ids){assert.deepEqual([...ids],['ex','text','anon'])}
+    }
+    const context = {App,Editor,window,mxScriptsLoaded:true,mxWinLoaded:true,
+      mxSettings:{settings:{plugins},getPlugins:()=>plugins}, location:{},localStorage:{getItem:()=>null},
+      document:{createElement:()=>({}),head:{appendChild(){}}}}
+    runInNewContext(app.match(/App\.pluginRegistry=[\s\S]*?(?=App\.firstScriptLoads=)/)[0]+
+      app.match(/App\.retiredPlugins=[\s\S]*?(?=App\.isSimpleThemePreferred=)/)[0]+script('preferences'),context)
+    runInNewContext(bootstrap.match(/function checkAllLoaded\(\)[\s\S]*?(?=var t0 =)/)[0]+'checkAllLoaded()',context)
+    window.loadDesktopPlugins()
+    assert.equal(Editor.showTooltipIcons,false)
+  }
+})
+
+test('URL libraries parse once, preserve icon titles and tags, and reject non-arrays', async () => {
+  const window = {}, loaded = [], errors = []
+  let parsed = 0, decoded = 0, data = '[]'
+  class UrlLibrary {
+    constructor(ui,xml,url){this.title=url;this.getData=()=>xml}
+  }
+  const ui = {getCurrentFile(){},showSidebar(){},handleError:e=>errors.push(e.message),
+    libraryLoaded:(_file,images,title,expand,tags)=>loaded.push([images,title,expand,tags])}
+  const context = {window,URL,File,UrlLibrary,mxClient:{},EditorUi:{prototype:ui},mxResources:{get:k=>k},
+    Editor:{fixTitleCase:(text,minor)=>minor?text.toUpperCase():text},
+    JSON:{parse(text){decoded++;return JSON.parse(text)}},
+    mxUtils:{getTextContent:()=>data,parseXml(){
+      parsed++
+      return {documentElement:{nodeName:'mxlibrary',getAttribute:key=>key==='title'?'Ai':'cloud'}}
+    }}}
+  runInNewContext(app.match(/EditorUi\.prototype\.loadLibrary=function[\s\S]*?(?=EditorUi\.prototype\.getLibraryStorageHint=)/)[0]+script('import'),context)
+  window.installUrlImport(ui,null,async()=>'<mxlibrary>'+data+'</mxlibrary>')
+  const open = url=>ui.desktopUrlImport('openLibraryFrom',url)
+  await open('https://icons.diagrams.net/libs/tech/1/library.xml')
+  await open('https://example.invalid/library.xml')
+  data = '{}'
+  await open('https://example.invalid/bad.xml')
+  assert.deepEqual(loaded,[[[],'AI',undefined,'cloud'],[[],'Ai',undefined,'cloud']])
+  assert.deepEqual(errors,['notALibraryFile'])
+  assert.deepEqual({parsed,decoded},{parsed:3,decoded:3})
+})
+
+test('URL open validates direct XML, extracts wrappers and rejects stale GraphML conversions', async () => {
+  const window = {}, opened = [], errors = []
+  let current = {}, serialized = 0, parsed = 0, input, switched = false
+  const ui = {
+    getCurrentFile:()=>current, handleError:e=>errors.push(e.message), openLocalFile:(...args)=>opened.push(args),
+    importGraphML(xml,done) {
+      if (switched) current = {}
+      done('<mxfile><diagram/></mxfile>')
+    }
+  }
+  const model = {nodeName:'mxfile',getElementsByTagName:()=>[{}]}
+  const roots = new Map([
+    ['<?xml version="1.0"?><mxfile/>',model],['<svg/>',{nodeName:'svg'}],
+    ['<graphml/>',{nodeName:'graphml',children:[{nodeName:'graph'}]}],
+    ['<mxfile><diagram/></mxfile>',model],['damaged',{...model,error:true}]
+  ])
+  runInNewContext(script('import'),{
+    window, URL, File, Blob, mxClient:{},EditorUi:{isVisioFilename:()=>false},mxResources:{get:key=>key},
+    Editor:{extractGraphModel:root=>root?.nodeName==='svg'?model:root?.nodeName==='mxfile'?root:null,
+      extractParserError:root=>root?.error?'damaged':null},
+    mxUtils:{parseXml(xml){parsed++;return {documentElement:roots.get(xml)}},getXml(){serialized++;return '<mxfile/>'}}
+  })
+  window.installUrlImport(ui,null,async()=>input)
+  const open = xml=>{input=xml; return ui.desktopUrlImport('openFrom','https://example.invalid/sample.xml')}
+  await open('<?xml version="1.0"?><mxfile/>')
+  assert.deepEqual({parsed,serialized},{parsed:1,serialized:0})
+  assert.deepEqual(opened[0],[input,'sample.xml',true])
+  await open('<svg/>')
+  assert.equal(serialized,1)
+  assert.deepEqual(opened[1],['<mxfile/>','sample.xml',true])
+  await open('<graphml/>')
+  assert.deepEqual(opened[2],['<mxfile><diagram/></mxfile>','sample.drawio',true])
+  switched = true
+  await open('<graphml/>')
+  assert.equal(errors[0],'fileChanged')
+  await open('damaged')
+  await open('invalid')
+  assert.equal(errors.length,3)
+  assert.equal(opened.length,3)
+})
+
+test('desktop menus and consumers agree on defaults, overrides and locks', () => {
+  for (const hostname of ['localhost','tauri.localhost']) {
+    const values = new Map(), selected = {}, policy = {}
+    const window = {desktopPolicy:policy,addEventListener(){},installDesktopPreferences(){}}
+    const ui = {menus:{},actions:{get:id=>({setSelectedCallback:fn=>{selected[id]=fn}})}}
+    runInNewContext(script('preferences'),{window,location:{hostname},document:{createElement:()=>({}),head:{appendChild(){}}},
+      localStorage:{getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)}})
+    window.installPreferences(ui,()=>{})
+    for (const [key,action,initial] of [['desktop.backup','autoBkp',true],['desktop.googleFonts','googleFonts',false],
+      ['desktop.spellCheck','spellCheck',hostname==='localhost']]) {
+      const check = expected => {
+        assert.equal(window.desktopSetting(key),expected)
+        assert.equal(selected[action](),expected)
+      }
+      check(initial)
+      policy[key]={value:!initial,locked:false}
+      check(!initial)
+      values.set(key,initial?'1':'0')
+      check(initial)
+      policy[key].locked=true
+      check(!initial)
+    }
+  }
+})

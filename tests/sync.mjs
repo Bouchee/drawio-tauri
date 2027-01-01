@@ -114,9 +114,35 @@ export async function testSync(ui, invoke) {
     rejected = false
     try { await write(file().fileHandle.id, 'stale') } catch { rejected = true }
     check(rejected, 'stale save refused')
+    const merging = file()
+    const diff = ui.diffPages
+    const shadow = merging.getShadowPages()
+    const sync = merging.synchronizeFile
+    const ownSync = Object.hasOwn(merging,'synchronizeFile')
+    merging.synchronizeFile = () => { throw Error('injected sync failure') }
+    try { await merge() }
+    finally {
+      if (ownSync) merging.synchronizeFile = sync
+      else delete merging.synchronizeFile
+    }
+    check(error?.includes('injected sync failure') && ui.diffPages === diff &&
+      merging.fileHandle === localHandle && cell('b').value === 'B', 'failed merge changed state')
+    error = null
     // A draft opened read-only can become writable before the next sync.
-    file().setEditable(false)
-    await merge()
+    merging.setEditable(false)
+    let passes = 0
+    const ownDiff = Object.hasOwn(ui,'diffPages')
+    const count = ui.diffPages = function(...args) {
+      if (args[0] === shadow && args.length === 2) passes++
+      return diff.apply(this,args)
+    }
+    try {
+      await merge()
+      check(ui.diffPages === count && passes === 2, 'merge diff passes: '+passes)
+    } finally {
+      if (ownDiff) ui.diffPages = diff
+      else delete ui.diffPages
+    }
     check(file().isEditable() && graph.isEnabled(), 'merged file adopts current permissions')
     check(!error && file().isModified() && cell('a').value === 'Local' &&
       cell('b').value === 'Remote', 'disjoint changes merged '+error)
@@ -234,6 +260,15 @@ export async function testSync(ui, invoke) {
         await openAction()
         check(offered && file() === active && active.isModified() && undo.indexOfNextAdd === history &&
           cell('a').value === 'Keep until opened', 'cancel repair keeps edits and undo')
+        const corrupt = '<mxfile><diagram id="first"><mxGraphModel><root/></mxGraphModel></diagram>'+
+          '<diagram id="second">!!!</diagram></mxfile>'
+        check(ui.isFileDataLoadable(corrupt), 'root-only check accepts damaged second page')
+        window.showOpenFilePicker = async () => [{
+          name:'second.drawio', getFile:async () => new File([corrupt],'second.drawio')
+        }]
+        await openAction()
+        check(file() === active && active.isModified() && undo.indexOfNextAdd === history &&
+          cell('a').value === 'Keep until opened', 'full preflight protects edits from damaged second page')
       } finally { window.showOpenFilePicker = picker }
       const late = await invoke('open_recent',{path:paths[0]})
       window.testOpen = async () => {
@@ -251,6 +286,33 @@ export async function testSync(ui, invoke) {
       check(await previousHandle.queryPermission({mode:'readwrite'}) === 'denied', 'failed permission check is read-only')
       check((await invoke('read_document',{id:file().fileHandle.id})).data === saved.data, 'open did not write discarded changes')
       await invoke('report',{message:'PASS open in place, cancellation, failed read and late edit'})
+      const graphml = '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">'+
+        '<graph edgedefault="directed"><node id="n0"/></graph></graphml>'
+      const converted = title => file().getTitle() === title && file().getMode() == null &&
+        !file().fileHandle && !file().isAutosave() && graph.getChildVertices(graph.getDefaultParent()).length === 1
+      const fromUrl = ui.desktopUrlImport
+      try {
+        let releases = 0
+        const pick = data => async () => [{name:'local.xml',getFile:async()=>new File([data],'local.xml'),
+          release:()=>{ releases++ }}]
+        const before = file()
+        window.showOpenFilePicker = pick(graphml.replace('</graphml>','<graph/></graphml>'))
+        let message
+        ui.handleError = e => { message = e.message }
+        await openAction()
+        check(message?.includes('GraphML') && file() === before && releases === 1, 'reject partial GraphML')
+        window.showOpenFilePicker = pick(graphml)
+        await openAction()
+        check(converted('local.drawio') && releases === 2, 'GraphML in place: '+message)
+        await window.desktopClose(true,async ()=>'discard')
+        window.installUrlImport(ui,null,async()=>new TextEncoder().encode(graphml))
+        await ui.desktopUrlImport('openFrom','https://example.invalid/web.graphml')
+        check(converted('web.drawio'), 'URL GraphML: '+message)
+        await invoke('report',{message:'PASS GraphML temporary files and damaged second page protection'})
+      } finally {
+        window.showOpenFilePicker = picker
+        ui.desktopUrlImport = fromUrl
+      }
     } finally {
       delete window.testOpen
       ui.confirm = originalConfirm

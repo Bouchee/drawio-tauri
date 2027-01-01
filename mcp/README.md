@@ -42,6 +42,13 @@ for the next operation. `undo` only reverts the most recent MCP transaction if
 still on top. A new edit, changed target, or time-out requires a fresh read.
 Normal editor autosave applies. Test these operations with the isolated fixture.
 
+The live tool schemas and editor checks share [edits.json](../src-tauri/src/live/edits.json).
+The editor validates the entire batch before changing the model. Send 1–100
+cells per batch and keep the serialized arguments within 256 KiB. Positions
+range from −100000 to 100000. Dimensions range from 1 to 100000. Labels
+use at most 4096 UTF-16 code units. A read-only document still supports
+live reads and Save As.
+
 The editor accepts seven fixed operations over a private Unix socket on macOS
 or a local named pipe on Windows. Both endpoints check the sibling executable
 path and the user ID on macOS or logon session on Windows. Any client allowed
@@ -103,8 +110,13 @@ The optional `--open` flag opens three temporary examples and checks their
 exported SVG geometry and text. Add `--restart` to stop the test worker and
 verify that the same host starts a new one.
 Run the native tests with `cargo test --locked --manifest-path mcp/native/Cargo.toml`.
-The tool definitions in `native/src/tools.json` are embedded at compile time. Review
-upstream schema changes explicitly when updating the algorithms.
+Run the same check example with `--interop` to verify plain and compressed
+pages and read-only embedded PNG and SVG files against the desktop CLI.
+The nine local tool templates in `native/src/tools.json` describe native
+file handling. The catalog shares XML options between open and create.
+The update script shows changes to upstream tool declarations for review. The seven
+live tools use the desktop IPC operation names. After changing edits.json,
+run `npm run prepare:web` and rebuild both executables.
 Run the drawing tests with `npm --prefix mcp test` or
 `node --test mcp/mcp-tool-server/test/*.test.js`. The worker uses the shared
 source directory directly. It needs no npm install or npm publishing credentials.

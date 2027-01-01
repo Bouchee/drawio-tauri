@@ -4,11 +4,12 @@ window.createDrafts = (ui, snapshot) => {
   let pending = Promise.resolve()
 
   function enqueue(file, data, preserve = false) {
+    const source = file?.fileHandle?.id ?? null
     const result = pending.then(async () => {
-      if (file && owner === file && saved?.title === data.title && saved.xml === data.xml) return
-      await snapshot({data,preserve,source:file?.fileHandle?.id ?? null})
+      if (file && owner === file && saved.source === source && saved.title === data.title && saved.xml === data.xml) return
+      await snapshot({data,preserve,source})
       owner = file
-      saved = data
+      saved = data && {...data,source}
       warned = false
     })
     // Each caller receives its own error. Failed writes must not block subsequent retries.
@@ -18,7 +19,7 @@ window.createDrafts = (ui, snapshot) => {
 
   const clear = () => enqueue(null,null)
   const checkpoint = file => enqueue(file,{
-    title:file.getTitle() || 'Diagram.drawio', xml:ui.getFileData(true)
+    title:file.getTitle() || 'Diagram.drawio', xml:file.getDraftData()
   })
   return {
     clear, checkpoint,
@@ -43,7 +44,7 @@ window.createDrafts = (ui, snapshot) => {
       }
       file.setModified(true)
       owner = file
-      saved = {title:file.getTitle(),xml:draft.xml}
+      saved = {title:file.getTitle(),xml:draft.xml,source:null}
     }
   }
 }
