@@ -5,30 +5,43 @@ test('startup restore respects explicit library opens and closes', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')
   const script = readFileSync(new URL('../bridge/library.js',import.meta.url),'utf8')
+  const app = readFileSync(new URL('../dist/js/app.min.js',import.meta.url),'utf8')
+  const loader = app.match(/EditorUi\.prototype\.loadLibrary=function[\s\S]*?(?=EditorUi\.prototype\.getLibraryStorageHint=)/)[0]
   const xml = '<mxlibrary>[]</mxlibrary>'
   for (const order of ['restore-first','open-first','closed','closing']) {
-    const loaded = [], released = []
+    const loaded = [], released = [], registered = []
     const source = id => ({id,release:()=>released.push(id)})
     const reading = Promise.withResolvers(), resume = Promise.withResolvers()
     const restored = {...source(1),getFile:async () => ({
       text() { reading.resolve(); return resume.promise }
     })}
     const forget = Promise.withResolvers()
-    const invoke = async command => {
+    const invoke = async (command,args) => {
+      if (command === 'remember_library') registered.push(args.id)
       if (command === 'restore_libraries') return [[restored,'Fa']]
       if (command === 'forget_library' && order === 'closing') return forget.promise
       return 'Fa'
     }
     const window = {}
-    runInNewContext(script,{
-      window, mxResources:{get:key=>key}, LocalLibrary:class { isModified(){return this.modified} },
-      mxUtils:{parseXml:()=>({documentElement:{nodeName:'mxlibrary',getAttribute:()=>null}}),getTextContent:()=>'[]'}
-    })
+    let parses = 0, loads = 0
     const ui = {
       pickLibrary(){}, saveLibrary(){}, closeLibrary(){ this.openLibraries = [] }, showSidebar(){},
-      loadLibrary(file) { this.libraryLoaded(file) },
-      libraryLoaded(file) { loaded.push(file.desktopSource.id); this.openLibraries = [{file}] }
+      libraryLoaded(file,images,title,expand,tags) {
+        assert.equal(file.getHash(),'Fa')
+        assert.equal(title,'Local')
+        assert.equal(tags,'Tags')
+        loaded.push(file.desktopSource.id)
+        this.openLibraries = [{file}]
+      }
     }
+    runInNewContext(loader+script,{
+      window, EditorUi:{prototype:ui}, mxResources:{get:key=>key},
+      LocalLibrary:class { constructor(ui,data){this.getData=()=>data} isModified(){return this.modified} },
+      mxUtils:{parseXml:data=>{parses++;return {documentElement:{nodeName:'mxlibrary',data,
+        getAttribute:key=>key==='title'?'Local':'Tags'}}},getTextContent:node=>node.data===xml?'[]':'{}'}
+    })
+    const load = ui.loadLibrary
+    ui.loadLibrary = function(...args){loads++;return load.apply(this,args)}
     const pending = window.installLibraries(ui,entry=>entry,invoke)
     await reading.promise
     if (order !== 'restore-first') await ui.openDesktopLibrary(source(2),xml)
@@ -53,6 +66,11 @@ test('startup restore respects explicit library opens and closes', async () => {
     await assert.rejects(ui.openDesktopLibrary(source(3),xml),/unsavedChanges/)
     await ui.closeLibrary(ui.openLibraries[0].file)
     assert.deepEqual(released,[1,3,2])
+    await assert.rejects(ui.openDesktopLibrary(source(4),'<mxlibrary>{}</mxlibrary>'),/notALibraryFile/)
+    assert.deepEqual(released,[1,3,2,4])
+    assert.deepEqual(registered,[2,3])
+    assert.equal(loads,parses)
+    assert.equal(parses,order === 'restore-first' ? 4 : 3)
   }
 })
 
