@@ -1,5 +1,4 @@
-window.installLibraries = (ui,handle) => {
-  const invoke = window.__TAURI__.core.invoke
+window.installLibraries = (ui,handle,invoke) => {
   const fail = (e,title) => {
     if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)},title)
   }
@@ -19,10 +18,10 @@ window.installLibraries = (ui,handle) => {
   }
 
   // Keep LocalLibrary's storage policy. DesktopLibrary.getHash exposes the path.
-  function desktopLibrary(source,xml,hash) {
+  function desktopLibrary(source,xml,getHash) {
     const file = new LocalLibrary(ui,xml,source.name)
     file.desktopSource = source
-    file.getHash = () => hash
+    file.getHash = getHash
     return file
   }
 
@@ -31,14 +30,17 @@ window.installLibraries = (ui,handle) => {
       const xml = data ?? await (await source.getFile(true)).text()
       // Only startup restores already have a hash.
       if (hash != null && (existing(hash) || skippedRestores.has(hash))) return source.release()
-      const root = mxUtils.parseXml(xml).documentElement
-      if (root.nodeName !== 'mxlibrary' || !Array.isArray(JSON.parse(mxUtils.getTextContent(root)))) {
-        throw Error(mxResources.get('notALibraryFile'))
-      }
+      const file = desktopLibrary(source,xml,() => hash)
+      // Decode synchronously, but publish only after registration and the dirty-library check.
+      const loader = Object.create(ui)
+      let content
+      loader.libraryLoaded = (_, ...args) => { content = args }
+      loader.loadLibrary(file)
+      if (!Array.isArray(content?.[0])) throw Error(mxResources.get('notALibraryFile'))
       hash ??= await invoke('remember_library',{id:source.id})
       const prior = existing(hash)
       if (prior?.isModified()) throw Error(mxResources.get('unsavedChanges'))
-      ui.loadLibrary(desktopLibrary(source,xml,hash))
+      ui.libraryLoaded(file,...content)
       if (prior?.desktopSource && prior.desktopSource !== source) await prior.desktopSource.release()
     } catch (e) {
       await source.release()
@@ -92,7 +94,7 @@ window.installLibraries = (ui,handle) => {
         replaced = file && hash === file.getHash() ? file : existing(hash)
         if (replaced !== file && replaced?.isModified()) throw Error(mxResources.get('unsavedChanges'))
         if (file && replaced !== file) await ui.closeLibrary(file)
-        file = desktopLibrary(target,xml,hash)
+        file = desktopLibrary(target,xml,() => hash)
         noReload = false
       }
       file.setData(xml)

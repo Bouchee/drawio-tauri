@@ -5,7 +5,7 @@ window.installLive = (ui, ready, busy) => {
   const top = () => undoManager.history[undoManager.indexOfNextAdd - 1]
   let revision, owner, tab, lastEdit
   const invalidate = () => {
-    revision = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
+    revision = null
     lastEdit = null
   }
   model.addListener(mxEvent.CHANGE, invalidate)
@@ -90,7 +90,7 @@ window.installLive = (ui, ready, busy) => {
           source:cell.source?.id ?? null, target:cell.target?.id ?? null
         }))
       } else if (name !== 'get_active_document') {
-        if (args.revision !== revision) throw Error('Canvas changed. Read the target again.')
+        if (!revision || args.revision !== revision) throw Error('Canvas changed. Read the target again.')
         if (Date.now()>expires || busy() || editing || graph.isMouseDown || !graph.isEnabled() || ui.dialogs?.length ||
             file.savingFile || file.inConflictState || model.updateLevel) throw Error('Editor busy or read-only')
         if (name === 'undo') {
@@ -108,6 +108,7 @@ window.installLive = (ui, ready, busy) => {
           if (previous !== top()) lastEdit = top()
         }
       }
+      revision ??= Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
       return {...result,revision,title:file.getTitle(),path:file.fileHandle?.path ?? null,
         unsavedChanges:!!file.isModified(),editing,
         page:{id:page?.getId() ?? null,name:page?.getName() ?? null,index:page ? ui.pages.indexOf(page) : 0}}

@@ -9,6 +9,16 @@ export async function testMenu(ui, invoke) {
   check(ui.smShareBtn && !ui.smShareBtn.classList.contains('geSmWarning'), 'local share button')
   check(!isLocalStorage && ui.menus.get('language'), 'language menu enabled')
   check(ui.actions.get('scratchpad') && ui.isScratchpadEnabled(), 'scratchpad available')
+  if (mxClient.IS_WIN && Editor.isSimpleModern()) {
+    const hint = document.createElement('div')
+    hint.className = 'geHint'
+    graph.container.appendChild(hint)
+    try {
+      graph.setHintValues(hint,'position',{x:12,y:34})
+      check(hint.textContent.includes('12') && hint.textContent.includes('34') &&
+        getComputedStyle(hint).backdropFilter === 'none','solid Fusion drag coordinates')
+    } finally { hint.remove() }
+  }
   const menuLabels = id => {
     const popup = new mxPopupMenu(() => {})
     popup.showDisabled = true
@@ -231,15 +241,19 @@ export async function testMenu(ui, invoke) {
     check(pendingImage, 'upstream copyAsImage action dispatched')
     const bytes = await pendingImage
     check(new Uint8Array(bytes).slice(0, 4).join(',') === '137,80,78,71', 'PNG signature')
-    const mixed = new DataTransfer()
-    mixed.setData('text/html', '<b>placeholder</b>')
-    mixed.setData('text/plain', mxUtils.getXml(graph.encodeCells([cell])))
-    mixed.items.add(new File([bytes], 'preview.png', {type: 'image/png'}))
-    check(send('paste', mixed), 'capture mixed clipboard')
-    const copy = graph.getChildVertices(layer).find(c => c !== cell)
-    check(copy?.value === label && copy.geometry.width === cell.geometry.width, 'prefer graph over preview')
-    graph.removeCells([copy])
-    graph.setSelectionCell(cell)
+    const xml = mxUtils.getXml(graph.encodeCells([cell]))
+    const declared = '  <?xml version="1.0"?>\n'+xml
+    for (const text of [xml, '  '+xml, declared, encodeURIComponent(declared)]) {
+      const mixed = new DataTransfer()
+      mixed.setData('text/html', '<b>placeholder</b>')
+      mixed.setData('text/plain', text)
+      mixed.items.add(new File([bytes], 'preview.png', {type: 'image/png'}))
+      check(send('paste', mixed), 'capture mixed clipboard')
+      const copy = graph.getChildVertices(layer).find(c => c !== cell)
+      check(copy?.value === label && copy.geometry.width === cell.geometry.width, 'prefer graph over preview')
+      graph.removeCells([copy])
+      graph.setSelectionCell(cell)
+    }
     const old = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const handle = ui.handleError
     let refused = false
@@ -250,6 +264,18 @@ export async function testMenu(ui, invoke) {
       ui.handleError = error => { refused = error.message === 'test refusal' }
       await ui.actions.get('cut').funct()
       check(refused && graph.model.contains(cell), 'refused cut keeps the selection')
+      let finish
+      navigator.clipboard.writeText = xml => new Promise(resolve => {
+        check(xml === mxUtils.getXml(graph.encodeCells([cell])), 'cut XML')
+        finish = resolve
+      })
+      const pending = ui.actions.get('cut').funct()
+      check(finish && graph.model.contains(cell), 'cut waits for clipboard')
+      graph.model.setValue(cell,label+'!')
+      finish()
+      await pending
+      check(graph.model.contains(cell), 'edit during cut preserves cell')
+      graph.model.setValue(cell,label)
     } finally {
       ui.handleError = handle
       if (old) Object.defineProperty(navigator, 'clipboard', old)
@@ -257,6 +283,7 @@ export async function testMenu(ui, invoke) {
     }
     const image = new DataTransfer()
     image.setData('text/html', '<span>placeholder</span>')
+    image.setData('text/plain', '<mxGraphModel')
     image.items.add(new File([bytes], 'clipboard.png', {type: 'image/png'}))
     check(send('paste', image), 'capture image paste')
     for (let i=0; i<100 && graph.getChildVertices(layer).length < 2; i++) {

@@ -1,5 +1,13 @@
 // LocalFile serializes using its current title and handle, including for PNG and PDF.
 window.installDocumentSave = (ui, drafts) => {
+  // LocalFile.saveFile calls saveDraft even when the browser timer is off.
+  LocalFile.prototype.saveDraft = () => {}
+  const handleError = LocalFile.prototype.handleFileError
+  LocalFile.prototype.handleFileError = function(error,...args) {
+    // Manual Save As restores the old handle before arriving here. Autosave uses the same callback.
+    if (error && ui.getCurrentFile() === this && this.isModified() && EditorUi.draftSaveDelay > 0) drafts.tick()
+    return handleError.call(this,error,...args)
+  }
   const upstream = ui.saveFile.bind(ui)
   let pending = false
 

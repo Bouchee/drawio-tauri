@@ -1,7 +1,7 @@
 (() => {
   const rawInvoke = window.__TAURI__.core.invoke
-  async function invoke(command,args) {
-    try { return await rawInvoke(command,args) }
+  async function invoke(command,args,options) {
+    try { return await rawInvoke(command,args,options) }
     catch (error) {
       if (typeof error === 'string' && error.startsWith('mx:')) {
         throw mxResources.get(error.slice(3),null,error)
@@ -17,7 +17,7 @@
   const asUrl = blob => new Promise((resolve, reject) =>
     EditorUi.readEmbedBlob(blob, 'dataUrl', resolve, event => reject(event.target.error)))
   let editorUi
-  function handle(entry) {
+  function handle(entry, saveAs = false) {
     if (!entry) throw new DOMException('Cancelled', 'AbortError')
     const {id, name} = entry
     // A handle has one immutable baseline. Synchronization registers a new handle.
@@ -43,7 +43,7 @@
       async getFile(library = false) {
         if (released) throw Error('Unknown document')
         if (!descriptor) {
-          const {data, modified} = await invoke('read_document', {id,library:library === true})
+          const {data, modified} = await invoke('read_document', {id,skipRecent:saveAs || library === true})
           if (released) throw Error('Unknown document')
           descriptor ??= describe(Uint8Array.fromBase64?.(data) ?? Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
         }
@@ -64,9 +64,12 @@
               : {data:(await asUrl(new Blob([value]))).split(',')[1]}
           },
           async close() {
-            const modified = await invoke('write_document', {id, ...payload, backup:window.desktopSetting('desktop.backup',true)})
+            const modified = await invoke('write_document', {id, ...payload, saveAs, backup:window.desktopSetting('desktop.backup',true)})
             committed = true
-            // Keep first reads on the native path for recent-file registration.
+            if (saveAs) {
+              saveAs = false
+              editorUi.refreshRecent()
+            }
             if (descriptor) descriptor = describe(content, modified)
           },
           async abort() { payload = content = undefined }
@@ -83,17 +86,25 @@
     const ext = name.split('.').pop().toLowerCase()
     const filters = purpose === 'saveLibrary' ? editorUi.createLibraryFileSystemFilters()
       : purpose === 'export' ? window.desktopExportFilters(ext) : editorUi.createFileSystemFilters(ext)
-    return handle(await invoke('pick',{purpose,source:source(),name,filters}))
+    return handle(await invoke('pick',{purpose,source:source(),name,filters}),purpose === 'save')
+  }
+  // Both launch paths consume the same first job, including job zero.
+  let firstJob
+  if (window.cliViewer) window.preloadViewerJob = async () => {
+    firstJob = await invoke('cli_job',{jobId:window.cliJobId})
+    return firstJob
   }
   window.desktopReady = ui => {
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {
-        if (!window.cliSvg) window.installExports(ui)
+        if (!window.cliSvg) window.installExports(ui,invoke)
         do {
           const profile = window.cliProfile
           if (profile) profile.ready = Date.now()
-          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}), jobId)
+          const job = firstJob ?? await invoke('cli_job',{jobId})
+          firstJob = null
+          const result = await window.renderCli(ui, job, jobId)
           const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
           if (profile) profile.encoded = Date.now()
           jobId = await invoke('cli_done',{jobId,data,profile,reuse:window.canReuseCli?.(ui)})
@@ -107,9 +118,15 @@
     window.installMac(ui,invoke)
     editorUi = ui
     window.installSaveFilters(ui)
-    // WebView2 can anchor the initial Fusion layout below the search field.
-    if (mxClient.IS_WIN && Editor.isSimpleModern() && ui.sidebar?.wrapper) {
-      requestAnimationFrame(() => {
+    if (mxClient.IS_WIN && Editor.isSimpleModern()) {
+      // WebView2 stalls when it first blurs the canvas. Only X/Y hints have adjacent pairs.
+      const style = document.createElement('style')
+      style.textContent = `.geDiagramContainer > .geHint.geSmHint:has(> .geSmHintPair + .geSmHintPair) {
+        background:var(--sm-surface); backdrop-filter:none;
+      }`
+      document.head.appendChild(style)
+      // WebView2 can anchor the initial Fusion layout below the search field.
+      if (ui.sidebar?.wrapper) requestAnimationFrame(() => {
         const panel = ui.sidebar.wrapper
         const input = panel.querySelector('#geOmniSearch')
         if (mxSettings.settings.search && panel.scrollTop > 0 && input?.offsetWidth &&
@@ -126,6 +143,7 @@
       delete ui.desktopBlank
       // fileLoaded handles its own recovery dialog and creates a blank on cancellation.
       if (blank && !ui.getCurrentFile() && !ui.fileLoadedError) blank()
+      if (!liveReady) ui.refreshRecent()
       liveReady = true
     }
     if (window.desktopDiagnostics) report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
@@ -134,6 +152,7 @@
     syncTitle()
     const drafts = window.createDrafts(ui, payload => invoke('snapshot',payload))
     let closing = false
+    EditorUi.enableDrafts = false
     let draftTimer
     // WebKit can suspend timers when another editor covers this window.
     const tick = () => {
@@ -459,7 +478,7 @@
               throw e
             })
           }
-          const next = draftChoice?.file || await readSelection(selected)
+          let next = draftChoice?.file || await readSelection(selected)
           const data = ui.validateFileData(next.getData())
           // The normal window loader also recognizes foreign content such as GraphML in .xml files.
           if (open.canReuse && !draftChoice && !/^\s*(?:<\?xml[^>]*>\s*)?<(?:mxfile|mxGraphModel|mxlibrary)\b/.test(data)) {
@@ -477,14 +496,20 @@
             return
           }
           // Decode all pages before detaching the current document or clearing its draft.
+          let root
           try {
-            const root = data && mxUtils.parseXml(data).documentElement
+            root = data && mxUtils.parseXml(data).documentElement
+            if (!draftChoice && root?.nodeName === 'graphml') {
+              const result = await window.diagramImport.graphML(ui,root,data,selected.name)
+              next = new LocalFile(ui,result.data,result.title,true)
+              root = result.model
+            }
             // WebKit can return complete pages alongside a parsererror for a damaged tail.
             if (!root || Editor.extractParserError(root) != null || !ui.getPagesForNode(root).length) {
               throw Error(mxResources.get('notADiagramFile'))
             }
           } catch (error) {
-            if (draftChoice || !next.fileHandle) throw error
+            if (draftChoice || !next.fileHandle || root?.nodeName === 'graphml') throw error
             recovery = await recoverSelection(next,data,error)
             if (!recovery) return
           }
@@ -504,12 +529,12 @@
         }
       }
     }
-    window.installExports(ui)
-    window.installMenu(ui)
+    window.installExports(ui,invoke)
+    window.installMenu(ui,invoke)
     window.installUrlImport(ui,asUrl,invoke)
     const syncBusy = window.installSync(ui,handle,invoke)
     window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
-    window.installLibraries(ui,handle)
+    window.installLibraries(ui,handle,invoke)
     invoke('ready').then(async ({initial, entry, draft, copy, pdfBatch, pdfSeries}) => {
       if (initial) offerInitial(ui.getCurrentFile())
       ui.desktopPdfBatch = pdfBatch

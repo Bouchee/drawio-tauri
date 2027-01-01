@@ -29,11 +29,15 @@ try {
   writeFileSync(bridge,readFileSync(bridge,'utf8')
     .replace('dlg.init()', "dlg.init(); dlg.container.querySelector('.gePrimaryBtn').click()")
     .replace('const rawInvoke = window.__TAURI__.core.invoke',
-    `const rawInvoke = (cmd,data) => {
+    `const rawInvoke = (cmd,data,options) => {
+      if (cmd === 'write_document' && window.testBeforeWrite)
+        return window.testBeforeWrite().then(()=>window.__TAURI__.core.invoke(cmd,data,options))
+      if (cmd === 'recent_files') window.recentReads = (window.recentReads || 0) + 1
+      if (cmd === 'pick' && window.testSave && data.purpose === 'save') return window.testSave()
       if (cmd === 'pick' && window.testOpen && data.purpose === 'open') return window.testOpen()
       if (cmd === 'close_choice') return window.testChoice
       if (cmd === 'snapshot' && data.data === null && window.failClear) return Promise.reject(Error('clear failed'))
-      const pending = window.__TAURI__.core.invoke(cmd,data)
+      const pending = window.__TAURI__.core.invoke(cmd,data,options)
       if (cmd === 'snapshot' && data.data === null) window.testDuringClear?.()
       return pending
     }`))
@@ -54,6 +58,10 @@ try {
     assert.match(result.stderr,pattern)
     return result.stderr
   }
+  const recent=dir+'/recent-save.drawio'
+  writeFileSync(recent,readFileSync(file))
+  checkRun([recent],/PASS recent save/)
+  assert.match(readFileSync(recent,'utf8'),/recent edit/)
   const saveClose=dir+'/save-close.drawio'
   writeFileSync(saveClose,readFileSync(file))
   assert.match(checkRun([saveClose],/PASS close save lifecycle/),/PASS quit cancellation preserves edits/)
@@ -185,11 +193,15 @@ try {
     assert.match(trace,/PASS menu paste/)
     assert.equal(readdirSync(drafts).length,1)
     assert.equal(named().length,1)
-    assert.match(readFileSync(dir+'/'+named()[0],'utf8'),/^\s*<(mxfile|mxGraphModel)/)
+    const existing = readFileSync(dir+'/'+named()[0],'utf8')
+    const untitled = JSON.parse(readFileSync(drafts+'/'+readdirSync(drafts)[0],'utf8')).xml
+    assert.match(existing,/^\s*<mxfile\b/)
+    assert.equal(existing.match(/<mxGraphModel\b/g)?.length,2)
+    assert.doesNotMatch(untitled,/<mxGraphModel\b/)
     const recovered=spawnSync(binary,[source],{encoding:'utf8',timeout:40000})
     console.log(recovered.stderr)
     assert.equal(recovered.status,0)
-    for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name))
+    for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name+' two pages'))
     assert.match(recovered.stderr,/PASS close diagram keeps window/)
     assert.deepEqual(readdirSync(drafts),[])
     assert.deepEqual(named(),[])
@@ -237,7 +249,35 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
     }
     setTimeout(async()=>{
       const f=ui.getCurrentFile()
+      if (f?.fileHandle?.name === 'recent-save.drawio') {
+        const reads=window.recentReads
+        const backup=ui.actions.get('autoBkp')
+        localStorage.setItem('desktop.backup','0')
+        const disabled=!backup.isSelected()
+        backup.funct()
+        const enabled=backup.isSelected() && window.desktopSetting('desktop.backup',true)
+        localStorage.removeItem('desktop.backup')
+        const graph=ui.editor.graph
+        graph.insertVertex(graph.getDefaultParent(),null,'recent edit',0,0,80,40)
+        const target=await invoke('open_recent',{path:f.fileHandle.path})
+        await invoke('clear_recent')
+        window.testSave=()=>target
+        window.testBeforeWrite=async()=>{ if ((await invoke('recent_files')).length) throw Error('registered before save') }
+        let browserWrites=0
+        const set=ui.setDatabaseItem.bind(ui)
+        ui.setDatabaseItem=(key,...args)=>{
+          if (key.startsWith('.draft_')) browserWrites++
+          return set(key,...args)
+        }
+        const saved=await ui.saveFile(true)
+        const paths=await invoke('recent_files')
+        await invoke('report',{message:'recent test '+JSON.stringify({reads,disabled,enabled,browserWrites,saved,paths})})
+        if (reads===1 && disabled && enabled && !browserWrites && saved && paths[0]===target.path)
+          await invoke('report',{message:'PASS recent save'})
+        return invoke('close_editor')
+      }
       if (denied) {
+        if (window.recentReads!==1) throw Error('missing startup history')
         if (loads.join()!=='blank' || !f || f.fileHandle || !ui.editor.graph.isEnabled()) throw Error('startup fallback '+loads)
         ui.openLocalFile(ui.emptyDiagramXml,'retry.drawio',true)
         if (ui.getCurrentFile()?.getTitle()!=='retry.drawio') throw Error('retry after failed startup')
@@ -331,7 +371,7 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         for (let i=0; i<50 && document.querySelector('.geDialog'); i++) await new Promise(resolve=>setTimeout(resolve,50))
         await new Promise(resolve=>setTimeout(resolve,750))
         await invoke('report',{message:'settings '+JSON.stringify([mxSettings.getPlugins(),EditorUi.draftSaveDelay])})
-        if (mxSettings.getPlugins().includes(App.pluginRegistry.anon) && EditorUi.draftSaveDelay === 7000)
+        if (!EditorUi.enableDrafts && mxSettings.getPlugins().includes(App.pluginRegistry.anon) && EditorUi.draftSaveDelay === 7000)
           await invoke('report',{message:'PASS config preferences'})
         return invoke('close_editor')
       }
@@ -587,7 +627,12 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
       const restored=graph.getChildVertices(parent).find(c=>['existing','untitled'].includes(c.value))
       if(restored && f.isModified()) {
         if ((restored.value === 'existing') !== !!f.fileHandle) throw Error('wrong recovery binding')
-        await invoke('report',{message:'PASS recovery '+restored.value})
+        if (ui.pages.length !== 2 || !ui.isPageGroupsEnabled() || ui.pages[1].getGroup() !== '恢复' ||
+            graph.getGlobalVariable('draftOwner') !== restored.value) throw Error('lost draft metadata')
+        ui.selectPage(ui.pages[1])
+        if (!graph.getChildVertices(graph.getDefaultParent()).some(c=>c.value===restored.value+' 第二页'))
+          throw Error('lost second page')
+        await invoke('report',{message:'PASS recovery '+restored.value+' two pages'})
         await closeFile('cancel')
         if (ui.getCurrentFile() !== f || !f.isModified()) throw Error('close cancelled but file changed')
         if (restored.value === 'untitled') {
@@ -605,11 +650,19 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         await window.desktopClose()
         return
       }
+      function editDraft(owner) {
+        Editor.defaultCompressed = owner === 'untitled'
+        graph.insertVertex(parent,null,owner,10,10,100,40)
+        ui.fileNode.setAttribute('vars',JSON.stringify({draftOwner:owner}))
+        ui.insertPage().setGroup('恢复')
+        ui.setPageGroupsEnabled(true)
+        graph.insertVertex(graph.getDefaultParent(),null,owner+' 第二页',10,10,100,40)
+      }
       if(f?.fileHandle?.name==='恢复测试.drawio') {
         await invoke('report',{message:'autosave '+f.isAutosave()})
         ui.editor.autosave=false
         await testMenu(ui,invoke)
-        graph.insertVertex(parent,null,'existing',10,10,100,40)
+        editDraft('existing')
         await invoke('new_window')
         return
       }
@@ -617,10 +670,11 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         try { await invoke('read_document',{id:0}); throw new Error('leaked handle') }
         catch(e) { if(!String(e).includes('Unknown document')) throw e }
         await testMenu(ui,invoke)
-        graph.insertVertex(parent,null,'untitled',10,10,100,40)
+        editDraft('untitled')
         return
       }
       if(f && !f.fileHandle) {
+        if (window.recentReads!==1) throw Error('blank startup history '+window.recentReads)
         let calls=0, cancel, ended=false
         window.showSaveFilePicker = () => new Promise((resolve,reject) => {
           calls++

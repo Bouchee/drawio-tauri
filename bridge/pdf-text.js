@@ -215,7 +215,10 @@ function restoreSearchText(pdf, labels) {
     if (!(stream instanceof PDFLib.PDFRawStream)) continue
     const bytes = PDFLib.decodePDFRawStream(stream).decode()
     const data = PDFLib.arrayAsString(bytes)
-    if (/\bBI\b|\/ActualText\b/.test(data)) return
+    if (/\bBI\b/.test(data)) return
+    // WebView2 supplies ActualText on live pages. Preserve its spans and
+    // repair only unambiguous font mappings for readers that ignore them.
+    if (/\/ActualText\b/.test(data)) return restoreUnicode(pdf, page, runs, original, labels)
     const objects = Array.from(data.matchAll(/(?<!\S)BT(?=\s)[\s\S]*?\sET(?!\S)/g))
     if (!objects.length) continue
     const ops = PDFLib.parseContentStream(bytes)
@@ -249,4 +252,67 @@ function restoreSearchText(pdf, labels) {
     const bytes = Uint8Array.from(data, c => c.charCodeAt(0))
     contents.set(index, pdf.context.register(pdf.context.flateStream(bytes)))
   }
+}
+
+// Native captures embed the same font programs on many sheets. Keep the font
+// dictionaries and their per-page text mappings separate.
+function sharePdfFonts(pdf) {
+  const {PDFArray,PDFDict,PDFName,PDFNumber,PDFRawStream,PDFRef,PDFStream} = PDFLib
+  const ctx = pdf.context
+  const objects = ctx.enumerateIndirectObjects()
+  const programs = new Map()
+  const replaced = new Set()
+  const fields = ['FontFile','FontFile2','FontFile3'].map(name=>PDFName.of(name))
+
+  function share(dict,key,kind) {
+    const ref = dict.get(key)
+    if (!(ref instanceof PDFRef)) return
+    const stream = ctx.lookup(ref)
+    if (!(stream instanceof PDFRawStream)) return
+    const metadata = []
+    for (const [name,value] of stream.dict.entries()) {
+      const field = name.toString()
+      const entry = /^\/Length[123]?$/.test(field) ? ctx.lookup(value) : value
+      if (!(entry instanceof PDFNumber || entry instanceof PDFName)) return
+      metadata.push([field,entry.toString()])
+    }
+    const bytes = stream.contents
+    const signature = JSON.stringify([kind,bytes.length,metadata.sort()])
+    let bucket = programs.get(signature)
+    if (!bucket) programs.set(signature,bucket=[])
+    for (const prior of bucket) {
+      if (ref === prior.ref) return
+      let i = 0
+      while (i < bytes.length && bytes[i] === prior.bytes[i]) i++
+      if (i === bytes.length) {
+        dict.set(key,prior.ref)
+        replaced.add(ref)
+        return
+      }
+    }
+    bucket.push({ref,bytes})
+  }
+
+  for (const [,dict] of objects) {
+    if (!(dict instanceof PDFDict)) continue
+    const type = dict.get(PDFName.of('Type'))
+    if (type === PDFName.of('FontDescriptor')) {
+      for (const key of fields) share(dict,key,key.toString())
+    } else if (type === PDFName.of('Font') && dict.get(PDFName.of('Subtype')) === PDFName.of('Type3')) {
+      const glyphs = dict.lookup(PDFName.of('CharProcs'))
+      if (glyphs instanceof PDFDict) for (const key of glyphs.keys()) share(glyphs,key,'glyph')
+    }
+  }
+  if (!replaced.size) return
+
+  // Inspect direct children too. A stream can still be referenced outside a font.
+  function retain(obj) {
+    if (obj instanceof PDFRef) replaced.delete(obj)
+    else if (obj instanceof PDFArray) for (const value of obj.asArray()) retain(value)
+    else if (obj instanceof PDFDict) for (const value of obj.values()) retain(value)
+    else if (obj instanceof PDFStream) retain(obj.dict)
+  }
+  for (const [,obj] of objects) retain(obj)
+  for (const obj of Object.values(ctx.trailerInfo)) retain(obj)
+  for (const ref of replaced) ctx.delete(ref)
 }

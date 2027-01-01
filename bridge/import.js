@@ -1,3 +1,17 @@
+window.transformDiagram = async (ui, job) => {
+  if (job.normalize) ui.editor.graph.normalizeModel()
+  if (job.layout) {
+    // The editor reports layout errors through handleError instead of the callback.
+    const original = ui.handleError
+    try {
+      await new Promise((resolve,reject) => {
+        ui.handleError = reject
+        ui.executeLayoutSpec(job.layout,resolve)
+      })
+    } finally { ui.handleError = original }
+  }
+}
+
 window.diagramImport = {
   foreign: name => EditorUi.isVisioFilename(name) || /\.(mmd|mermaid)$/i.test(name),
 
@@ -20,8 +34,22 @@ window.diagramImport = {
     return ui.createMermaidPageXml(model)
   },
 
-  model(xml, name) {
-    const node = xml && Editor.extractGraphModel(mxUtils.parseXml(xml).documentElement,true)
+  async graphML(ui,root,xml,name) {
+    if (Editor.extractParserError(root) != null) throw Error(mxResources.get('notADiagramFile'))
+    // The bundled codec reuses its page counter for edges, skipping or repeating later graphs.
+    const graphs = Array.from(root.children).filter(child => child.nodeName === 'graph')
+    if (!graphs.length) throw Error(mxResources.get('notADiagramFile'))
+    if (graphs.length > 1) throw Error(mxResources.get('unsupportedFormat') + ' (GraphML: '+graphs.length+' graphs)')
+    const data = await new Promise((resolve,reject) => ui.importGraphML(xml,resolve,reject))
+    const model = window.diagramImport.model(data,name)
+    if (Editor.extractParserError(model) != null || model.getElementsByTagName('diagram').length !== 1) {
+      throw Error(mxResources.get('notADiagramFile'))
+    }
+    return {data,model,title:name.replace(/(?:\.[^.]*)?$/,'.drawio')}
+  },
+
+  model(xml, name, root = xml && mxUtils.parseXml(xml).documentElement) {
+    const node = root && Editor.extractGraphModel(root,true)
     if (!node) throw Error(mxResources.get('errorLoadingFile') + ' ' + name)
     return node
   }
@@ -45,11 +73,13 @@ window.installUrlImport = (ui,asUrl,invoke) => {
       if (mode === 'openLibraryFrom') {
         const xml = await file.text()
         checkCurrent()
-        const node = mxUtils.parseXml(xml).documentElement
-        if (node.nodeName !== 'mxlibrary' || !Array.isArray(JSON.parse(mxUtils.getTextContent(node)))) {
-          throw Error(mxResources.get('notALibraryFile'))
+        // Let loadLibrary decode and normalize icon titles before accepting the images.
+        const loader = Object.create(ui)
+        loader.libraryLoaded = (file,images,...metadata) => {
+          if (!Array.isArray(images)) throw Error(mxResources.get('notALibraryFile'))
+          ui.libraryLoaded(file,images,...metadata)
         }
-        ui.loadLibrary(new UrlLibrary(ui,xml,url.href))
+        loader.loadLibrary(new UrlLibrary(ui,xml,url.href))
         ui.showSidebar()
         return
       }
@@ -60,8 +90,15 @@ window.installUrlImport = (ui,asUrl,invoke) => {
         xml = type === 'image/png' ? ui.extractGraphModelFromPng(data) : window.diagramImport.pdf(data)
       } else xml = await file.text()
       checkCurrent()
-      const model = window.diagramImport.model(xml,name)
-      ui.openLocalFile(mxUtils.getXml(model),name,true)
+      const root = xml && mxUtils.parseXml(xml).documentElement
+      if (root?.nodeName === 'graphml') {
+        const result = await window.diagramImport.graphML(ui,root,xml,name)
+        checkCurrent()
+        return ui.openLocalFile(result.data,result.title,true)
+      }
+      const model = window.diagramImport.model(xml,name,root)
+      if (Editor.extractParserError(model) != null) throw Error(mxResources.get('notADiagramFile'))
+      ui.openLocalFile(model === root ? xml : mxUtils.getXml(model),name,true)
     } catch (error) {
       if (error !== 'AbortError') ui.handleError({message:String(error?.message || error)})
     }

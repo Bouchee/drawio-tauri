@@ -1,7 +1,6 @@
-window.installMenu = ui => {
+window.installMenu = (ui,invoke) => {
   const windows = location.hostname === 'tauri.localhost'
   const graph = ui.editor.graph
-  const invoke = window.__TAURI__.core.invoke
   const editingText = () => {
     const el = document.activeElement
     return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
@@ -212,11 +211,6 @@ window.installMenu = ui => {
     return () => file === ui.getCurrentFile() && page === ui.currentPage && layer === graph.getDefaultParent() &&
       (!focused || document.hasFocus()) && writable()
   }
-  const selection = cut => {
-    let cells = graph.getSelectionCells()
-    if (cut) cells = graph.getCutCells(cells)
-    return mxUtils.sortCells(graph.getExportableCells(graph.model.getTopmostCells(cells)))
-  }
   const remember = (cells,xml,cut) => {
     mxClipboard.copy(graph,cells)
     graph.lastPasteXml = cut ? null : xml
@@ -232,9 +226,8 @@ window.installMenu = ui => {
     let changed = false
     const invalidate = () => { changed = true }
     try {
-      const cells = selection(true)
+      const {cells,xml} = window.desktopMenus.encodeSelection(graph,true)
       if (!cells.length) return
-      const xml = mxUtils.getXml(graph.encodeCells(cells))
       model.addListener(mxEvent.CHANGE,invalidate)
       await navigator.clipboard.writeText(xml)
       if (!changed && model === graph.model && live()) remember(cells,xml,true)
@@ -254,9 +247,8 @@ window.installMenu = ui => {
       const cut = type === 'cut'
       if (cut && !writable()) return
       try {
-        const cells = selection(cut)
+        const {cells,xml} = window.desktopMenus.encodeSelection(graph,cut)
         if (!cells.length) return
-        const xml = mxUtils.getXml(graph.encodeCells(cells))
         event.clipboardData.setData('text/plain', xml)
         event.preventDefault()
         remember(cells,xml,cut)
@@ -269,12 +261,23 @@ window.installMenu = ui => {
     event.preventDefault()
     if (!writable()) return
     // Prefer editable diagrams over previews, and bitmaps over Office HTML placeholders.
-    const diagram = /^(<|%3C)(mxGraphModel|mxfile)/i.test(event.clipboardData.getData('text/plain'))
-    const image = Array.from(event.clipboardData.files).find(file => /^image\/(png|jpeg)$/i.test(file.type))
-    if (image && !diagram) {
+    const data = event.clipboardData
+    const image = Array.from(data.files).find(file => /^image\/(png|jpeg)$/i.test(file.type))
+    if (image || data.types.includes('text/html')) {
+      let xml = data.getData('text/plain').trim()
+      if (xml.startsWith('%')) {
+        try { xml = decodeURIComponent(xml).trim() } catch { xml = '' }
+      }
+      if (ui.isCompatibleString(xml)) {
+        try { ui.pasteXml(xml,true,true,event,false) }
+        catch (error) { ui.handleError(error) }
+        return
+      }
+    }
+    if (image) {
       const point = graph.getInsertPoint()
       return ui.importFiles([image], point.x, point.y, ui.maxImageSize)
     }
-    ui.pasteCells(event, document.createElement('div'), true, true, diagram)
+    ui.pasteCells(event, document.createElement('div'), true, true)
   }, true)
 }

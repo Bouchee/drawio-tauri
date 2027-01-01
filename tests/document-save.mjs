@@ -142,3 +142,26 @@ test('save keeps the unsaved indicator but clears old errors on retry',async () 
     assert.equal(await ui.saveFile(false),true)
   }
 })
+
+test('manual and automatic save errors checkpoint only the active dirty file', () => {
+  const calls = []
+  globalThis.EditorUi = {draftSaveDelay:7000}
+  globalThis.LocalFile = class {
+    isModified(){return this.dirty}
+    handleFileError(error,manual){calls.push([error,manual])}
+  }
+  const file = new LocalFile()
+  const other = new LocalFile()
+  file.dirty = other.dirty = true
+  window.installDocumentSave({getCurrentFile:()=>file,saveFile(){}},{tick:()=>calls.push('snapshot')})
+  file.handleFileError('auto')
+  file.handleFileError('manual',true)
+  other.handleFileError('inactive')
+  file.dirty = false
+  file.handleFileError('clean')
+  file.dirty = true
+  EditorUi.draftSaveDelay = 0
+  file.handleFileError('disabled')
+  assert.deepEqual(calls,['snapshot',['auto',undefined],'snapshot',['manual',true],
+    ['inactive',undefined],['clean',undefined],['disabled',undefined]])
+})

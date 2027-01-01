@@ -1,5 +1,5 @@
 //! Read the diagram stored by draw.io without rendering the enclosing image.
-use crate::{codec, Result};
+use super::{codec, Result};
 use std::path::Path;
 
 pub enum Format {

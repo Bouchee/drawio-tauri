@@ -1,9 +1,11 @@
+mod embedded;
 mod html;
+use crate::format::{classify, Format};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
 use serde::Serialize;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -155,6 +157,8 @@ fn extension(p: &Path) -> String {
         .to_string_lossy()
         .to_ascii_lowercase()
 }
+include!("../../gen/scan-extensions.rs");
+
 fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for item in fs::read_dir(dir)? {
         let item = item?;
@@ -166,7 +170,7 @@ fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> i
         if kind.is_dir() && recursive && path != skip {
             inputs(&path, true, skip, out)?
         }
-        if kind.is_file() && (crate::diagram_path(&path) || extension(&path) == "csv") {
+        if kind.is_file() && SCAN_EXTENSIONS.contains(&extension(&path).as_str()) {
             out.push(path)
         }
     }
@@ -201,16 +205,26 @@ impl Job {
     }
 
     fn native_diagram(&self) -> bool {
-        matches!(extension(&self.input).as_str(), "drawio" | "dio" | "xml")
+        matches!(
+            classify(&self.input),
+            Some(Format::Drawio | Format::Dio | Format::Xml)
+        )
     }
 }
-struct Batch {
+struct Active {
+    id: usize,
+    job: Job,
+    #[cfg(target_os = "macos")]
+    viewer_input: std::cell::OnceCell<io::Result<Vec<u8>>>,
     #[cfg(target_os = "macos")]
     pdf: Option<super::export::PdfSession>,
+}
+
+struct Batch {
     args: Args,
     queue: VecDeque<Job>,
-    index: usize,
-    window_index: usize,
+    active: HashMap<String, Active>,
+    next_id: usize,
     failed: bool,
 }
 fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
@@ -294,6 +308,15 @@ impl Batch {
                 files.push(root.clone())
             }
             for input in files {
+                // A skipped preview is still an input. Never overwrite it with another job.
+                sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
+                if folder
+                    && classify(&input) == Some(Format::Embedded)
+                    && !embedded::contains_diagram(&extension(&input), &fs::read(&input)?)
+                {
+                    println!("Skipping {} (no diagram data)", input.display());
+                    continue;
+                }
                 let relative = input.strip_prefix(base).unwrap();
                 let output = single
                     .cloned()
@@ -307,7 +330,6 @@ impl Batch {
                         }
                     }
                 }
-                sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
                 let parent = output
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
@@ -337,16 +359,14 @@ impl Batch {
         if !existing_outputs.is_disjoint(&sources) {
             return Err(invalid("Output would replace input; specify another -o"));
         }
-        if queue.is_empty() && !args.check {
+        if sources.is_empty() && !args.check {
             return Err(invalid("No matching files"));
         }
         Ok(Self {
             args,
             queue,
-            index: 0,
-            window_index: 0,
-            #[cfg(target_os = "macos")]
-            pdf: None,
+            active: HashMap::new(),
+            next_id: 0,
             failed: false,
         })
     }
@@ -370,7 +390,8 @@ pub(super) fn with_pdf_session<T>(
     if !batch.current_pdf(window.label(), job_id) {
         return Err("Expired job".into());
     }
-    update(batch.pdf.as_mut().ok_or("No active PDF job")?).map(Some)
+    let active = batch.active.get_mut(window.label()).unwrap();
+    update(active.pdf.as_mut().ok_or("No active PDF job")?).map(Some)
 }
 
 #[cfg(windows)]
@@ -391,17 +412,25 @@ fn cli_job(
     job_id: usize,
     state: tauri::State<Work>,
 ) -> Result<serde_json::Value, String> {
-    let batch = state.lock().unwrap();
-    if !batch.current(window.label(), job_id) {
-        return Err("Expired job".into());
-    }
+    job_payload(&mut state.lock().unwrap(), window.label(), job_id)
+}
+
+fn job_payload(batch: &mut Batch, label: &str, job_id: usize) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "macos")]
+    let viewer = batch.use_viewer(label);
+    let active = batch
+        .active
+        .get_mut(label)
+        .filter(|active| active.id == job_id)
+        .ok_or("Expired job")?;
     mark("job");
-    let job = batch.queue.front().ok_or("No job")?;
+    let job = &active.job;
     let mut value = serde_json::to_value(&batch.args.options).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if batch.args.options.format == "pdf" {
         value["pdfBatch"] = super::export::pdf_batch();
     }
+    value["nativeDiagram"] = job.native_diagram().into();
     value["name"] = job
         .input
         .file_name()
@@ -413,13 +442,22 @@ fn cli_job(
         .output_path(batch.args.check)
         .map_err(|e| e.to_string())?;
     value["outputName"] = serde_json::json!(output.file_name().unwrap().to_string_lossy());
+    let read = || fs::read(&job.input);
+    // A viewer can request the same job again after navigating to the full editor.
+    #[cfg(target_os = "macos")]
+    let input = if viewer {
+        active.viewer_input.get_or_init(read)
+    } else {
+        &read()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let input = read();
     value["data"] = STANDARD
-        .encode(fs::read(&job.input).map_err(|e| e.to_string())?)
+        .encode(input.as_ref().map_err(|e| e.to_string())?)
         .into();
     #[cfg(target_os = "macos")]
     if batch.args.options.format == "pdf" {
-        let mut batch = batch;
-        batch.pdf.get_or_insert_default();
+        active.pdf.get_or_insert_default();
     }
     mark("read");
     Ok(value)
@@ -482,20 +520,95 @@ async fn cli_done(
 }
 #[derive(Debug, PartialEq)]
 enum Advance {
-    Ignore,
     Reuse(usize),
-    Restart,
+    Restart(usize),
+    Retire,
+    Exit(i32),
 }
 
 impl Batch {
+    #[cfg(any(test, target_os = "macos"))]
+    fn use_viewer(&self, label: &str) -> bool {
+        let opt = &self.args.options;
+        let supported = match opt.format.as_str() {
+            "pdf" => true,
+            // The viewer cannot reuse its page. Keep both full editors warm for longer batches.
+            "svg" if self.next_id + self.queue.len() <= 2 => {
+                !opt.embed_svg_images
+                    && opt.embed_svg_fonts
+                    && !opt.embed_svg_metadata
+                    && !opt.optimize_svg
+                    && opt.svg_links_target == "auto"
+            }
+            _ => false,
+        };
+        supported
+            && !self.args.check
+            && !opt.embed
+            && !opt.normalize
+            && opt.layout.is_none()
+            && opt.layers.is_none()
+            && !opt.all_layers_bounds
+            && !opt.crop
+            && !opt.transparent
+            && opt.border == 0
+            && opt.width.is_none()
+            && opt.height.is_none()
+            && opt.scale.is_none()
+            && opt.theme.is_none()
+            && opt.from.is_none()
+            && !opt.all_pages
+            && opt.size == "diagram"
+            && self.active.get(label).is_some_and(|task| {
+                label == format!("cli-{}", task.id) && task.job.native_diagram()
+            })
+    }
+
+    fn begin(&mut self) -> std::ops::Range<usize> {
+        // -k must assign numbered destinations in input order, even when a file fails.
+        let limit = match (self.args.options.format.as_str(), self.args.check) {
+            ("pdf", false) => 3,
+            ("svg", false) => 2,
+            _ => 1,
+        };
+        let count = limit.min(self.queue.len());
+        for _ in 0..count {
+            self.assign(None);
+        }
+        0..count
+    }
+
+    fn assign(&mut self, window: Option<&str>) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        let label = window
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("cli-{id}"));
+        self.active.insert(
+            label,
+            Active {
+                id,
+                job: self.queue.pop_front().unwrap(),
+                #[cfg(target_os = "macos")]
+                viewer_input: Default::default(),
+                #[cfg(target_os = "macos")]
+                pdf: None,
+            },
+        );
+        id
+    }
+
     fn current(&self, label: &str, id: usize) -> bool {
-        id == self.index && label == format!("cli-{}", self.window_index) && !self.queue.is_empty()
+        self.active.get(label).is_some_and(|job| job.id == id)
     }
 
     fn current_pdf(&self, label: &str, job_id: Option<usize>) -> bool {
         // A legacy bridge without a job id can only capture the first file in this window.
         self.args.options.format == "pdf"
-            && self.current(label, job_id.unwrap_or(self.window_index))
+            && self.active.get(label).is_some_and(|job| match job_id {
+                Some(id) => id == job.id,
+                None => label == format!("cli-{}", job.id),
+            })
     }
 
     fn complete(
@@ -504,13 +617,14 @@ impl Batch {
         id: usize,
         result: Result<String, String>,
         reuse: Option<bool>,
-    ) -> Advance {
+    ) -> Option<(Advance, Active)> {
         // Both delayed IPC and timers can outlive a job in a reused window.
         if !self.current(label, id) {
-            return Advance::Ignore;
+            return None;
         }
+        let retired = self.active.remove(label).unwrap();
         #[cfg(target_os = "macos")]
-        let result = if self
+        let result = if retired
             .pdf
             .as_ref()
             .is_some_and(super::export::PdfSession::cancel)
@@ -519,9 +633,8 @@ impl Batch {
         } else {
             result
         };
-        let job = self.queue.pop_front().unwrap();
-        self.index += 1;
-        let reuse = match result.and_then(|s| write(&job, s, &self.args).map_err(|e| e.to_string()))
+        let job = &retired.job;
+        let reuse = match result.and_then(|s| write(job, s, &self.args).map_err(|e| e.to_string()))
         {
             Ok(output) => {
                 println!("{} -> {}", job.input.display(), output.display());
@@ -536,12 +649,16 @@ impl Batch {
             }
         };
         mark("written");
-        if reuse {
-            Advance::Reuse(self.index)
+        let advance = if reuse {
+            Advance::Reuse(self.assign(Some(label)))
+        } else if !self.queue.is_empty() {
+            Advance::Restart(self.assign(None))
+        } else if self.active.is_empty() {
+            Advance::Exit(self.failed as i32)
         } else {
-            self.window_index = self.index;
-            Advance::Restart
-        }
+            Advance::Retire
+        };
+        Some((advance, retired))
     }
 }
 
@@ -554,42 +671,43 @@ fn finish(
 ) -> Option<usize> {
     let state = app.state::<Work>();
     let mut batch = state.lock().unwrap();
-    let advance = batch.complete(label, job_id, result, reuse);
-    if advance == Advance::Ignore {
-        return None;
-    }
-    #[cfg(target_os = "macos")]
-    let retired = batch.pdf.take();
+    let (advance, retired) = batch.complete(label, job_id, result, reuse)?;
     let timeout = batch.args.timeout;
     drop(batch);
     // Releasing a cached WKWebView can synchronously wait for the main thread.
-    #[cfg(target_os = "macos")]
     drop(retired);
-    if let Advance::Reuse(next) = advance {
-        arm_timeout(app, label, next, timeout);
-        return Some(next);
+    match advance {
+        Advance::Reuse(next) => {
+            arm_timeout(app, label, next, timeout);
+            return Some(next);
+        }
+        Advance::Restart(next) => start(app, next),
+        Advance::Retire => {}
+        Advance::Exit(code) => app.exit(code),
     }
-    start(app);
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.destroy();
     }
     None
 }
-fn start(app: &tauri::AppHandle) {
+fn start(app: &tauri::AppHandle, index: usize) {
     let state = app.state::<Work>();
     let batch = state.lock().unwrap();
     let timeout = batch.args.timeout;
-    let index = batch.index;
     let label = format!("cli-{index}");
-    let code = batch.failed as i32;
-    let done = batch.queue.is_empty();
     let svg = batch.args.options.format == "svg";
+    #[cfg(target_os = "macos")]
+    let viewer = batch.use_viewer(&label);
     drop(batch);
-    if done {
-        app.exit(code);
-        return;
-    }
     let mut config = app.config().app.windows[0].clone();
+    // Keep the configured offline and startup flags on the headless page.
+    config.url = tauri::WebviewUrl::App(
+        config
+            .url
+            .to_string()
+            .replacen("index.html", "cli.html", 1)
+            .into(),
+    );
     config.visible = false;
     config.focus = false;
     config.label = label.clone();
@@ -600,6 +718,8 @@ fn start(app: &tauri::AppHandle) {
         "window.desktopCli=true"
     };
     let init = format!("{init};window.cliSvg={svg};window.cliJobId={index}");
+    #[cfg(target_os = "macos")]
+    let init = format!("{init};window.cliViewer={viewer}");
     let built = tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| b.initialization_script(init).build());
     mark("built");
@@ -633,12 +753,15 @@ pub fn run(
         }
         return Ok(());
     }
+    let windows = batch.begin();
     tauri::Builder::default()
         .manage(Mutex::new(batch))
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            start(app.handle());
+            for index in windows {
+                start(app.handle(), index);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

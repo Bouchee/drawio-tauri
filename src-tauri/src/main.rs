@@ -3,6 +3,7 @@ mod cli;
 mod company;
 mod document;
 mod export;
+mod format;
 mod initial;
 mod live;
 mod platform;
@@ -42,17 +43,6 @@ struct Files {
     placement: placement::Placement,
     pending_frame: Option<tauri::async_runtime::JoinHandle<()>>,
 }
-// Visio 2003 XML (VDX/VSX) cannot be converted by the offline importer.
-fn diagram_path(path: &Path) -> bool {
-    const EXTENSIONS: [&str; 14] = [
-        "drawio", "dio", "xml", "png", "svg", "pdf", "vsdx", "vstx", "vssx", "vsd", "vst", "vss",
-        "mmd", "mermaid",
-    ];
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| EXTENSIONS.iter().any(|name| ext.eq_ignore_ascii_case(name)))
-}
-
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 struct StartupFiles(Mutex<Vec<PathBuf>>);
@@ -326,11 +316,25 @@ fn main() {
         }
         return;
     }
+    #[cfg(target_os = "macos")]
+    let context = {
+        let mut context = context;
+        context.assets = Box::new(platform::macos::assets::EditorAssets::new(context.assets));
+        context
+    };
     args.inputs = args
         .inputs
         .into_iter()
         .filter_map(|path| launch_path(&path).inspect_err(|e| eprintln!("{e}")).ok())
         .collect();
+    // Keep GPU compositing and Wry defaults. Respect explicit WebView2 settings.
+    #[cfg(windows)]
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--disable-gpu-rasterization",
+        );
+    }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {

@@ -3,6 +3,9 @@ import {readFileSync} from 'node:fs'
 import {section} from './helpers.mjs'
 
 export function exportCode({desktop,renderer},source) {
+  const paper = section(renderer,'graph.getPageSize = function()', '\n\t\t}\n')
+  assert.match(paper,/graph\.view\.getBackgroundPageBounds = function\(\)/)
+  assert.match(paper,/this\.graph\.getPageLayout\(\)/)
   const printGrid = section(desktop,'if (args.grid)','// Passes hidden tags')
   const download = section(readFileSync(source+'/js/diagramly/EditorUi.js','utf8').replaceAll('\r\n','\n'),
     'EditorUi.prototype.downloadRequestBuilder =','// Passes hidden tags')
@@ -19,7 +22,10 @@ export function exportCode({desktop,renderer},source) {
   assert.match(pageView,/applyCellViewState\(graph, .*extras\.cellViewState .*currentPageId\);/)
   const pdfReader = section(desktop,'var origExtractGraphModelFromPdf =','// Disables all external transmission')
   assert.match(pdfReader,/Editor\.extractGraphModelFromPdf = function/)
-  return `window.desktopExportViewState = function(editorUi,args,pdf) {
+  return `window.installExportPaper = function(graph) {
+  ${paper}
+}
+window.desktopExportViewState = function(editorUi,args,pdf) {
   const extras = {}
   const graph = editorUi.editor.graph
   if (pdf) {
