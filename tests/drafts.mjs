@@ -50,3 +50,23 @@ test('a recovered draft keeps one recovery prefix after a second restart', async
     assert.equal(file.getTitle(),'Recover file - Empty.drawio')
   }
 })
+
+test('skip untouched blank documents but preserve deletions and metadata-only edits', async () => {
+  const empty = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
+  const edited = empty.replace('</root>', '<mxCell id="2" parent="1" vertex="1"/></root>')
+  const metadata = '<mxfile vars=\'{"project":"A"}\'><diagram name="Plan">'+empty+'</diagram></mxfile>'
+  const writes = []
+  for (const fileHandle of [null,{id:0}]) {
+    let modified = false, xml = empty
+    const file = {
+      fileHandle, getTitle:()=>fileHandle ? 'Plan.drawio' : null, isModified:()=>modified,
+      getDraftData(){assert(modified);return xml}
+    }
+    const drafts = window.createDrafts({getCurrentFile:()=>file},async ({data,source})=>writes.push([data.xml,source]))
+    await drafts.tick()
+    assert.equal(writes.length,0)
+    modified = true
+    for (xml of [metadata,edited,empty]) await drafts.tick()
+    assert.deepEqual(writes.splice(0),[metadata,edited,empty].map(value=>[value,fileHandle?.id ?? null]))
+  }
+})
