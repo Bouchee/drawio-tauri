@@ -36,13 +36,19 @@ window.renderCli = async (ui, job, jobId) => {
   }
 
   const source = await readDiagram()
-  const node = window.diagramImport.model(source,name)
-  const pages = node.nodeName === 'mxfile' ? Array.from(node.getElementsByTagName('diagram')) : [node]
   const from = job.from ?? 1
-  const to = job.to ?? (job.allPages || (format === 'xml' && job.from == null) ? pages.length : from)
-  if (from < 1 || from > to || to > pages.length) throw Error('Page out of range: ' + from + '..' + to)
-  if (to > from && ['png','jpg','jpeg'].includes(format)) throw Error('Select one page for raster output')
+  const all = job.allPages || (format === 'xml' && job.from == null)
+  const layers = job.layers ? job.layers.split(',').map(Number) : null
+  let pageCount, to
+  function setRange(count) {
+    pageCount = count
+    to = job.to ?? (all ? count : from)
+    if (from < 1 || from > to || to > count) throw Error('Page out of range: ' + from + '..' + to)
+    if (to > from && ['png','jpg','jpeg'].includes(format)) throw Error('Select one page for raster output')
+  }
   if (format === 'html') {
+    const node = window.diagramImport.model(source,name)
+    setRange(node.nodeName === 'mxfile' ? node.getElementsByTagName('diagram').length : 1)
     // WebKit can leave an incomplete mxfile in the DOM after XML repair fails.
     if (Editor.extractParserError(node) != null) throw Error(mxResources.get('errorLoadingFile') + ' ' + name)
     const {buildHtmlExport} = await import('./html-export.js')
@@ -52,24 +58,29 @@ window.renderCli = async (ui, job, jobId) => {
     const xml = /^\s*(?:<\?xml[^>]*>\s*)?<(mxGraphModel|mxfile)\b/.test(source) ? source : mxUtils.getXml(node)
     return encode(Array.from(buildHtmlExport(xml,title,options)).join(''))
   }
-  const layers = job.layers ? job.layers.split(',').map(Number) : null
-  for (const [i,page] of pages.entries()) {
-    if (i < from - 1 || i >= to) {
-      page.remove()
-      node.removeAttribute('pages')
-    } else if (layers) {
-      const model = page === node ? page : Editor.parseDiagramNode(page)
-      const root = model.querySelector('root')
-      const cells = Array.from(root.children, c => c.nodeName === 'mxCell' ? c : c.querySelector('mxCell'))
-      const rows = cells.filter(c => c?.getAttribute('parent') === cells[0].getAttribute('id'))
-      if (layers.some(n => !Number.isInteger(n) || n < 0 || n >= rows.length)) {
-        throw Error('Layer out of range on page ' + (i+1))
+  // Filter before setFileData assigns page IDs. Re-encoding other pages drops unknown XML attributes.
+  function select(node) {
+    if (!node) throw Error(mxResources.get('errorLoadingFile') + ' ' + name)
+    const pages = node.nodeName === 'mxfile' ? node.getElementsByTagName('diagram') : [node]
+    setRange(pages.length)
+    if (from === 1 && to === pageCount && !layers) return
+    for (const [i,page] of Array.from(pages).entries()) {
+      if (i < from - 1 || i >= to) {
+        page.remove()
+        node.removeAttribute('pages')
+      } else if (layers) {
+        const model = page === node ? page : Editor.parseDiagramNode(page)
+        const root = model.querySelector('root')
+        const cells = Array.from(root.children, c => c.nodeName === 'mxCell' ? c : c.querySelector('mxCell'))
+        const rows = cells.filter(c => c?.getAttribute('parent') === cells[0].getAttribute('id'))
+        if (layers.some(n => !Number.isInteger(n) || n < 0 || n >= rows.length)) {
+          throw Error('Layer out of range on page ' + (i+1))
+        }
+        rows.forEach((row,n) => row.setAttribute('visible', layers.includes(n) ? '1' : '0'))
+        if (page !== node) page.replaceChildren(model)
       }
-      rows.forEach((row,n) => row.setAttribute('visible', layers.includes(n) ? '1' : '0'))
-      if (page !== node) page.replaceChildren(model)
     }
   }
-  trace("parsed")
   graph.fixedGraphBounds = null
   // A hidden page normally uses the scroll tile size. Exports use the paper size.
   if (size === 'page' && jobId === window.cliJobId) {
@@ -90,7 +101,23 @@ window.renderCli = async (ui, job, jobId) => {
     ui.editor.resetGraph()
     graph.defaultExportLinkTarget = null
   }
-  ui.setFileData(mxUtils.getXml(node))
+  // Intercept only the outer model during this synchronous load, never later page decodes.
+  const own = Object.hasOwn(ui.editor,'extractGraphModel')
+  const extract = ui.editor.extractGraphModel
+  ui.editor.extractGraphModel = function(node,allowMxFile,...rest) {
+    const model = extract.call(this,node,allowMxFile,...rest)
+    if (allowMxFile && pageCount == null) {
+      select(model)
+      trace("parsed")
+    }
+    return model
+  }
+  try { ui.setFileData(source) }
+  finally {
+    if (own) ui.editor.extractGraphModel = extract
+    else delete ui.editor.extractGraphModel
+  }
+  if (pageCount == null) throw Error(mxResources.get('errorLoadingFile') + ' ' + name)
   ui.editor.undoManager?.clear()
   await window.transformDiagram(ui,job)
   if (job.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
@@ -108,7 +135,7 @@ window.renderCli = async (ui, job, jobId) => {
   if (format === 'pdf') {
     const title = window.getExportTitle(job.outputName)
     // The preview requires the complete input. Keep explicit single-page selections on the original path.
-    const reusePage = /\.(drawio|dio|xml)$/i.test(name) && (job.allPages ? pages.length > 1 : pages.length === 1) && !job.embed &&
+    const reusePage = /\.(drawio|dio|xml)$/i.test(name) && (job.allPages ? pageCount > 1 : pageCount === 1) && !job.embed &&
       job.from == null && job.to == null && !layers && !job.allLayersBounds &&
       !job.normalize && !job.layout && size === 'diagram'
     return ui.desktopPdf({title, reusePage, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,

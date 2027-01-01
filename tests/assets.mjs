@@ -118,14 +118,13 @@ assert.equal(cli.ui,undefined)
 const excluded = ['js/diagramly/ElectronApp.js', 'js/diagramly/DesktopLibrary.js',
   'js/integrate.min.js', 'js/grapheditor/Editor.js', 'mxgraph/src/mxClient.js']
 const headless = readFileSync(join(dir,'cli.html'),'utf8')
-const policy = ['company.js','preferences.js']
 const formats = ['pdf-text.js','export.js','import.js']
 const csp = index.match(/<meta http-equiv="Content-Security-Policy"[^>]+>/)?.[0]
 assert(csp?.includes("script-src 'self'"))
 required.push('cli.html','pdf-lib.min.js','pdf-lib.LICENSE.md')
 for (const [html,desktopCli,scripts] of [
-  [index,false,[...policy,'mac.js','menu.js',...formats,'drafts.js','document-save.js','sync.js','library.js','live.js','desktop.js']],
-  [headless,true,[...policy,...formats,'cli.js','desktop.js']]
+  [index,false,['company.js','preferences.js','mac.js','menu.js',...formats,'drafts.js','document-save.js','sync.js','library.js','live.js','desktop.js']],
+  [headless,true,['preferences.js',...formats,'cli.js','desktop.js']]
 ]) {
   assert(html.includes(csp) && html.indexOf(csp) < html.indexOf('<script'))
   const sources = Array.from(html.matchAll(/<script\b([^>]*)>/g),m=>m[1].match(/src="([^"]+)"/)?.[1])

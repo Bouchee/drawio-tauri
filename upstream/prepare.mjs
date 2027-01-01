@@ -23,11 +23,10 @@ rmSync(out,{recursive:true,force:true})
 const upstream = copyDesktop(app,out,version)
 assert.equal(upstream.desktop,readFileSync(source+'/js/diagramly/ElectronApp.js','utf8').replaceAll('\r\n','\n'),'Editor and desktop menu revisions differ')
 
-const policy = ['company.js','preferences.js']
 const formats = ['pdf-text.js','export.js','import.js']
 const entries = {
-  'index.html':[...policy,'mac.js','menu.js',...formats,'drafts.js','document-save.js','sync.js','library.js','live.js','desktop.js'],
-  'cli.html':[...policy,...formats,'cli.js','desktop.js']
+  'index.html':['company.js','preferences.js','mac.js','menu.js',...formats,'drafts.js','document-save.js','sync.js','library.js','live.js','desktop.js'],
+  'cli.html':['preferences.js',...formats,'cli.js','desktop.js']
 }
 for (const name of new Set(Object.values(entries).flat())) {
   if (['company.js','menu.js','export.js','cli.js'].includes(name)) continue

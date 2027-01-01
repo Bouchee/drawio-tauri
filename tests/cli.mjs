@@ -37,6 +37,20 @@ try {
   const source = '中文.drawio'
   const xml = '<mxfile>' + page('One') + page('Two') + '</mxfile>'
   write(source, xml)
+  // Ignore duplicate IDs outside the selection. Preserve unknown attributes on non-current pages.
+  write('subset.drawio','<mxfile>'+page('One')+page('Two')+
+    page('Three').replace('<mxGraphModel>', '<mxGraphModel custom="keep">')+page('One')+'</mxfile>')
+  const subset = convert('subset.drawio','subset.xml','-g','2..3','--layers','1','-u').toString()
+  assert.doesNotMatch(subset,/Visible-One/)
+  assert.match(subset,/Visible-Two[\s\S]*custom="keep"[\s\S]*Visible-Three/)
+  assert.equal(subset.match(/<mxCell id="1"[^>]*visible="0"/g)?.length,2)
+  assert.match(run(['-g','2..3','--layers','2','-o','invalid-layer.xml',source],1),/Page out of range/)
+  assert.match(run(['-p','2','--layers','2','-o','invalid-layer.xml',source],1),/Layer out of range on page 2/)
+  write('fragment.drawio','<diagram><mxGraphModel><root/></mxGraphModel></diagram>')
+  for (const args of [[],['-p','1']]) {
+    run([...args,'-o','fragment.xml','fragment.drawio'],1)
+    assert(!existsSync(join(dir,'fragment.xml')))
+  }
   const aligned = [0,1].map(i => convert(source,'layer'+i+'.png','--layers',String(i),'--all-layers-bounds'))
   assert.deepEqual(aligned[0].subarray(16,24),aligned[1].subarray(16,24))
   const dark = convert(source,'dark.svg','--svg-theme','dark').toString()

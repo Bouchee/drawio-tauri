@@ -163,6 +163,53 @@ test('CLI isolates math and external fonts across documents', async () => {
   }
 })
 
+for (const bundle of ['app','viewer-static']) test('CLI reuses validated XML and retains parser errors in '+bundle, async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const app = readFileSync(new URL('../dist/js/'+bundle+'.min.js',import.meta.url),'utf8')
+  const source = '<mxfile><diagram id="a"/><diagram id="b"/></mxfile>'
+  const window = {desktopCli:true,cliJobId:0}
+  let parsed, extracted, serialized, validation, loaded, invalid
+  const ui = {editor:{graph:{model:{}},setGraphXml(node){loaded=node.id}},
+    validateFileData(text){if (text) validation++; return text},
+    getHashObject:()=>({}), applyHiddenTagsForPage(){},scrollToPage(){}, getFileData:()=>loaded}
+  const context = {window,TextEncoder,TextDecoder,atob,urlParams:{},mxResources:{get:k=>k},
+    EditorUi:{prototype:ui,isVisioFilename:()=>false,debug(){}},
+    Editor:{extractGraphModel:ui.editor.extractGraphModel=node=>{extracted++;return node},
+      extractParserError:()=>invalid?'bad XML':null},
+    DiagramPage:class {
+      constructor(node){this.node=node}
+      getId(){return this.node.id}
+      getName(){return this.getId()}
+      setDiagramModified(){}
+    },
+    mxUtils:{getXml(){serialized++;return source},parseXml(){
+      parsed++
+      const pages = ['a','b'].map(id=>({id,getAttribute:()=>id,remove(){pages.splice(pages.indexOf(this),1)}}))
+      return {documentElement:{nodeName:'mxfile',getElementsByTagName:()=>pages,getAttribute:()=>null,removeAttribute(){}}}
+    }}}
+  runInNewContext(app.match(/EditorUi\.prototype\.setFileData=function[\s\S]*?(?=EditorUi\.prototype\.)/)[0],context)
+  for (const file of ['import','cli']) runInNewContext(readFileSync(new URL('../bridge/'+file+'.js',import.meta.url),'utf8'),context)
+  const run = from=>window.renderCli(ui,{format:'xml',name:'test.drawio',data:btoa(source),from},0)
+  parsed = extracted = serialized = validation = 0
+  const extract = ui.editor.extractGraphModel
+  const output = await run(2)
+  assert.deepEqual({parsed,extracted,serialized,validation},{parsed:1,extracted:1,serialized:0,validation:1})
+  assert.equal(new TextDecoder().decode(output),'b')
+  assert.deepEqual(Array.from(ui.pages,p=>p.getId()),['b'])
+  assert.equal(ui.editor.extractGraphModel,extract)
+  await assert.rejects(run(3),/Page out of range/)
+  assert.equal(ui.editor.extractGraphModel,extract)
+  await run()
+  assert.deepEqual(Array.from(ui.pages,p=>p.getId()),['a','b'])
+  invalid = true
+  await assert.rejects(run(1),/bad XML/)
+  invalid = false
+  ui.validateFileData = text=>text.replace('id="a"','id="repaired"')
+  await run(1)
+  assert.equal(serialized,0,'the original loader validates the input before filtering')
+})
+
 test('CLI fits one SVG per raster and applies the fitted stroke scale only to paper', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')
@@ -196,7 +243,8 @@ test('CLI fits one SVG per raster and applies the fitted stroke scale only to pa
     app.match(/Editor\.prototype\.getMaxCanvasScale=function[^}]+};/)[0] +
     app.match(/EditorUi\.getSvgPixelSize=function[^}]+};/)[0],context)
   runInNewContext(readFileSync(new URL('../bridge/cli.js',import.meta.url),'utf8'),context)
-  const ui = {editor,setFileData(){},createPageGraph(){},createImageDataUri:c=>'data:image/png;base64,'+c.width+'x'+c.height}
+  editor.extractGraphModel = node=>node
+  const ui = {editor,setFileData(){editor.extractGraphModel({nodeName:'mxGraphModel'},true)},createPageGraph(){},createImageDataUri:c=>'data:image/png;base64,'+c.width+'x'+c.height}
   const run = options => window.renderCli(ui,{name:'test.drawio',data:'',format:'png',transparent:true,...options},0)
   assert.equal(await run({size:'page',width:255}),'255x88')
   assert.equal(await run({width:400,height:84}),'244x84')
@@ -346,7 +394,7 @@ test('only an unmodified single CLI diagram reuses its graph and restores paper 
   }
   const original = graph.view.getBackgroundPageBounds
   const ui = {
-    currentPage:tab, pages, editor:{graph}, setFileData(){}, getFileData(){throw Error('snapshot')}
+    currentPage:tab, pages, editor:{graph,extractGraphModel:n=>n}, setFileData(){this.editor.extractGraphModel(node,true)}, getFileData(){throw Error('snapshot')}
   }
   const node = {nodeName:'mxfile', getElementsByTagName:()=>pages,removeAttribute(){}}
   const window = {
