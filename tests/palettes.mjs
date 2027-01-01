@@ -4,11 +4,11 @@ import {join} from 'node:path'
 export function checkPalettes(dir, initial, run) {
   const home = mkdtempSync(join(dir,'palettes-'))
   let xml = initial
-  for (const stage of ['flow','reopen','search','refresh','note','recent','retry','toggle','restore']) {
+  for (const stage of ['flow','reopen','search','refresh','note','recent','retry','toggle','restore','mixed']) {
     const file = join(home,'palette-'+stage+'.drawio')
-    writeFileSync(file,stage==='search' ? initial : xml)
+    writeFileSync(file,stage==='search' || stage==='mixed' ? initial : xml)
     // A saved recent shape can load its library before the failure hook is installed.
-    const fresh = ['note','recent','retry'].includes(stage)
+    const fresh = ['note','recent','retry','mixed'].includes(stage)
     run([file],new RegExp('PASS palette '+stage),fresh ? mkdtempSync(join(dir,'fresh-')) : home)
     xml = readFileSync(file)
   }
@@ -41,6 +41,37 @@ export async function exercise(ui,stage,baseline=false) {
   }
   check(Editor.isSimpleModern(),'open Fusion')
   ui.editor.autosave = false
+  if (stage==='mixed') {
+    await new Promise(resolve=>Editor.loadMath(resolve))
+    ui.setMathEnabled(true)
+    const input = graph.insertVertex(parent(),null,'输入',20,20,80,50,'ellipse;html=1;')
+    const decision = graph.insertVertex(parent(),null,'$$x^2$$',180,20,100,70,'rhombus;html=1;')
+    const icon = btoa('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="14" fill="teal"/></svg>')
+    const output = graph.insertVertex(parent(),null,'',350,20,50,50,'shape=image;image=data:image/svg+xml,'+icon+';')
+    const arrow = graph.insertEdge(parent(),null,'',input,decision,'endArrow=block;')
+    graph.insertEdge(parent(),null,'是',decision,output,'endArrow=classic;')
+    const state = cell=>graph.view.getState(cell)
+    const formula = ()=>state(decision).text.node.querySelector('mjx-container svg')?.outerHTML
+    const path = ()=>state(arrow).shape.node.querySelector('path').getAttribute('d')
+    const picture = new Image()
+    picture.src = state(output).shape.node.querySelector('image').href.baseVal
+    await picture.decode()
+    const first = formula(), original = path()
+    check(first && picture.naturalWidth && (await search('ellipse',true)).length,'mixed content and search')
+    graph.setSelectionCell(input)
+    ui.format.flushRefresh()
+    graph.graphHandler.cell = input
+    try { graph.moveCells([input],20,0) }
+    finally { graph.graphHandler.cell = null }
+    ui.format.flushRefresh()
+    check(path()!==original && input.geometry.x===40 && formula()===first,'connected drag')
+    ui.editor.undoManager.undo()
+    check(path()===original && input.geometry.x===20 && arrow.target===decision,'undo connected drag')
+    graph.model.setValue(decision,'$$z^3$$')
+    for (let i=0;i<100 && (!formula() || formula()===first);i++) await wait(20)
+    check(formula() && formula()!==first && state(output).shape.node.isConnected,'formula change and image')
+    return
+  }
   // The local scratchpad can finish loading after the document in WebView2.
   for (let i=0; i<100 && !sidebar.palettes['L.scratchpad']; i++) await wait(30)
   const start = count()
