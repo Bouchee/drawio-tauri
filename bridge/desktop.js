@@ -196,6 +196,9 @@
       return new LocalFile(ui,xml,desc.name,false,source,desc,editable)
     }
     window.readDesktopFile = async fileHandle => {
+      if (!pdfName(fileHandle.name)) {
+        return new Promise((resolve,reject) => ui.loadFileSystemEntry(fileHandle,resolve,reject))
+      }
       const desc = await fileHandle.getFile()
       const xml = window.diagramImport.pdf(await asUrl(desc))
       return boundFile(fileHandle,desc,xml)
@@ -246,10 +249,16 @@
         await source?.release?.()
       }
     }
+    function markUnsaved(file) {
+      file.setModified(true)
+      file.addUnsavedStatus()
+    }
+    // A null index releases the native locks without discarding a recovery candidate.
+    const cancelDraft = () => invoke('choose_draft',{index:null,restore:false}).catch(report)
     async function chooseDraft(source) {
       const list = await invoke('file_drafts',{id:source.id})
       if (!list.length) return
-      const {index,restore} = await new Promise(resolve => {
+      const choice = await new Promise(resolve => {
         const choose = restore => i => {
           ui.hideDialog()
           resolve({index:Number(i || 0),restore})
@@ -261,36 +270,29 @@
         ui.showDialog(dlg.container,size.width,size.height,true,false)
         dlg.init()
       })
-      if (restore) {
-        const xml = list[index].data
+      let file
+      if (choice.restore) {
+        const xml = list[choice.index].data
         window.diagramImport.model(xml,source.name)
-        const desc = await source.getFile()
-        const file = await boundFile(source,desc,xml)
-        return {index,restore,file}
+        file = await boundFile(source,await source.getFile(),xml)
       }
-      return {index,restore}
-    }
-    async function recover(source) {
-      const choice = await chooseDraft(source)
-      if (!choice) return false
-      const {index,restore,file} = choice
-      if (restore) {
-        ui.fileLoaded(file)
-        if (ui.fileLoadedError || ui.getCurrentFile() !== file) throw Error(mxResources.get('draftReadErr'))
-        ui.setMode(App.MODE_DEVICE)
-        file.setModified(true)
-        file.addUnsavedStatus()
-        finishOpen()
-      }
-      await invoke('choose_draft',{index,restore})
-      return restore
+      return {file,commit:() => invoke('choose_draft',choice)}
     }
     window.desktopOpen = async entry => {
       const source = handle(entry)
       if (!foreign(entry.name)) {
-        try { if (await recover(source)) return }
-        catch (error) {
-          await invoke('choose_draft',{index:null,restore:false}).catch(report)
+        try {
+          const draft = await chooseDraft(source)
+          if (draft?.file) {
+            ui.fileLoaded(draft.file)
+            if (ui.fileLoadedError || ui.getCurrentFile() !== draft.file) throw Error(mxResources.get('draftReadErr'))
+            markUnsaved(draft.file)
+            finishOpen()
+          }
+          if (draft) await draft.commit()
+          if (draft?.file) return
+        } catch (error) {
+          await cancelDraft()
           ui.handleError({message:String(error)})
           if (ui.getCurrentFile()?.fileHandle === source) return
         }
@@ -310,9 +312,7 @@
       }
       try {
         if (foreign(entry.name)) return await ui.openFileHandle(null,entry.name,await source.getFile(),true,source,null,null,fail)
-        const file = await window.readDesktopFile(source)
-        ui.fileLoaded(file)
-        ui.setMode(App.MODE_DEVICE)
+        ui.fileLoaded(await window.readDesktopFile(source))
       } catch (e) {
         fail(e)
       } finally {
@@ -320,12 +320,11 @@
       }
     }
     async function readSelection(source) {
-      if (pdfName(source.name)) return window.readDesktopFile(source)
-      if (foreign(source.name)) {
+      if (!pdfName(source.name) && foreign(source.name)) {
         const xml = await window.diagramImport.convert(ui,await source.getFile(),source.name)
         return new LocalFile(ui,xml,source.name.replace(/\.[^.]+$/,'.drawio'),true)
       }
-      return new Promise((resolve,reject) => ui.loadFileSystemEntry(source,resolve,reject))
+      return window.readDesktopFile(source)
     }
     // Keep the current document attached until the user accepts an upstream recovery candidate.
     async function recoverSelection(next,data,error) {
@@ -422,22 +421,15 @@
           if (recovery) ui.openRecoveredCopy(recovery,selected.name)
           else ui.fileLoaded(next,!!replacement)
           if (ui.fileLoadedError || (recovery ? ui.getCurrentFile() === file : ui.getCurrentFile() !== next)) {
-            if (discard && ui.getCurrentFile() === file) {
-              file.setModified(true)
-              file.addUnsavedStatus()
-            }
+            if (discard && ui.getCurrentFile() === file) markUnsaved(file)
             if (replacement) throw Error(mxResources.get('errorLoadingFile'))
             return
           }
-          if (draftChoice?.restore) {
-            next.setModified(true)
-            next.addUnsavedStatus()
-          }
+          if (draftChoice?.file) markUnsaved(next)
           await file?.fileHandle?.release?.()
           if (replacement) await drafts.clear()
           if (draftChoice) {
-            const {index,restore} = draftChoice
-            await invoke('choose_draft',{index,restore})
+            await draftChoice.commit()
             draftChoice = null
           }
           return true
@@ -474,7 +466,7 @@
           if (selected.id != null && !foreign(selected.name)) {
             // Release candidate locks even if reading a chosen draft fails.
             draftChoice = await chooseDraft(selected).catch(async e => {
-              await invoke('choose_draft',{index:null,restore:false}).catch(report)
+              await cancelDraft()
               throw e
             })
           }
@@ -520,7 +512,7 @@
       } catch (e) {
         if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)})
       } finally {
-        if (draftChoice) await invoke('choose_draft',{index:null,restore:false}).catch(report)
+        if (draftChoice) await cancelDraft()
         if (selected && ui.getCurrentFile()?.fileHandle !== selected) await selected.release?.()
         closing = false
         if (paused && paused === ui.getCurrentFile() && paused.isModified() &&
@@ -543,8 +535,7 @@
         const file = new LocalFile(ui,copy.xml,copy.title,true)
         ui.fileLoaded(file)
         if (ui.fileLoadedError || ui.getCurrentFile() !== file) throw Error(mxResources.get('errorLoadingFile'))
-        file.setModified(true)
-        file.addUnsavedStatus()
+        markUnsaved(file)
       }
       if (entry) await window.desktopOpen(entry)
       if (draft) await drafts.restore(draft)

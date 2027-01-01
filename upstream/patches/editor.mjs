@@ -61,17 +61,11 @@ function patchApp(replace) {
       return start+'this.graph.desktopMathCurrent?.('+source+','+event+')||('+render+')'
     })
   // exportImage receives the converted SVG alongside the canvas. Fail inside its save error handler.
-  let imageExport = 0
-  replace(/this\.editor\.exportToCanvas\(mxUtils\.bind\(this,function\([\w$]+\)\{if\(![\w$]+\)\{[\w$]+\|\|this\.spinner\.stop\(\);try\{/g, start => {
-    assert.equal(++imageExport,1,'Duplicate image export callback')
-    return start+'window.checkExportImages(arguments[1]);'
-  })
+  replace(/this\.editor\.exportToCanvas\(mxUtils\.bind\(this,function\([\w$]+\)\{if\(![\w$]+\)\{[\w$]+\|\|this\.spinner\.stop\(\);try\{/g,
+    '$&window.checkExportImages(arguments[1]);',1)
   // Defer only App.start's default document while the native host opens a file.
-  let startup = 0
-  replace(/(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g, create => {
-    assert.equal(++startup,1,'Duplicate startup document')
-    return 'window.desktopOpenPending?(window.desktopOpenPending=false,void(this.desktopBlank=()=>'+create+')):'+create
-  })
+  replace(/(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g,
+    'window.desktopOpenPending?(window.desktopOpenPending=false,void(this.desktopBlank=()=>$&)):$&',1)
   // Keep the captured stencil paths and the upstream registration order.
   let libraries = 0
   replace(/this\.addAlibabaCloudPalette\(\);[\s\S]*?this\.addSignsPalette\([\w$]+,[\w$]+\);/g, factories => {
@@ -148,11 +142,13 @@ function patchApp(replace) {
   replace(/if\(null!=(\w+)&&null!=\1\.fileObject&&null!=\1\.fileObject\.path\)\{[^}]+pathFilename[^}]+\}/,
     (fields,file) => fields.replaceAll(file+'.fileObject',file+'.fileHandle'))
   replace(/EditorUi\.isElectronApp(?=\)\{var \w+=(\w+)\.getPdfFileProperties\(\1\.fileNode\)\.notes)/,'!window.desktopCli')
-  // Print help opens in the system browser, like the desktop math help link.
-  replace(/\b\w+\.isOffline\(\)(?=&&!mxClient\.IS_CHROMEAPP[^;]{0,130}\/print-diagram)/g,'window.desktopCli')
-  // Expose the desktop Notes control and pass its value to the local PDF bridge.
-  replace(/(\.lastPrintIcons:!1;null!=\w+&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
-  replace(/(\.icons=\w+\.checked&&)EditorUi\.isElectronApp/,'$1!window.desktopCli')
+  // Only the four-argument PrintDialog override gates the Notes control, its payload and two help links.
+  replace(/PrintDialog\.prototype\.create=function\([\w$]+,[\w$]+,[\w$]+,[\w$]+\)\{[\s\S]*?this\.container=[\w$]+};/g, dialog => {
+    const offline = /[\w$]+\.isOffline\(\)/g
+    assert.equal(dialog.match(/EditorUi\.isElectronApp/g)?.length,2,'Review PrintDialog Notes')
+    assert.equal(dialog.match(offline)?.length,2,'Review PrintDialog help')
+    return dialog.replaceAll('EditorUi.isElectronApp','!window.desktopCli').replace(offline,'window.desktopCli')
+  },1)
   patchSharedMenus(replace,13)
 }
 

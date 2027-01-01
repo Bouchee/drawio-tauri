@@ -31,9 +31,7 @@ window.installSync = (ui, handle,invoke) => {
     openRecent: path => ui.openRecent(path).catch(fail)
   })
   async function read(source) {
-    const result = /\.pdf$/i.test(source.name)
-      ? await window.readDesktopFile(source)
-      : await new Promise((resolve, reject) => ui.loadFileSystemEntry(source, resolve, reject))
+    const result = await window.readDesktopFile(source)
     const pages = result.getShadowPages()
     if (!pages?.length || pages.some(page => !page)) throw new Error(mxResources.get('notADiagramFile'))
     return result
