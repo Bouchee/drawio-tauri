@@ -202,7 +202,7 @@ test('only an untouched startup document accepts a system open', async () => {
     }
     const window = {
       __TAURI__:{core:{invoke}},addEventListener:noop,installMac:noop,installSaveFilters:noop,
-      createDrafts:()=>({clear:noop}),installDocumentSave:()=>noop,installSync:()=>noop,
+      createDrafts:()=>({clear:noop}),installDocumentSave:()=>noop,installSync:ui=>{ui.refreshRecent=noop;return noop},
       installExports:noop,installMenu:noop,installUrlImport:noop,installLive:noop,installLibraries:noop,
       desktopIsUnsaved:()=>false,diagramImport:{foreign:()=>false}
     }

@@ -30,6 +30,10 @@ try {
     .replace('dlg.init()', "dlg.init(); dlg.container.querySelector('.gePrimaryBtn').click()")
     .replace('const rawInvoke = window.__TAURI__.core.invoke',
     `const rawInvoke = (cmd,data,options) => {
+      if (cmd === 'write_document' && window.testBeforeWrite)
+        return window.testBeforeWrite().then(()=>window.__TAURI__.core.invoke(cmd,data,options))
+      if (cmd === 'recent_files') window.recentReads = (window.recentReads || 0) + 1
+      if (cmd === 'pick' && window.testSave && data.purpose === 'save') return window.testSave()
       if (cmd === 'pick' && window.testOpen && data.purpose === 'open') return window.testOpen()
       if (cmd === 'close_choice') return window.testChoice
       if (cmd === 'snapshot' && data.data === null && window.failClear) return Promise.reject(Error('clear failed'))
@@ -54,6 +58,10 @@ try {
     assert.match(result.stderr,pattern)
     return result.stderr
   }
+  const recent=dir+'/recent-save.drawio'
+  writeFileSync(recent,readFileSync(file))
+  checkRun([recent],/PASS recent save/)
+  assert.match(readFileSync(recent,'utf8'),/recent edit/)
   const saveClose=dir+'/save-close.drawio'
   writeFileSync(saveClose,readFileSync(file))
   assert.match(checkRun([saveClose],/PASS close save lifecycle/),/PASS quit cancellation preserves edits/)
@@ -241,7 +249,35 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
     }
     setTimeout(async()=>{
       const f=ui.getCurrentFile()
+      if (f?.fileHandle?.name === 'recent-save.drawio') {
+        const reads=window.recentReads
+        const backup=ui.actions.get('autoBkp')
+        localStorage.setItem('desktop.backup','0')
+        const disabled=!backup.isSelected()
+        backup.funct()
+        const enabled=backup.isSelected() && window.desktopSetting('desktop.backup',true)
+        localStorage.removeItem('desktop.backup')
+        const graph=ui.editor.graph
+        graph.insertVertex(graph.getDefaultParent(),null,'recent edit',0,0,80,40)
+        const target=await invoke('open_recent',{path:f.fileHandle.path})
+        await invoke('clear_recent')
+        window.testSave=()=>target
+        window.testBeforeWrite=async()=>{ if ((await invoke('recent_files')).length) throw Error('registered before save') }
+        let browserWrites=0
+        const set=ui.setDatabaseItem.bind(ui)
+        ui.setDatabaseItem=(key,...args)=>{
+          if (key.startsWith('.draft_')) browserWrites++
+          return set(key,...args)
+        }
+        const saved=await ui.saveFile(true)
+        const paths=await invoke('recent_files')
+        await invoke('report',{message:'recent test '+JSON.stringify({reads,disabled,enabled,browserWrites,saved,paths})})
+        if (reads===1 && disabled && enabled && !browserWrites && saved && paths[0]===target.path)
+          await invoke('report',{message:'PASS recent save'})
+        return invoke('close_editor')
+      }
       if (denied) {
+        if (window.recentReads!==1) throw Error('missing startup history')
         if (loads.join()!=='blank' || !f || f.fileHandle || !ui.editor.graph.isEnabled()) throw Error('startup fallback '+loads)
         ui.openLocalFile(ui.emptyDiagramXml,'retry.drawio',true)
         if (ui.getCurrentFile()?.getTitle()!=='retry.drawio') throw Error('retry after failed startup')
@@ -638,6 +674,7 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         return
       }
       if(f && !f.fileHandle) {
+        if (window.recentReads!==1) throw Error('blank startup history '+window.recentReads)
         let calls=0, cancel, ended=false
         window.showSaveFilePicker = () => new Promise((resolve,reject) => {
           calls++

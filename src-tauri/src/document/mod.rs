@@ -208,14 +208,14 @@ pub(crate) fn open_recent(
 
 #[tauri::command]
 pub(crate) fn read_document(
-    library: Option<bool>,
+    skip_recent: Option<bool>,
     id: usize,
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<serde_json::Value, String> {
     let mut map = store.lock().unwrap();
     let doc = editor(&mut map, &window)?.document(id)?;
-    if library != Some(true) {
+    if skip_recent != Some(true) {
         remember(&window, doc);
     }
     // Each handle reads its own snapshot. Only explicit refresh can adopt external edits.
@@ -229,6 +229,7 @@ pub(crate) fn write_document(
     data: Option<String>,
     text: Option<String>,
     backup: Option<bool>,
+    save_as: Option<bool>,
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<u64, String> {
@@ -251,6 +252,9 @@ pub(crate) fn write_document(
     };
     doc.save(&bytes, backup.unwrap_or(true))
         .map_err(|e| e.to_string())?;
+    if save_as == Some(true) {
+        remember(&window, doc);
+    }
     Ok(doc.modified)
 }
 #[tauri::command]

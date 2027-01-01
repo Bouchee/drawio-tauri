@@ -5,24 +5,27 @@ window.installSync = (ui, handle,invoke) => {
   let busy = false
   let warned
 
-  let paths = []
-  const refresh = () => invoke('recent_files').then(list => {
-    // App.addRecent displays ten items. Preserve the existing on-disk history.
-    paths = list.slice(0,10)
-    ui.scheduleAppMenuUpdate?.()
-  }).catch(fail)
+  let paths
+  // finishOpen starts the first read after the initial document or its fallback.
+  const refresh = ui.refreshRecent = () => {
+    paths ??= []
+    return invoke('recent_files').then(list => {
+      // App.addRecent displays ten items. Preserve the existing on-disk history.
+      paths = list.slice(0,10)
+      ui.scheduleAppMenuUpdate?.()
+    }).catch(fail)
+  }
   ui.editor.addListener('fileLoaded',() => {
-    refresh()
+    if (paths) refresh()
     const file = ui.getCurrentFile()
     if (file?.recordOwnState && !file.ownStateHashes) {
       file.recordOwnState()
       file.addListener('contentChanged', () => file.recordOwnState())
     }
   })
-  window.addEventListener('focus',refresh)
-  refresh()
+  window.addEventListener('focus',() => { if (paths) refresh() })
   window.installRecentMenu.call(ui.menus,{
-    getRecent: () => paths.map(window.recentEntry),
+    getRecent: () => (paths || []).map(window.recentEntry),
     resetRecent: () => invoke('clear_recent').then(refresh).catch(fail),
     // The host checks for unsaved edits again after opening the handle.
     openRecent: path => ui.openRecent(path).catch(fail)

@@ -17,7 +17,7 @@
   const asUrl = blob => new Promise((resolve, reject) =>
     EditorUi.readEmbedBlob(blob, 'dataUrl', resolve, event => reject(event.target.error)))
   let editorUi
-  function handle(entry) {
+  function handle(entry, saveAs = false) {
     if (!entry) throw new DOMException('Cancelled', 'AbortError')
     const {id, name} = entry
     // A handle has one immutable baseline. Synchronization registers a new handle.
@@ -43,7 +43,7 @@
       async getFile(library = false) {
         if (released) throw Error('Unknown document')
         if (!descriptor) {
-          const {data, modified} = await invoke('read_document', {id,library:library === true})
+          const {data, modified} = await invoke('read_document', {id,skipRecent:saveAs || library === true})
           if (released) throw Error('Unknown document')
           descriptor ??= describe(Uint8Array.fromBase64?.(data) ?? Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
         }
@@ -64,9 +64,12 @@
               : {data:(await asUrl(new Blob([value]))).split(',')[1]}
           },
           async close() {
-            const modified = await invoke('write_document', {id, ...payload, backup:window.desktopSetting('desktop.backup',true)})
+            const modified = await invoke('write_document', {id, ...payload, saveAs, backup:window.desktopSetting('desktop.backup',true)})
             committed = true
-            // Keep first reads on the native path for recent-file registration.
+            if (saveAs) {
+              saveAs = false
+              editorUi.refreshRecent()
+            }
             if (descriptor) descriptor = describe(content, modified)
           },
           async abort() { payload = content = undefined }
@@ -83,7 +86,7 @@
     const ext = name.split('.').pop().toLowerCase()
     const filters = purpose === 'saveLibrary' ? editorUi.createLibraryFileSystemFilters()
       : purpose === 'export' ? window.desktopExportFilters(ext) : editorUi.createFileSystemFilters(ext)
-    return handle(await invoke('pick',{purpose,source:source(),name,filters}))
+    return handle(await invoke('pick',{purpose,source:source(),name,filters}),purpose === 'save')
   }
   // Both launch paths consume the same first job, including job zero.
   let firstJob
@@ -140,6 +143,7 @@
       delete ui.desktopBlank
       // fileLoaded handles its own recovery dialog and creates a blank on cancellation.
       if (blank && !ui.getCurrentFile() && !ui.fileLoadedError) blank()
+      if (!liveReady) ui.refreshRecent()
       liveReady = true
     }
     if (window.desktopDiagnostics) report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
