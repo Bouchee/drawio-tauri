@@ -19,6 +19,8 @@ ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
         } else {
             window.installDesktopFiles();
             window.installDeferredPalettes();
+            // Explicit editor settings in App.main take precedence over retired plugins.
+            for (const path of window.desktopPluginPaths()) App.applyRetiredPlugin(path);
             App.main(window.desktopReady);
         }`)
   replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;

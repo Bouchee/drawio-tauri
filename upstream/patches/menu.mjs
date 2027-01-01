@@ -17,7 +17,8 @@ export function menuCode(out, upstream, source, newWindowCall) {
   assert.match(svgImport,/editorUi\.getCurrentFile\(\) !== current/)
   assert.match(svgImport,/graph\.setSelectionCells\(editorUi\.importXml\(data\)\)/)
   const plugins = section(desktop,"editorUi.actions.addAction('plugins...", "editorUi.actions.addAction('exit'")
-    .replace('pluginsMap[plugins[i]]', "pluginsMap[plugins[i].replace(/^\\//,'')]")
+    .replace('pluginsMap[plugins[i]]', 'pluginsMap[window.desktopPluginPath(plugins[i])]')
+    .replace('delete pluginsMap[plugin]', 'delete pluginsMap[window.desktopPluginPath(plugin)]')
   const newFile = section(desktop.replace(newWindowCall,"newWindow()"),
     "var oldNew = this.actions.get('new').funct;",'// Adds shortcut keys for file operations')
   const fileKeys = section(desktop,"editorUi.keyHandler.bindAction(78,", "var isFullScreen =")

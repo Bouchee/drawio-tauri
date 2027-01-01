@@ -24,10 +24,16 @@ if (location.hostname === 'tauri.localhost') {
   }
 }
 
+window.desktopPluginPath = path => typeof path === 'string' ? path.replace(/^\.?\/(?=plugins\/)/,'') : ''
+
+window.desktopPluginPaths = () => {
+  const plugins = mxSettings.settings != null && mxSettings.getPlugins()
+  return Array.isArray(plugins) ? plugins.map(window.desktopPluginPath) : []
+}
+
 window.loadDesktopPlugins = () => {
-  const stored = mxSettings.getPlugins() || []
-  const ids = App.publicPlugin.filter(id => stored.includes(App.pluginRegistry[id]) ||
-    stored.includes('/' + App.pluginRegistry[id]))
+  const stored = window.desktopPluginPaths()
+  const ids = App.publicPlugin.filter(id => stored.includes(App.pluginRegistry[id]))
   App.loadPlugins(ids)
 }
 

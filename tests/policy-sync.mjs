@@ -356,3 +356,28 @@ test('Fusion batches effect widths without losing the checkbox state or grid mea
   assert.deepEqual(labels.map(label=>label.box.checked),[true,false])
   assert.deepEqual(labels.map(label=>label.parentNode.smEffectNeed.space),[3,3])
 })
+
+test('desktop migrates retired plugins before configuration and only loads public paths', () => {
+  const bootstrap = readFileSync(new URL('../dist/js/bootstrap.js',import.meta.url),'utf8')
+  for (const old of ['tips','plugins/tooltips.js','/plugins/tooltips.js','./plugins/tooltips.js','constructor']) {
+    const plugins = Object.freeze([old,'./plugins/anonymize.js','/plugins/explore.js','plugins/text.js','plugins/../plugins/update.js',
+      'https://example.invalid/plugins/tags.js','plugins/connect.js','//plugins/number.js','../plugins/props.js'])
+    const window = {installDesktopPdfReader(){},installDesktopFiles(){},installDeferredPalettes(){}}
+    const Editor = {showTooltipIcons:false}
+    const App = {
+      main(){
+        assert.equal(Editor.showTooltipIcons,old !== 'constructor')
+        Editor.showTooltipIcons = false // Explicit configuration takes precedence.
+      },
+      loadPlugins(ids){assert.deepEqual([...ids],['ex','text','anon'])}
+    }
+    const context = {App,Editor,window,mxScriptsLoaded:true,mxWinLoaded:true,
+      mxSettings:{settings:{plugins},getPlugins:()=>plugins}, location:{},localStorage:{getItem:()=>null},
+      document:{createElement:()=>({}),head:{appendChild(){}}}}
+    runInNewContext(app.match(/App\.pluginRegistry=[\s\S]*?(?=App\.firstScriptLoads=)/)[0]+
+      app.match(/App\.retiredPlugins=[\s\S]*?(?=App\.isSimpleThemePreferred=)/)[0]+script('preferences'),context)
+    runInNewContext(bootstrap.match(/function checkAllLoaded\(\)[\s\S]*?(?=var t0 =)/)[0]+'checkAllLoaded()',context)
+    window.loadDesktopPlugins()
+    assert.equal(Editor.showTooltipIcons,false)
+  }
+})
