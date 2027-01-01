@@ -381,3 +381,30 @@ test('desktop migrates retired plugins before configuration and only loads publi
     assert.equal(Editor.showTooltipIcons,false)
   }
 })
+
+test('URL libraries parse once, preserve icon titles and tags, and reject non-arrays', async () => {
+  const window = {}, loaded = [], errors = []
+  let parsed = 0, decoded = 0, data = '[]'
+  class UrlLibrary {
+    constructor(ui,xml,url){this.title=url;this.getData=()=>xml}
+  }
+  const ui = {getCurrentFile(){},showSidebar(){},handleError:e=>errors.push(e.message),
+    libraryLoaded:(_file,images,title,expand,tags)=>loaded.push([images,title,expand,tags])}
+  const context = {window,URL,File,UrlLibrary,mxClient:{},EditorUi:{prototype:ui},mxResources:{get:k=>k},
+    Editor:{fixTitleCase:(text,minor)=>minor?text.toUpperCase():text},
+    JSON:{parse(text){decoded++;return JSON.parse(text)}},
+    mxUtils:{getTextContent:()=>data,parseXml(){
+      parsed++
+      return {documentElement:{nodeName:'mxlibrary',getAttribute:key=>key==='title'?'Ai':'cloud'}}
+    }}}
+  runInNewContext(app.match(/EditorUi\.prototype\.loadLibrary=function[\s\S]*?(?=EditorUi\.prototype\.getLibraryStorageHint=)/)[0]+script('import'),context)
+  window.installUrlImport(ui,null,async()=>'<mxlibrary>'+data+'</mxlibrary>')
+  const open = url=>ui.desktopUrlImport('openLibraryFrom',url)
+  await open('https://icons.diagrams.net/libs/tech/1/library.xml')
+  await open('https://example.invalid/library.xml')
+  data = '{}'
+  await open('https://example.invalid/bad.xml')
+  assert.deepEqual(loaded,[[[],'AI',undefined,'cloud'],[[],'Ai',undefined,'cloud']])
+  assert.deepEqual(errors,['notALibraryFile'])
+  assert.deepEqual({parsed,decoded},{parsed:3,decoded:3})
+})

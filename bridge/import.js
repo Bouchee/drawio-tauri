@@ -59,11 +59,13 @@ window.installUrlImport = (ui,asUrl,invoke) => {
       if (mode === 'openLibraryFrom') {
         const xml = await file.text()
         checkCurrent()
-        const node = mxUtils.parseXml(xml).documentElement
-        if (node.nodeName !== 'mxlibrary' || !Array.isArray(JSON.parse(mxUtils.getTextContent(node)))) {
-          throw Error(mxResources.get('notALibraryFile'))
+        // Let loadLibrary decode and normalize icon titles before accepting the images.
+        const loader = Object.create(ui)
+        loader.libraryLoaded = (file,images,...metadata) => {
+          if (!Array.isArray(images)) throw Error(mxResources.get('notALibraryFile'))
+          ui.libraryLoaded(file,images,...metadata)
         }
-        ui.loadLibrary(new UrlLibrary(ui,xml,url.href))
+        loader.loadLibrary(new UrlLibrary(ui,xml,url.href))
         ui.showSidebar()
         return
       }
