@@ -7,6 +7,8 @@ mod tools;
 use std::{env, io::Write, path::PathBuf, process::Stdio};
 #[path = "../../../src-tauri/src/document/storage.rs"]
 mod document;
+#[path = "../../../src-tauri/src/format.rs"]
+mod format;
 mod live;
 #[path = "../../../src-tauri/src/live/ipc.rs"]
 mod live_ipc;
@@ -15,6 +17,49 @@ use tokio::{process::Command, sync::Mutex};
 use worker::Worker;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+// The disk tools intentionally support fewer formats than the desktop editor.
+fn page_input(path: &std::path::Path, operation: &str) -> Result<Option<embedded::Format>> {
+    use format::Format;
+    if let Some(image) = embedded::format(path) {
+        return match operation {
+            "list_pages" | "get_page" => Ok(Some(image)),
+            _ => Err("Embedded diagrams are read-only. Save as .drawio to edit.".into()),
+        };
+    }
+    match format::classify(path) {
+        Some(Format::Drawio) => Ok(None),
+        Some(Format::Xml) if operation != "create_drawio_file" => Ok(None),
+        _ => Err("Unsupported diagram extension".into()),
+    }
+}
+
+#[test]
+fn disk_formats_preserve_mcp_permissions() {
+    for (name, read, update, create) in [
+        ("a.DRAWIO", true, true, true),
+        ("a.xml", true, true, false),
+        ("a.drawio.PNG", true, false, false),
+        ("a.drawio.svg", true, false, false),
+        ("a.dio", false, false, false),
+        ("a.png", false, false, false),
+        ("a.drawio.pdf", false, false, false),
+        ("a.vsdx", false, false, false),
+    ] {
+        for (op, allowed) in [
+            ("list_pages", read),
+            ("get_page", read),
+            ("set_page", update),
+            ("create_drawio_file", create),
+        ] {
+            assert_eq!(
+                page_input(name.as_ref(), op).is_ok(),
+                allowed,
+                "{op} {name}"
+            );
+        }
+    }
+}
 
 struct Host {
     bin: PathBuf,
@@ -59,19 +104,7 @@ impl Host {
         ) {
             let path = args["path"].take();
             let path = std::path::absolute(path.as_str().ok_or("Missing file path")?)?;
-            let ext = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let image = embedded::format(&path);
-            if image.is_some() {
-                if !matches!(name.as_str(), "list_pages" | "get_page") {
-                    return Err("Embedded diagrams are read-only. Save as .drawio to edit.".into());
-                }
-            } else if ext != "drawio" && (create || ext != "xml") {
-                return Err("Unsupported diagram extension".into());
-            }
+            let image = page_input(&path, &name)?;
             let path = path
                 .parent()
                 .ok_or("Missing parent")?
