@@ -100,36 +100,34 @@ fn main() {
     ] {
         fs::copy(src, out.join(Path::new(src).file_name().unwrap())).unwrap();
     }
+    let shared_excludes = [
+        "*.md",
+        "*.xsd",
+        "icon-search.js",
+        "selection.js",
+        "description.js",
+        "xml-check.js",
+    ];
     #[cfg(windows)]
     for (src, dest, excludes) in [
-        (
-            "mcp/shared",
-            out.join("shared"),
-            &["/XF", "*.md", "*.xsd", "icon-search.js", "selection.js"][..],
-        ),
+        ("mcp/shared", out.join("shared"), &shared_excludes[..]),
         ("mcp/mcp-tool-server/src", server.join("src"), &[][..]),
     ] {
-        let status = Command::new("robocopy")
-            .arg(src)
-            .arg(dest)
-            .args(["/E", "/R:1", "/W:1"])
-            .args(excludes)
-            .status()
-            .unwrap();
+        let mut command = Command::new("robocopy");
+        command.arg(src).arg(dest).args(["/E", "/R:1", "/W:1"]);
+        if !excludes.is_empty() {
+            command.arg("/XF").args(excludes);
+        }
+        let status = command.status().unwrap();
         // Robocopy uses codes below 8 for successful copies and differences.
         assert!(matches!(status.code(), Some(0..=7)), "{status}");
     }
     #[cfg(unix)]
     {
         run(Command::new("rsync")
-            .args([
-                "-a",
-                "--exclude=*.md",
-                "--exclude=*.xsd",
-                "--exclude=icon-search.js",
-                "--exclude=selection.js",
-                "mcp/shared",
-            ])
+            .arg("-a")
+            .args(shared_excludes.map(|name| format!("--exclude={name}")))
+            .arg("mcp/shared")
             .arg(&out));
         run(Command::new("cp")
             .args(["-R", "mcp/mcp-tool-server/src"])

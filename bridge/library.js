@@ -31,12 +31,7 @@ window.installLibraries = (ui,handle,invoke) => {
       // Only startup restores already have a hash.
       if (hash != null && (existing(hash) || skippedRestores.has(hash))) return source.release()
       const file = desktopLibrary(source,xml,() => hash)
-      // Decode synchronously, but publish only after registration and the dirty-library check.
-      const loader = Object.create(ui)
-      let content
-      loader.libraryLoaded = (_, ...args) => { content = args }
-      loader.loadLibrary(file)
-      if (!Array.isArray(content?.[0])) throw Error(mxResources.get('notALibraryFile'))
+      const content = window.diagramImport.decodeLibrary(ui,file)
       hash ??= await invoke('remember_library',{id:source.id})
       const prior = existing(hash)
       if (prior?.isModified()) throw Error(mxResources.get('unsavedChanges'))

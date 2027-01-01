@@ -1,3 +1,5 @@
+window.decodeDiagramBase64 = data => Uint8Array.fromBase64(data)
+
 window.transformDiagram = async (ui, job) => {
   if (job.normalize) ui.editor.graph.normalizeModel()
   if (job.layout) {
@@ -14,6 +16,16 @@ window.transformDiagram = async (ui, job) => {
 
 window.diagramImport = {
   foreign: name => EditorUi.isVisioFilename(name) || /\.(mmd|mermaid)$/i.test(name),
+
+  decodeLibrary(ui, file) {
+    // Let callers publish only after their own checks, using the upstream decoder.
+    const loader = Object.create(ui)
+    let content
+    loader.libraryLoaded = (_, ...args) => { content = args }
+    loader.loadLibrary(file)
+    if (!Array.isArray(content?.[0])) throw Error(mxResources.get('notALibraryFile'))
+    return content
+  },
 
   pdf(url) {
     const xml = Editor.extractGraphModelFromPdf(url)
@@ -73,13 +85,8 @@ window.installUrlImport = (ui,asUrl,invoke) => {
       if (mode === 'openLibraryFrom') {
         const xml = await file.text()
         checkCurrent()
-        // Let loadLibrary decode and normalize icon titles before accepting the images.
-        const loader = Object.create(ui)
-        loader.libraryLoaded = (file,images,...metadata) => {
-          if (!Array.isArray(images)) throw Error(mxResources.get('notALibraryFile'))
-          ui.libraryLoaded(file,images,...metadata)
-        }
-        loader.loadLibrary(new UrlLibrary(ui,xml,url.href))
+        const library = new UrlLibrary(ui,xml,url.href)
+        ui.libraryLoaded(library,...window.diagramImport.decodeLibrary(ui,library))
         ui.showSidebar()
         return
       }

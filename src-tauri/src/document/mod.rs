@@ -167,7 +167,7 @@ fn update_recent(path: &Path, entry: Option<&Path>) -> io::Result<()> {
     crate::save_json(path, &list, true)
 }
 fn remember(window: &WebviewWindow, doc: &mut Document) {
-    if doc.backup || doc.listed || doc.baseline.is_none() || window.label() == "cli" {
+    if doc.backup || doc.listed || doc.baseline.is_none() {
         return;
     }
     let path = &doc.path;

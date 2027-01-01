@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 test('startup restore respects explicit library opens and closes', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')
-  const script = readFileSync(new URL('../bridge/library.js',import.meta.url),'utf8')
+  const script = ['import','library'].map(name=>readFileSync(new URL('../bridge/'+name+'.js',import.meta.url),'utf8')).join('\n')
   const app = readFileSync(new URL('../dist/js/app.min.js',import.meta.url),'utf8')
   const loader = app.match(/EditorUi\.prototype\.loadLibrary=function[\s\S]*?(?=EditorUi\.prototype\.getLibraryStorageHint=)/)[0]
   const xml = '<mxlibrary>[]</mxlibrary>'
@@ -252,16 +252,17 @@ test('CLI fits one SVG per raster and applies the fitted stroke scale only to pa
   }
   const editor = {graph,convertImages:(svg,done)=>done(svg),embedExtFonts:done=>done(),loadFonts:done=>done(),
     isHtmlInCanvasExport:()=>true,drawSvgWithHtmlInCanvas:(svg,canvas,ctx,done)=>done()}
-  const window = {cliJobId:0,diagramImport:{foreign:()=>false,model:()=>({})},transformDiagram(){},checkExportImages(){}}
-  const context = {window,Editor:{prototype:editor},EditorUi:{},mxConstants:{},mxClient:{},Image:class {},
+  const window = {cliJobId:0}
+  const context = {window,Editor:{prototype:editor},EditorUi:{isVisioFilename:()=>false},mxConstants:{},mxClient:{},Image:class {},
     mxUtils:{getXml(){},bind:(self,fn)=>fn.bind(self)},TextEncoder,TextDecoder,atob,
     document:{fonts:{},createElement:()=>({setAttribute(k,v){this[k]=v},getContext:()=>({scale(){}})})}}
   // Exercise the packaged exportToCanvas, including its retry after waiting for image outlines.
   runInNewContext(app.match(/Editor\.prototype\.exportToCanvas=function[\s\S]*?(?=Editor\.crcTable=)/)[0] +
     app.match(/Editor\.prototype\.getMaxCanvasScale=function[^}]+};/)[0] +
     app.match(/EditorUi\.getSvgPixelSize=function[^}]+};/)[0],context)
-  runInNewContext(readFileSync(new URL('../bridge/cli.js',import.meta.url),'utf8'),context)
-  runInNewContext(readFileSync(new URL('../dist/export.js',import.meta.url),'utf8'),context)
+  for (const file of ['bridge/import.js','bridge/cli.js','dist/export.js']) {
+    runInNewContext(readFileSync(new URL('../'+file,import.meta.url),'utf8'),context)
+  }
   editor.extractGraphModel = node=>node
   const ui = {editor,setFileData(){editor.extractGraphModel({nodeName:'mxGraphModel'},true)},createPageGraph(){},createImageDataUri:c=>'data:image/png;base64,'+c.width+'x'+c.height}
   const run = options => window.renderCli(ui,{name:'test.drawio',data:'',format:'png',transparent:true,...options},0)
@@ -477,7 +478,7 @@ test('a full editor takes the preloaded viewer job only once, then reads the nex
   }
   const window = {
     desktopCli:true,cliViewer:true,cliSvg:true,cliJobId:0,addEventListener(){},
-    __TAURI__:{core:{invoke}},diagramImport:{foreign:()=>false},transformDiagram(){}
+    __TAURI__:{core:{invoke}}
   }
   const DOMParser = class {
     parseFromString(){ return {documentElement:{getElementsByTagName:key=>key==='diagram' ? [{},{}] : []}} }
@@ -489,9 +490,9 @@ test('a full editor takes the preloaded viewer job only once, then reads the nex
   const ui={editor:{graph:{},resetGraph(){},extractGraphModel:n=>n},
     setFileData(data){this.data=data;this.editor.extractGraphModel({nodeName:'mxGraphModel'},true)},
     getFileData(){return this.data}}
-  context.EditorUi={readEmbedBlob:(blob,mode,done)=>blob.text().then(text=>done('data:,'+text))}
+  context.EditorUi={isVisioFilename:()=>false,readEmbedBlob:(blob,mode,done)=>blob.text().then(text=>done('data:,'+text))}
   context.Blob=Blob
-  for (const path of ['bridge/export.js','bridge/cli.js','bridge/desktop.js','upstream/patches/viewer.js']) {
+  for (const path of ['bridge/export.js','bridge/import.js','bridge/cli.js','bridge/desktop.js','upstream/patches/viewer.js']) {
     runInNewContext(readFileSync(new URL('../'+path,import.meta.url),'utf8'),context)
   }
   await context.startViewer(()=>window.desktopReady(ui))
@@ -581,14 +582,15 @@ for (const bundle of ['app','viewer-static']) test('CLI SVG reports errors and e
     embedFonts:(svg,done)=>done(svg),getFileData(...args){calls.push(!!args[9]);return 'xml'},
     spinner:{spin(){assert.fail('CLI must use the quiet error callback')}}
   }
-  const window = {cliJobId:0,diagramImport:{foreign:()=>false},transformDiagram(){}}
+  const window = {cliJobId:0}
   let parses = 0, serializations = 0
-  const context = {window,atob,TextDecoder,TextEncoder,EditorUi:{prototype:ui},Editor:{},Graph:{},
+  const context = {window,atob,TextDecoder,TextEncoder,EditorUi:{prototype:ui,isVisioFilename:()=>false},Editor:{},Graph:{},
     document:{fonts:{}},mxConstants:{},mxResources:{get:k=>k},
     mxUtils:{bind:(obj,f)=>f.bind(obj),getXml(){serializations++;return '<svg/>'},parseXml(){parses++;return {documentElement:root}}}}
   runInNewContext(app.match(/EditorUi\.prototype\.exportSvg=function[\s\S]*?(?=EditorUi\.prototype\.)/)[0],context)
   runInNewContext(app.match(/EditorUi\.getSvgPixelSize=function[^}]+};/)[0],context)
   runInNewContext(script('bridge/export.js'),context)
+  runInNewContext(script('bridge/import.js'),context)
   runInNewContext(script('bridge/cli.js'),context)
   const run=opts=>window.renderCli(ui,{name:'file.drawio',data:'',format:'svg',...opts},0)
   await run({embed:true,uncompressed:true})

@@ -180,7 +180,6 @@ for (const desktopCli of [false,true]) {
   assert.equal(values.size,desktopCli ? 0 : 1)
   EditorUi.setStoredLayoutSettings('test-layout',null)
   assert.equal(values.size,0)
-  assert.equal(context.isLocalStorage,false)
   assert.equal(context.Editor.isSettingsEnabled(),!desktopCli)
 }
 

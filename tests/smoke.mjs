@@ -55,7 +55,7 @@ try {
       WEBVIEW2_USER_DATA_FOLDER:resolve(home,'webview')}})
     console.log(result.stderr)
     assert.equal(result.status,0)
-    assert.match(result.stderr,pattern)
+    if (pattern) assert.match(result.stderr,pattern)
     return result.stderr
   }
   const recent=dir+'/recent-save.drawio'
@@ -131,13 +131,13 @@ try {
     const pdf=dir+'/编辑.drawio.pdf'
     const xml=dir+'/编辑.drawio'
     writeFileSync(xml,readFileSync(file,'utf8').replace('</root>','<mxCell id="2" value="PDF test" vertex="1" parent="1"><mxGeometry x="50" y="50" width="90" height="40" as="geometry"/></mxCell></root>'))
-    checkRun(['-xe','--crop','-s','1.75','-b','17','-o',pdf,xml],/^/)
+    checkRun(['-xe','--crop','-s','1.75','-b','17','-o',pdf,xml])
     const beforePdf=readFileSync(pdf)
     checkRun([pdf],/PASS PDF save/)
     assert.deepEqual(readFileSync(dir+'/.$编辑.drawio.pdf.bkp'),beforePdf)
     assert.equal(readFileSync(pdf).subarray(0,5).toString(),'%PDF-')
     const savedXml=dir+'/saved.xml'
-    checkRun(['-x','-u','-o',savedXml,pdf],/^/)
+    checkRun(['-x','-u','-o',savedXml,pdf])
     const attributes=readFileSync(savedXml,'utf8')
     for(const attr of ['pdfCrop="true"','pdfPercent="175"','pdfBorder="17"','saved in place']) assert(attributes.includes(attr),attr)
     assert.match(checkRun([pdf],/PASS PDF reopened/),/PASS PDF autosave/)

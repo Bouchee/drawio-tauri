@@ -303,7 +303,7 @@ test('CLI tiles serialize one drawing per tab and only change its outer viewBox'
   assert.equal((await PDFLib.PDFDocument.load(bytes)).getPageCount(),24)
 })
 
-test('desktop PDF and print share the outer viewport across sheets without CLI capture arguments', async () => {
+test('desktop PDF reuses the outer viewport across sheets without CLI capture arguments', async () => {
   const draw = box => `<svg viewBox="${box}"><svg viewBox="0 0 8 8"/></svg>`
   for (const printSvg of [false,true]) {
     let writes = 0

@@ -4,8 +4,7 @@ window.canReuseCli = ui => {
   return !isolated(ui.editor.graph) && !ui.pages?.some(page => isolated(page.viewState))
 }
 
-const decodeCliBytes = base64 => Uint8Array.fromBase64?.(base64) ?? Uint8Array.from(atob(base64), c => c.charCodeAt(0))
-window.decodeCliText = data => new TextDecoder('utf-8',{fatal:true}).decode(decodeCliBytes(data))
+window.decodeCliText = data => new TextDecoder('utf-8',{fatal:true}).decode(window.decodeDiagramBase64(data))
 
 window.renderCli = async (ui, job, jobId) => {
   const trace = key => { if (window.cliProfile) window.cliProfile[key]=Date.now() }
@@ -24,7 +23,7 @@ window.renderCli = async (ui, job, jobId) => {
     if (/\.png$/i.test(name)) return ui.extractGraphModelFromPng('data:image/png;base64,' + data)
     if (/\.pdf$/i.test(name)) return window.diagramImport.pdf('data:application/pdf;base64,' + data)
     if (window.diagramImport.foreign(name)) {
-      return window.diagramImport.convert(ui,new File([decodeCliBytes(data)],name),name,job.mermaidImage)
+      return window.diagramImport.convert(ui,new File([window.decodeDiagramBase64(data)],name),name,job.mermaidImage)
     }
     const text = job.decodedXml ?? window.decodeCliText(data)
     if (/\.csv$/i.test(name)) {
