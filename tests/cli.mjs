@@ -131,6 +131,9 @@ try {
       ).join('')+'</root></mxGraphModel>')
     return PDFDocument.load(convert(name+'.drawio',name+'.pdf'))
   }
+  const oneSheet = await sheet('one-sheet',[[40,40]])
+  assert.equal(oneSheet.getPageCount(),1)
+  assert.match(pageText(oneSheet.getPage(0)),/Cell0/)
   const across = await sheet('origin',[[0,0],[820,20]])
   assert.equal(across.getPageCount(),3)
   assert.match(pageText(across.getPage(2)), /Cell1/)

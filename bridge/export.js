@@ -153,7 +153,85 @@ window.installExports = (ui,invoke) => {
     return pdf.save({useObjectStreams: true, objectsPerTick: jobId == null ? undefined : Infinity})
   }
 
-  async function render(graph, tab, options, keepOnePage) {
+  function pdfLabels(root) {
+    return Array.from(root.querySelectorAll('foreignObject, text'))
+      .filter(node => !node.parentElement?.closest('foreignObject') &&
+        !(node.localName === 'text' && node.parentElement?.querySelector('foreignObject')))
+      .map(node => node.textContent)
+  }
+
+  // The hidden CLI owns this document. Paint one page at the origin without serializing the graph.
+  async function previewPdf(sheet, {title, jobId}) {
+    const {graph, width, height, background} = sheet
+    const page = document.createElement('div')
+    page.id = 'desktop-pdf'
+    page.style.cssText = `display:flex;align-items:center;justify-content:center;overflow:hidden;
+      position:absolute;top:0;left:0;width:${width}px;height:${height}px`
+    page.style.backgroundColor = background
+    const css = document.createElement('style')
+    css.textContent = `
+      @page { size:${width}px ${height}px; margin:0 }
+      html, body { display:block!important;position:static!important;overflow:visible!important;height:auto!important;
+        margin:0!important;padding:0!important;background:white!important;width:${width}px!important;-webkit-print-color-adjust:exact;print-color-adjust:exact }
+      body > :not(#desktop-pdf) { display:none!important }
+      #desktop-pdf { position:relative!important }`
+    document.body.append(page)
+    try {
+      // The preview leaves the decorator pane and validation cursors pointing into the print DOM.
+      // A failed mxTemporaryCellStates constructor can also skip the upstream restore.
+      const saved = [
+        [graph, 'foldingEnabled', 'container', 'enabled'],
+        [graph.view, 'decoratorPane', 'lastNode', 'lastHtmlNode', 'lastForegroundNode', 'lastForegroundHtmlNode',
+          'canvas', 'drawPane', 'backgroundPane', 'overlayPane', 'translate', 'eventsEnabled',
+          'validateCellState', 'graphBounds', 'states', 'scale'],
+        [graph.cellRenderer, 'redraw', 'doRedrawShape'],
+        [graph.selectionCellsHandler, 'updateHandler']
+      ].flatMap(([target,...keys]) => keys.map(key => [target, key, Object.getOwnPropertyDescriptor(target,key)]))
+      try {
+        graph.foldingEnabled = false
+        const preview = new mxPrintPreview(graph, 1)
+        // Let the paper clip thin strokes at the edge. The multi-sheet filter can skip them entirely.
+        preview.clipping = false
+        preview.addGraphFragment(0, 0, 1, 1, page, new mxRectangle(0, 0, width + 1, height + 1))
+      } finally {
+        for (const [target,key,property] of saved) {
+          if (property) Object.defineProperty(target,key,property)
+          else delete target[key]
+        }
+      }
+      const svg = page.querySelector(':scope > svg')
+      if (!svg || page.querySelector('a, filter')) return
+      // Drop the extra edge that mxPrintPreview adds for adjacent sheets.
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`)
+      svg.style.width = svg.style.height = '100%'
+      if (graph.mathEnabled) {
+        DrawioMathJax.typesetClear([page])
+        DrawioMathJax.typeset([page])
+        Editor.addMathTextLayer(page)
+        if (page.querySelector('[data-mjx-error]')) return
+      }
+      window.checkExportImages(page)
+      const images = new Set(Array.from(page.querySelectorAll('img, image'), node =>
+        node.getAttribute('href') ?? node.getAttribute('xlink:href') ?? node.getAttribute('src')))
+      await Promise.all(Array.from(images, url => {
+        const image = new Image()
+        image.src = url
+        return image.decode()
+      }))
+      document.head.append(css)
+      const box = page.getBoundingClientRect()
+      if (box.x || box.y || box.width !== width || box.height !== height) return
+      await document.fonts.ready
+      sheet.labels = pdfLabels(page)
+      return await encodePdf([sheet], null, title, null, jobId)
+    } finally {
+      css.remove()
+      page.remove()
+      if (graph.mathEnabled) DrawioMathJax.typesetClear([page])
+    }
+  }
+
+  async function render(graph, tab, options, keepOnePage, allowPreview) {
     const {crop, scale = 1, border = 0, transparent = false, theme = 'light'} = options
     if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
     await document.fonts.ready
@@ -165,9 +243,10 @@ window.installExports = (ui,invoke) => {
     const pageHeight = graph.pageFormat.height * graph.pageScale
     let cols = fit ? options.across : 1
     let rows = fit ? options.down : 1
+    let layout
     if (!tight) {
       graph.getPageSize = () => new mxRectangle(0, 0, pageWidth, pageHeight)
-      const layout = graph.getPageLayout()
+      layout = graph.getPageLayout()
       cols = Math.max(1, layout.width)
       rows = Math.max(1, layout.height)
       const {scale, translate} = graph.view
@@ -178,6 +257,20 @@ window.installExports = (ui,invoke) => {
     const background = transparent ? null : graph.background && graph.background !== 'none'
       ? graph.background : theme === 'dark' ? '#121212' : '#ffffff'
     const grid = options.extras?.grid
+    if (allowPreview && options.jobId != null && options.to === 1 && !tight && layout.x === 0 && layout.y === 0 &&
+        cols === 1 && rows === 1 && !options.width && !options.height && scale === 1 && !border &&
+        !transparent && theme === 'light' && !options.grid && !options.notes && !options.extras &&
+        !options.skipEmptyPages && !options.selection && !options.shadows && !graph.shadowVisible &&
+        [pageWidth,pageHeight].every(n => Number.isInteger(n) && n > 0 && n <= 16384) &&
+        pageWidth * pageHeight <= 16777216) {
+      let linked = false
+      graph.view.states.visit((_,state) => { if (graph.getLinkForCell(state.cell)) linked = true })
+      if (!linked) {
+        const capture = {width:pageWidth, height:pageHeight}
+        return [{graph, background, svg:'', ...capture, capture, factor:1, transparent:false,
+          pageId:tab.getId(), notes:[], links:[]}]
+      }
+    }
     // Omit SVG fallback text that the PDF renderer never paints.
     const root = graph.getSvg(background, 1, tight ? border : 0, false, null, true,
       null, null, null, options.shadows ?? graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid && !grid, true)
@@ -219,10 +312,7 @@ window.installExports = (ui,invoke) => {
       if (Graph.isPageLink(href)) links.push({target:href.slice(href.indexOf(',') + 1),
         left:x, top:y, right:x + state.width / graph.view.scale, bottom})
     })
-    const labels = Array.from(root.querySelectorAll('foreignObject, text'))
-      .filter(node => !node.parentElement?.closest('foreignObject') &&
-        !(node.localName === 'text' && node.parentElement?.querySelector('foreignObject')))
-      .map(node => node.textContent)
+    const labels = pdfLabels(root)
     const sheets = []
     const preview = options.skipEmptyPages || grid ? new mxPrintPreview(graph, 1) : null
     const content = options.skipEmptyPages ? preview.getContentBounds() : null
@@ -363,7 +453,7 @@ window.installExports = (ui,invoke) => {
   }
 
   // Freeze XML before asynchronous rendering so editing during autosave can't mix revisions.
-  async function prepare(options) {
+  async function prepare(options, allowPreview = false) {
     // The CLI owns this graph until the job finishes. Avoid serializing and rebuilding it.
     if (window.desktopCli && options.reusePage && !options.embed && !options.xml) {
       const graph = ui.editor.graph
@@ -374,7 +464,7 @@ window.installExports = (ui,invoke) => {
         const pageSize = Object.getOwnPropertyDescriptor(graph, 'getPageSize')
         const bounds = Object.getOwnPropertyDescriptor(view, 'getBackgroundPageBounds')
         try {
-          return {sheets:await render(graph, tab, options, true)}
+          return {sheets:await render(graph, tab, options, true, allowPreview)}
         } finally {
           // render overrides these methods with paper dimensions specific to this job.
           if (pageSize) Object.defineProperty(graph, 'getPageSize', pageSize)
@@ -434,7 +524,16 @@ window.installExports = (ui,invoke) => {
 
   ui.desktopPdf = async (options = {}) => {
     const series = !window.desktopCli && options.embed && ui.desktopPdfSeries
-    const {sheets, xml} = await prepare(options)
+    let {sheets, xml} = await prepare(options, true)
+    if (sheets[0]?.graph) {
+      // Keep the same graph, job ID and deadline for the one SVG retry.
+      const bytes = await previewPdf(sheets[0], options).catch(() => null)
+      if (bytes) {
+        if (window.cliProfile) window.cliProfile.preview = true
+        return bytes
+      }
+      sheets = (await prepare(options)).sheets
+    }
     const batch = window.desktopCli ? options.pdfBatch : ui.desktopPdfBatch
     return encodePdf(sheets, options.embed ? xml : null, options.title,
       series || (batch?.series ? null : batch), options.jobId)

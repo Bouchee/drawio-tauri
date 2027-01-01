@@ -12,7 +12,7 @@ thread_local! {
 
 pub async fn print(
     window: tauri::WebviewWindow,
-    url: tauri::Url,
+    url: Option<tauri::Url>,
     output: PathBuf,
     width: u32,
     height: u32,
@@ -24,8 +24,6 @@ pub async fn print(
         .with_webview(move |host| unsafe {
             let start = || -> windows_core::Result<()> {
                 let env = host.environment();
-                let mut parent = Default::default();
-                host.controller().ParentWindow(&mut parent)?;
                 let settings = env
                     .cast::<ICoreWebView2Environment6>()?
                     .CreatePrintSettings()?;
@@ -38,6 +36,28 @@ pub async fn print(
                 settings.SetPageHeight(height as f64 / dpi)?;
                 settings.SetShouldPrintBackgrounds(true)?;
                 settings.SetShouldPrintHeaderAndFooter(false)?;
+                let path = HSTRING::from(key.as_path());
+                let completion = tx.clone();
+                let print = move |view: ICoreWebView2| -> windows_core::Result<()> {
+                    let tx = completion.clone();
+                    let finish = PrintToPdfCompletedHandler::create(Box::new(move |status, ok| {
+                        let _ = tx.send(status.map_err(|e| e.to_string()).and_then(|_| {
+                            if ok {
+                                Ok(())
+                            } else {
+                                Err("WebView2 PDF printing failed".into())
+                            }
+                        }));
+                        Ok(())
+                    }));
+                    view.cast::<ICoreWebView2_7>()?
+                        .PrintToPdf(&path, &settings, &finish)
+                };
+                let Some(url) = url else {
+                    return print(host.controller().CoreWebView2()?);
+                };
+                let mut parent = Default::default();
+                host.controller().ParentWindow(&mut parent)?;
                 let done = tx.clone();
                 let created = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                     move |status, controller| {
@@ -66,32 +86,7 @@ pub async fn print(
                                                 .send(Err("PDF page navigation failed".into()));
                                             return Ok(());
                                         }
-                                        let tx = result.clone();
-                                        let finish = PrintToPdfCompletedHandler::create(Box::new(
-                                            move |status, ok| {
-                                                let _ = tx.send(
-                                                    status.map_err(|e| e.to_string()).and_then(
-                                                        |_| {
-                                                            if ok {
-                                                                Ok(())
-                                                            } else {
-                                                                Err("WebView2 PDF printing failed"
-                                                                    .into())
-                                                            }
-                                                        },
-                                                    ),
-                                                );
-                                                Ok(())
-                                            },
-                                        ));
-                                        sender
-                                            .ok_or_else(windows_core::Error::empty)?
-                                            .cast::<ICoreWebView2_7>()?
-                                            .PrintToPdf(
-                                                &HSTRING::from(key.as_path()),
-                                                &settings,
-                                                &finish,
-                                            )
+                                        print(sender.ok_or_else(windows_core::Error::empty)?)
                                     };
                                     if let Err(e) = render() {
                                         let _ = result.send(Err(e.to_string()));
