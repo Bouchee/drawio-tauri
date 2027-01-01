@@ -5,6 +5,11 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::{io::Read, path::Path};
 
+// Match draw.io's parseJson for Windows editors that prefix UTF-8 with a BOM.
+fn parse(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+}
+
 fn read(path: &Path) -> Option<Value> {
     const MAX: u64 = 10 * 1024 * 1024;
     if !path.is_absolute() || !path.is_file() {
@@ -24,7 +29,7 @@ fn read(path: &Path) -> Option<Value> {
     if bytes.len() as u64 > MAX {
         return None;
     }
-    serde_json::from_slice(&bytes).ok()
+    parse(&bytes).ok()
 }
 
 const DESKTOP: [(&str, &str); 3] = [
@@ -134,7 +139,7 @@ impl Sources {
             self.file(Path::new(path));
         }
         match &values["Config"] {
-            Value::String(s) if !s.trim().is_empty() => match serde_json::from_str(s) {
+            Value::String(s) if !s.trim().is_empty() => match parse(s.as_bytes()) {
                 Ok(v) => self.layer(v),
                 Err(_) => self.failed(),
             },
@@ -304,4 +309,28 @@ fn policy_precedence_and_filtering() {
     s.policy(&json!({"Config":r#"{"enforced":{"defaultGridSize":24}}"#}));
     assert_eq!(s.policy.editor["decided"], json!(["defaultGridSize"]));
     assert_eq!(s.policy.editor["enforced"]["defaultGridSize"], 24);
+}
+
+#[test]
+fn utf8_bom_in_files_and_inline_policy_preserves_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.json");
+    std::fs::write(
+        &path,
+        "\u{feff}{\"enforced\":{\"enableStoreBkp\":true,\"defaultGridSize\":17}}",
+    )
+    .unwrap();
+    let mut s = Sources::new();
+    s.policy(
+        &json!({"ConfigFile":path,"Config":"\u{feff}{\"defaults\":{\"defaultGridSize\":21}}"}),
+    );
+    assert_eq!(
+        s.policy.desktop["desktop.backup"],
+        json!({"value":true,"locked":true})
+    );
+    assert_eq!(s.policy.editor["defaults"]["defaultGridSize"], 21);
+    assert_eq!(s.policy.editor["enforced"], json!({}));
+    assert_eq!(s.policy.editor["incomplete"], false);
+    s.policy(&json!({"Config":"\u{feff}{"}));
+    assert_eq!(s.policy.editor["incomplete"], true);
 }

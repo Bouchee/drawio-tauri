@@ -89,7 +89,12 @@ export async function testMenu(ui, invoke) {
   check(JSON.parse(localStorage.getItem(mxSettings.key))?.unit === graph.view.unit, 'persist units')
   graph.view.setUnit(unit)
   async function shortcut(settings,enabled = true) {
-    if (mxClient.IS_WIN) return window.desktopMenu(settings ? 'settings' : 'selectAll')
+    if (mxClient.IS_WIN) {
+      if (!settings) return window.desktopMenu('selectAll')
+      const action = ui.actions.get('simpleSettings')
+      check(menuLabels('simpleMore').includes(action.getTitle()) && action.isEnabled(), 'Fusion settings entry')
+      return action.funct()
+    }
     for (let i=0; ; i++) {
       try {
         check(await invoke('test_menu_key',{settings}) === enabled,'native menu enabled state')
@@ -111,6 +116,14 @@ export async function testMenu(ui, invoke) {
     const blocked = () => mxClient.IS_MAC ? ui.isAppMenuBlocked() : ui.dialog || ui.spinner.active || ui.isBehindModal(graph.container)
     for (let i=0; i<40 && blocked(); i++) await new Promise(resolve=>setTimeout(resolve,25))
     check(!blocked(), 'dialog released canvas keyboard focus')
+  }
+  // The Windows editor uses Fusion's More menu. Only macOS has a native Settings shortcut.
+  if (mxClient.IS_WIN) {
+    const hidden = Menus.prototype.hiddenMenuItems
+    try {
+      Menus.prototype.hiddenMenuItems = {...hidden,simpleSettings:true}
+      check(!menuLabels('simpleMore').includes(ui.actions.get('simpleSettings').getTitle()), 'hidden Fusion settings')
+    } finally { Menus.prototype.hiddenMenuItems = hidden }
   }
   await openSettings()
   const languages = [...document.querySelectorAll('.geDialog select')].find(

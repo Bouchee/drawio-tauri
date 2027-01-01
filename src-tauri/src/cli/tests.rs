@@ -427,3 +427,14 @@ fn effective_output_format_controls_export_policy() {
     let svg = plan(&["-a", "--optimize-svg", "-f", "html"], "svg").unwrap();
     assert!(svg.args.options.all_pages && svg.args.options.optimize_svg);
 }
+
+#[test]
+fn startup_accepts_the_interface_zoom_range() {
+    for arg in ["0.25", "0.5", "1.125", "3", "5"] {
+        let args = Args::try_parse_from(["app", "--zoom", arg]).unwrap();
+        assert_eq!(args.zoom, arg.parse().ok());
+    }
+    for arg in ["0.249", "5.01", "NaN", "inf", "0"] {
+        assert!(Args::try_parse_from(["app", "--zoom", arg]).is_err());
+    }
+}

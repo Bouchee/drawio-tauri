@@ -1,11 +1,17 @@
-window.desktopSetting = (key, fallback) => {
+const desktopPreferences = {
+  'desktop.spellCheck': {name:'enableSpellCheck',method:'toggleSpellCheck',action:'spellCheck',fallback:location.hostname !== 'tauri.localhost'},
+  'desktop.backup': {name:'enableStoreBkp',method:'toggleStoreBkp',action:'autoBkp',fallback:true},
+  'desktop.googleFonts': {name:'isGoogleFontsEnabled',method:'toggleGoogleFonts',action:'googleFonts',fallback:false}
+}
+
+window.desktopSetting = key => {
   const policy = window.desktopPolicy?.[key]
   const stored = localStorage.getItem(key)
-  return policy?.locked || stored == null ? policy?.value ?? fallback : stored === '1'
+  return policy?.locked || stored == null ? policy?.value ?? desktopPreferences[key].fallback : stored === '1'
 }
 
 // Restrict remote font access before the editor starts or loads a document.
-window.desktopGoogleFonts = !window.desktopCli && window.desktopSetting('desktop.googleFonts',false)
+window.desktopGoogleFonts = !window.desktopCli && window.desktopSetting('desktop.googleFonts')
 if (!window.desktopGoogleFonts) {
   const policy = document.createElement('meta')
   policy.httpEquiv = 'Content-Security-Policy'
@@ -39,12 +45,8 @@ window.loadDesktopPlugins = () => {
 
 window.installPreferences = (ui,updateSpellCheck) => {
   const flags = {disableUpdate:'1'}, enforced = {}, selections = {}
-  for (const [name,key,method,action,fallback] of [
-    ['enableSpellCheck','desktop.spellCheck','toggleSpellCheck','spellCheck',location.hostname !== 'tauri.localhost'],
-    ['enableStoreBkp','desktop.backup','toggleStoreBkp','autoBkp',true],
-    ['isGoogleFontsEnabled','desktop.googleFonts','toggleGoogleFonts','googleFonts',false]
-  ]) {
-    const selected = () => window.desktopSetting(key,fallback)
+  for (const [key,{name,method,action}] of Object.entries(desktopPreferences)) {
+    const selected = () => window.desktopSetting(key)
     selections[action] = selected
     flags[name] = selected() ? '1' : '0'
     if (window.desktopPolicy?.[key]?.locked) enforced[name] = selected()

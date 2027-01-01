@@ -60,6 +60,8 @@ assert.equal(entry.menus[0].items.length,1)
 assert.equal(entry.menus[0].items[0].accelerator,'Command+Shift+S')
 assert.equal(entry.settings.id,'file/simpleSettings')
 assert.equal(window.desktopMenus.getZoomFactor(1,1),1.1)
+assert.equal(window.desktopMenus.getZoomFactor(0.25,-1),0.25)
+assert.equal(window.desktopMenus.getZoomFactor(5,1),5)
 const commands = []
 const native = new Proxy({isDestroyed:()=>false},{get:(obj,name) => obj[name] ?? (() => commands.push(name))})
 for (const entry of window.desktopMenus.getContextMenuTemplate({
