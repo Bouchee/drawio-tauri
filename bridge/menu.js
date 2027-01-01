@@ -261,12 +261,23 @@ window.installMenu = (ui,invoke) => {
     event.preventDefault()
     if (!writable()) return
     // Prefer editable diagrams over previews, and bitmaps over Office HTML placeholders.
-    const diagram = /^(<|%3C)(mxGraphModel|mxfile)/i.test(event.clipboardData.getData('text/plain'))
-    const image = Array.from(event.clipboardData.files).find(file => /^image\/(png|jpeg)$/i.test(file.type))
-    if (image && !diagram) {
+    const data = event.clipboardData
+    const image = Array.from(data.files).find(file => /^image\/(png|jpeg)$/i.test(file.type))
+    if (image || data.types.includes('text/html')) {
+      let xml = data.getData('text/plain').trim()
+      if (xml.startsWith('%')) {
+        try { xml = decodeURIComponent(xml).trim() } catch { xml = '' }
+      }
+      if (ui.isCompatibleString(xml)) {
+        try { ui.pasteXml(xml,true,true,event,false) }
+        catch (error) { ui.handleError(error) }
+        return
+      }
+    }
+    if (image) {
       const point = graph.getInsertPoint()
       return ui.importFiles([image], point.x, point.y, ui.maxImageSize)
     }
-    ui.pasteCells(event, document.createElement('div'), true, true, diagram)
+    ui.pasteCells(event, document.createElement('div'), true, true)
   }, true)
 }
