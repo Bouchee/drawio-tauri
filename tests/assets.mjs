@@ -159,4 +159,30 @@ if (app) {
   for (const name of excluded) assert(!binary.includes(name), name)
   assert(!binary.includes('Electron Framework'))
 }
+
+// Read and write through the packaged methods. Document storage must stay disabled.
+const layout = editor.match(/EditorUi\.getStoredLayoutSettings=[\s\S]*?(?=EditorUi\.getOrgChartSettings=)/)[0]
+for (const desktopCli of [false,true]) {
+  const values = new Map()
+  const EditorUi = {}
+  const host = {desktopCli,mxSettings:{}}
+  const context = {window:host,EditorUi,Editor:{},isLocalStorage:false,mxClient:{IS_CHROMEAPP:false},
+    localStorage:{getItem:key=>values.get(key),setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)}}
+  runInNewContext(editor.match(/Editor\.isSettingsEnabled=\s*function\(\)\{[^}]+\}/)[0]+';'+layout,context)
+  EditorUi.setStoredLayoutSettings('test-layout',{spacing:15})
+  assert.equal(EditorUi.getStoredLayoutSettings('test-layout')?.spacing,desktopCli ? undefined : 15)
+  assert.equal(values.size,desktopCli ? 0 : 1)
+  EditorUi.setStoredLayoutSettings('test-layout',null)
+  assert.equal(values.size,0)
+  assert.equal(context.isLocalStorage,false)
+  assert.equal(context.Editor.isSettingsEnabled(),!desktopCli)
+}
+
+const appMethods = {}
+runInNewContext(editor.match(/App\.prototype\.isTemplateSearchSupported=function\(\)\{[^}]+\}/)[0],{App:{prototype:appMethods}})
+assert.equal(appMethods.isTemplateSearchSupported.call({
+  insertTemplateEnabled:true,isOffline:()=>true,editor:{graph:{isEnabled:()=>true}}
+}),false,'showing the template menu must not enable online search')
+assert.match(bootstrap,/var mxIsElectron = false;/)
+assert.equal(editor.match(/isLocalStorage&&\s*"0"!=urlParams\.browser/g)?.length,8)
 console.log('PASS desktop assets')
