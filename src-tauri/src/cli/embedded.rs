@@ -26,18 +26,22 @@ fn diagram(xml: &str) -> bool {
     roxmltree::Document::parse(xml).is_ok_and(|doc| {
         let root = doc.root_element();
         match root.tag_name().name() {
-            "mxGraphModel" => true,
+            "mxGraphModel" => codec::is_model(root),
             // The shared image reader wraps legacy compressed page data as a one-page file.
             "mxfile" => root.children().any(|page| {
                 if !page.has_tag_name("diagram") {
                     return false;
                 }
                 if let Some(model) = page.first_element_child() {
-                    return model.has_tag_name("mxGraphModel");
+                    return model.next_sibling_element().is_none() && codec::is_model(model);
                 }
                 // Editor.validateDiagramNode creates an empty model for a blank page.
                 let text = page.text().unwrap_or_default().trim();
-                text.is_empty() || codec::decode(text).is_ok()
+                text.is_empty()
+                    || codec::decode(text).is_ok_and(|xml| {
+                        roxmltree::Document::parse(&xml)
+                            .is_ok_and(|doc| codec::is_model(doc.root_element()))
+                    })
             }),
             _ => false,
         }
@@ -181,6 +185,21 @@ mod tests {
         assert!(diagram("<mxfile><diagram>  </diagram></mxfile>"));
         assert!(!diagram("<mxfile/>"));
         assert!(!diagram("<mxfile><diagram>!!!</diagram></mxfile>"));
+    }
+
+    #[test]
+    fn plain_and_compressed_pages_must_contain_one_model() {
+        for (model, valid) in [
+            ("<mxGraphModel/>", true),
+            ("<notes/>", false),
+            ("<mxGraphModel><diagram/></mxGraphModel>", false),
+            ("<mxGraphModel/><mxGraphModel/>", false),
+        ] {
+            for page in [model.to_owned(), codec::encode(model).unwrap()] {
+                let xml = format!("<mxfile><diagram>{page}</diagram></mxfile>");
+                assert_eq!(diagram(&xml), valid, "{model}");
+            }
+        }
     }
 
     #[test]

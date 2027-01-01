@@ -59,9 +59,7 @@ fn parse(text: &str) -> Result<Document<'_>> {
 
 fn model_root(text: &str) -> Result<&str> {
     let doc = parse(text)?;
-    if !doc.root_element().has_tag_name("mxGraphModel")
-        || doc.descendants().any(|node| node.has_tag_name("diagram"))
-    {
+    if !codec::is_model(doc.root_element()) {
         return Err("Invalid XML: expected a single mxGraphModel without diagram tags".into());
     }
     Ok(&text[doc.root_element().range()])

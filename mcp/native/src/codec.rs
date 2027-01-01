@@ -20,6 +20,11 @@ const URI: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
+// A valid compressed stream can contain arbitrary text. Check the model before using it.
+pub fn is_model(node: roxmltree::Node<'_, '_>) -> bool {
+    node.has_tag_name("mxGraphModel") && !node.descendants().any(|n| n.has_tag_name("diagram"))
+}
+
 pub fn encode(xml: &str) -> Result<String> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     let mut size = 0;
