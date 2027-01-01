@@ -148,6 +148,7 @@
     syncTitle()
     const drafts = window.createDrafts(ui, payload => invoke('snapshot',payload))
     let closing = false
+    EditorUi.enableDrafts = false
     let draftTimer
     // WebKit can suspend timers when another editor covers this window.
     const tick = () => {

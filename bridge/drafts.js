@@ -18,7 +18,7 @@ window.createDrafts = (ui, snapshot) => {
 
   const clear = () => enqueue(null,null)
   const checkpoint = file => enqueue(file,{
-    title:file.getTitle() || 'Diagram.drawio', xml:ui.getFileData(true)
+    title:file.getTitle() || 'Diagram.drawio', xml:file.getDraftData()
   })
   return {
     clear, checkpoint,

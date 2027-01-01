@@ -27,11 +27,12 @@ export function menuCode(out, upstream, source, newWindowCall) {
     .replaceAll('EditorUi.isCompanyEnforced(key)','Object.hasOwn(enforcedSettings,key)')
     .replaceAll('EditorUi.getCompanyEnforced()[key]','enforcedSettings[key]')
     .replace('var val = parseInt(newValue);','var val = validateDelay(newValue);')
+    .replace(/EditorUi\.draftSaveDelay = val \* 1000;[\s\S]*?(?=mxSettings\.setDraftSaveDelay)/,'')
     .replace('mxSettings.save();','mxSettings.save(); editorUi.scheduleDrafts();')
     .replace(/\s*\}$/, '')
   assert.match(preferences,/validateDelay\(newValue\)/)
   assert.match(preferences,/editorUi\.scheduleDrafts\(\)/)
-  assert.doesNotMatch(preferences,/autoUpdateAction|toggleAutoUpdate/)
+  assert.doesNotMatch(preferences,/EditorUi\.enableDrafts|autoUpdateAction|toggleAutoUpdate/)
   const helpers = section(desktop.replaceAll('App.prototype.', 'ui.').replaceAll('electron.', 'bridge.'),
     'ui.appMenuDelay =', 'ui.loadArgs = function(argsObj)')
   const contextTemplate = section(contextMenu,'const separator =','// Shows the menu in every window')

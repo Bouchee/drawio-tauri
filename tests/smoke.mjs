@@ -185,11 +185,15 @@ try {
     assert.match(trace,/PASS menu paste/)
     assert.equal(readdirSync(drafts).length,1)
     assert.equal(named().length,1)
-    assert.match(readFileSync(dir+'/'+named()[0],'utf8'),/^\s*<(mxfile|mxGraphModel)/)
+    const existing = readFileSync(dir+'/'+named()[0],'utf8')
+    const untitled = JSON.parse(readFileSync(drafts+'/'+readdirSync(drafts)[0],'utf8')).xml
+    assert.match(existing,/^\s*<mxfile\b/)
+    assert.equal(existing.match(/<mxGraphModel\b/g)?.length,2)
+    assert.doesNotMatch(untitled,/<mxGraphModel\b/)
     const recovered=spawnSync(binary,[source],{encoding:'utf8',timeout:40000})
     console.log(recovered.stderr)
     assert.equal(recovered.status,0)
-    for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name))
+    for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name+' two pages'))
     assert.match(recovered.stderr,/PASS close diagram keeps window/)
     assert.deepEqual(readdirSync(drafts),[])
     assert.deepEqual(named(),[])
@@ -331,7 +335,7 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         for (let i=0; i<50 && document.querySelector('.geDialog'); i++) await new Promise(resolve=>setTimeout(resolve,50))
         await new Promise(resolve=>setTimeout(resolve,750))
         await invoke('report',{message:'settings '+JSON.stringify([mxSettings.getPlugins(),EditorUi.draftSaveDelay])})
-        if (mxSettings.getPlugins().includes(App.pluginRegistry.anon) && EditorUi.draftSaveDelay === 7000)
+        if (!EditorUi.enableDrafts && mxSettings.getPlugins().includes(App.pluginRegistry.anon) && EditorUi.draftSaveDelay === 7000)
           await invoke('report',{message:'PASS config preferences'})
         return invoke('close_editor')
       }
@@ -587,7 +591,12 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
       const restored=graph.getChildVertices(parent).find(c=>['existing','untitled'].includes(c.value))
       if(restored && f.isModified()) {
         if ((restored.value === 'existing') !== !!f.fileHandle) throw Error('wrong recovery binding')
-        await invoke('report',{message:'PASS recovery '+restored.value})
+        if (ui.pages.length !== 2 || !ui.isPageGroupsEnabled() || ui.pages[1].getGroup() !== '恢复' ||
+            graph.getGlobalVariable('draftOwner') !== restored.value) throw Error('lost draft metadata')
+        ui.selectPage(ui.pages[1])
+        if (!graph.getChildVertices(graph.getDefaultParent()).some(c=>c.value===restored.value+' 第二页'))
+          throw Error('lost second page')
+        await invoke('report',{message:'PASS recovery '+restored.value+' two pages'})
         await closeFile('cancel')
         if (ui.getCurrentFile() !== f || !f.isModified()) throw Error('close cancelled but file changed')
         if (restored.value === 'untitled') {
@@ -605,11 +614,19 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         await window.desktopClose()
         return
       }
+      function editDraft(owner) {
+        Editor.defaultCompressed = owner === 'untitled'
+        graph.insertVertex(parent,null,owner,10,10,100,40)
+        ui.fileNode.setAttribute('vars',JSON.stringify({draftOwner:owner}))
+        ui.insertPage().setGroup('恢复')
+        ui.setPageGroupsEnabled(true)
+        graph.insertVertex(graph.getDefaultParent(),null,owner+' 第二页',10,10,100,40)
+      }
       if(f?.fileHandle?.name==='恢复测试.drawio') {
         await invoke('report',{message:'autosave '+f.isAutosave()})
         ui.editor.autosave=false
         await testMenu(ui,invoke)
-        graph.insertVertex(parent,null,'existing',10,10,100,40)
+        editDraft('existing')
         await invoke('new_window')
         return
       }
@@ -617,7 +634,7 @@ function test(testExports,testMenu,testSync,testLibrary,exercise) {
         try { await invoke('read_document',{id:0}); throw new Error('leaked handle') }
         catch(e) { if(!String(e).includes('Unknown document')) throw e }
         await testMenu(ui,invoke)
-        graph.insertVertex(parent,null,'untitled',10,10,100,40)
+        editDraft('untitled')
         return
       }
       if(f && !f.fileHandle) {
