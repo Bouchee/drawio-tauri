@@ -79,34 +79,123 @@ fn subject(value: &[u8]) -> Option<bool> {
     Some(codec::decode_uri(&data).is_ok_and(|s| diagram(&s)))
 }
 
+const fn is_pdf_ws(b: u8) -> bool {
+    matches!(b, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+}
+
+fn skip_pdf_ws(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&b, rest)) = bytes.split_first() {
+        if is_pdf_ws(b) {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn trim_pdf_ws_end(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&b, rest)) = bytes.split_last() {
+        if is_pdf_ws(b) {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn key_values<'a, 'b>(
+    bytes: &'a [u8],
+    key: &'b [u8],
+    allow_delimiter: bool,
+) -> impl Iterator<Item = &'a [u8]> + use<'a, 'b> {
+    find_iter(bytes, key).filter_map(move |i| {
+        let after = &bytes[i + key.len()..];
+        let &next = after.first()?;
+        (is_pdf_ws(next) || (allow_delimiter && matches!(next, b'(' | b'<')))
+            .then(|| skip_pdf_ws(after))
+    })
+}
+
 fn has_subject(bytes: &[u8]) -> bool {
-    find_iter(bytes, b"/Subject ")
+    key_values(bytes, b"/Subject", true)
         .take(8)
-        .any(|i| subject(&bytes[i + 9..]) == Some(true))
+        .any(|value| subject(value) == Some(true))
+}
+
+fn find_object(bytes: &[u8], id: u32, generation: u32) -> Option<&[u8]> {
+    for pos in find_iter(bytes, b"obj") {
+        let after = &bytes[pos + 3..];
+        if !after
+            .first()
+            .is_none_or(|&b| is_pdf_ws(b) || matches!(b, b'<' | b'(' | b'[' | b'/' | b'%'))
+        {
+            continue;
+        }
+        let prefix = trim_pdf_ws_end(&bytes[..pos]);
+        if prefix.len() == pos {
+            continue;
+        }
+        let gen_start = prefix
+            .iter()
+            .rposition(|&b| !b.is_ascii_digit())
+            .map_or(0, |i| i + 1);
+        let gen_bytes = &prefix[gen_start..];
+        if gen_bytes.is_empty()
+            || std::str::from_utf8(gen_bytes).ok().and_then(|s| s.parse::<u32>().ok())
+                != Some(generation)
+        {
+            continue;
+        }
+        let before_gen = trim_pdf_ws_end(&prefix[..gen_start]);
+        if before_gen.len() == gen_start {
+            continue;
+        }
+        let id_start = before_gen
+            .iter()
+            .rposition(|&b| !b.is_ascii_digit())
+            .map_or(0, |i| i + 1);
+        let id_bytes = &before_gen[id_start..];
+        if id_bytes.is_empty()
+            || (id_start > 0 && !is_pdf_ws(before_gen[id_start - 1]))
+            || std::str::from_utf8(id_bytes).ok().and_then(|s| s.parse::<u32>().ok()) != Some(id)
+        {
+            continue;
+        }
+        let body = skip_pdf_ws(after);
+        return Some(&body[..find(body, b"endobj")?]);
+    }
+    None
 }
 
 fn referenced_subject(bytes: &[u8]) -> Option<bool> {
     let object = |dict: &[u8], key: &[u8]| {
-        let reference = &dict[find(dict, key)? + key.len()..];
-        let mut tokens = reference[..reference.len().min(32)].split(|b| *b == b' ');
-        let id = std::str::from_utf8(tokens.next()?)
-            .ok()?
-            .parse::<u32>()
-            .ok()?;
-        let generation = std::str::from_utf8(tokens.next()?)
-            .ok()?
-            .parse::<u32>()
-            .ok()?;
-        if !tokens.next()?.starts_with(b"R") {
-            return None;
-        }
-        let name = format!("\n{id} {generation} obj\n");
-        let body = &bytes[find(bytes, name.as_bytes())? + name.len()..];
-        Some(&body[..find(body, b"endobj")?])
+        key_values(dict, key, false).find_map(|reference| {
+            let mut tokens = reference[..reference.len().min(32)]
+                .split(|&b| is_pdf_ws(b))
+                .filter(|t| !t.is_empty());
+            let id = std::str::from_utf8(tokens.next()?)
+                .ok()?
+                .parse::<u32>()
+                .ok()?;
+            let generation = std::str::from_utf8(tokens.next()?)
+                .ok()?
+                .parse::<u32>()
+                .ok()?;
+            let r = tokens.next()?;
+            if r != b"R"
+                && !(r.starts_with(b"R")
+                    && matches!(r[1], b'/' | b'>' | b']' | b')' | b'(' | b'<' | b'%'))
+            {
+                return None;
+            }
+            find_object(bytes, id, generation)
+        })
     };
     let trailer = &bytes[memchr::memmem::rfind(bytes, b"trailer")?..];
-    let info = object(trailer, b"/Info ")?;
-    subject(object(info, b"/Subject ")?)
+    let info = object(trailer, b"/Info")?;
+    subject(object(info, b"/Subject")?)
 }
 
 fn pdf(bytes: &[u8]) -> bool {
@@ -228,15 +317,24 @@ mod tests {
     #[test]
     fn literal_indirect_and_utf16_pdf_subjects() {
         assert!(pdf(format!("%PDF-1.3\n/Subject ({URL})").as_bytes()));
+        assert!(pdf(format!("%PDF-1.4\n/Subject\t({URL})").as_bytes()));
+        assert!(pdf(format!("%PDF-1.4\n/Subject\r\n({URL})").as_bytes()));
+        assert!(pdf(format!("%PDF-1.4\n/Subject({URL})").as_bytes()));
+        assert!(!pdf(format!("%PDF-1.4\n/SubjectTitle ({URL})").as_bytes()));
         assert!(pdf(format!("%PDF-1.4\n1 0 obj\n<< /Subject 2 0 R >>\nendobj\n2 0 obj\n({URL})\nendobj\ntrailer\n<< /Info 1 0 R >>").as_bytes()));
+        assert!(pdf(format!("%PDF-1.4\n11 0 obj\n<< /Title (wrong) >>\nendobj\n1 0\tobj<< /Subject\r\n2\t0\tR>>\nendobj\r\n2 0 obj\r\n({URL})\r\nendobj\r\ntrailer\r\n<< /Info\t1\t0\tR>>").as_bytes()));
+        assert!(!pdf(format!("%PDF-1.4\n11 0 obj\n<< /Subject 2 0 R >>\nendobj\n2 0 obj\n({URL})\nendobj\ntrailer\n<< /Info 1 0 R >>").as_bytes()));
         assert!(!pdf(format!("%PDF-1.7\n/Title ({URL})").as_bytes()));
         assert!(!pdf(b"%PDF-1.7\n/Subject <FEFF00410042>"));
-        let subject = format!(
-            "/Subject <FEFF{}>",
+        let hex = format!(
+            "<FEFF{}>",
             URL.bytes()
                 .map(|b| format!("00{b:02X}"))
                 .collect::<String>()
         );
+        assert!(pdf(format!("%PDF-1.7\n/Subject{hex}").as_bytes()));
+        assert!(pdf(format!("%PDF-1.7\n/Subject\t{hex}").as_bytes()));
+        let subject = format!("/Subject {hex}");
         assert!(pdf(format!("%PDF-1.7\n{subject}").as_bytes()));
         for (kind, data) in [
             ("/ObjStm", subject.as_str()),

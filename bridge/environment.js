@@ -1,3 +1,7 @@
+window.desktopConfirm = (ui, message, yes, no, okLabel, cancelLabel, fallback = no) =>
+  new Promise(resolve => ui.confirm(message, () => resolve(yes), () => resolve(no),
+    okLabel, cancelLabel, null, () => setTimeout(() => resolve(fallback), 0)))
+
 window.installEnvironment = (ui,invoke) => {
   window.installDesktopMath(ui)
   const fail = error => ui.handleError({message:String(error?.message ?? error)})

@@ -22,10 +22,8 @@ window.installMenu = (ui,invoke) => {
     return invoke('new_window',{copy}).catch(error => ui.handleError({message:String(error)}))
   }
   // The Windows desktop File menu closes the document, not the window.
-  const confirmDiscard = () => new Promise(resolve => ui.confirm(
-    mxResources.get('allChangesLost'), () => resolve('cancel'), () => resolve('discard'),
-    mxResources.get('cancel'), mxResources.get('discardChanges'), null,
-    () => setTimeout(() => resolve('cancel'), 0)))
+  const confirmDiscard = () => window.desktopConfirm(ui, mxResources.get('allChangesLost'),
+    'cancel', 'discard', mxResources.get('cancel'), mxResources.get('discardChanges'))
   ui.pickFile = () => window.desktopOpenInPlace({},confirmDiscard)
   ui.actions.get('open').funct = ui.pickFile
   ui.openRecent = path => window.desktopOpenInPlace({path},confirmDiscard)

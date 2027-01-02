@@ -46,6 +46,14 @@ window.diagramImport = {
     return ui.createMermaidPageXml(model)
   },
 
+  isLibrary(data) {
+    return /^\s*(?:<\?xml[^>]*>\s*)?<mxlibrary\b/.test(data)
+  },
+
+  diagramFilename(name) {
+    return name.replace(/(?:\.[^.]*)?$/, '.drawio')
+  },
+
   async graphML(ui,root,xml,name) {
     if (Editor.extractParserError(root) != null) throw Error(mxResources.get('notADiagramFile'))
     // The bundled codec reuses its page counter for edges, skipping or repeating later graphs.
@@ -57,7 +65,7 @@ window.diagramImport = {
     if (Editor.extractParserError(model) != null || model.getElementsByTagName('diagram').length !== 1) {
       throw Error(mxResources.get('notADiagramFile'))
     }
-    return {data,model,title:name.replace(/(?:\.[^.]*)?$/,'.drawio')}
+    return {data,model,title:window.diagramImport.diagramFilename(name)}
   },
 
   model(xml, name, root = xml && mxUtils.parseXml(xml).documentElement) {

@@ -278,6 +278,7 @@ test('only an untouched startup document accepts a system open', async () => {
   const {runInNewContext} = await import('node:vm')
   const {readFileSync} = await import('node:fs')
   const script = readFileSync(new URL('../bridge/desktop.js',import.meta.url),'utf8')
+  const importScript = readFileSync(new URL('../bridge/import.js',import.meta.url),'utf8')
   const noop = () => {}
   async function trial(mode) {
     let retry, released = 0, claims = 0, errors = 0
@@ -318,15 +319,17 @@ test('only an untouched startup document accepts a system open', async () => {
       __TAURI__:{core:{invoke}},addEventListener:noop,installEnvironment:noop,installSaveFilters:noop,
       createDrafts:()=>({clear:noop}),installDocumentSave:()=>noop,installSync:ui=>{ui.refreshRecent=noop;return noop},
       installExports:noop,installMenu:noop,installUrlImport:noop,installLive:noop,installLibraries:noop,
-      desktopIsUnsaved:()=>false,diagramImport:{foreign:()=>false}
+      desktopIsUnsaved:()=>false
     }
-    runInNewContext(script,{window,queueMicrotask,clearInterval,EditorUi:{},mxClient:{},
+    const context = {window,queueMicrotask,clearInterval,EditorUi:{isVisioFilename:()=>false},mxClient:{},
       mxResources:{get:key=>key},DraftDialog:class {
         constructor(ui,title,data,restore,discard) {this.init=()=>discard(0)}
       },mxEvent:{CHANGE:'change'},
       mxSettings:{getDraftSaveDelay:()=>0},document:{addEventListener:noop,querySelector:noop},
       MutationObserver:class {observe(){}},mxUtils:{parseXml:()=>({documentElement:{}})},
-      Editor:{extractParserError:noop}})
+      Editor:{extractParserError:noop}}
+    runInNewContext(importScript,context)
+    runInNewContext(script,context)
     window.desktopReady(ui)
     await new Promise(setImmediate)
     if (mode==='explicit') return assert.equal(window.desktopOpenInitial,undefined)

@@ -265,10 +265,10 @@
       const xml = window.diagramImport.pdf(await asUrl(desc))
       return boundFile(fileHandle,desc,xml)
     }
-    const {foreign} = window.diagramImport
+    const {foreign, isLibrary, diagramFilename} = window.diagramImport
     const openFileHandle = ui.openFileHandle.bind(ui)
     ui.openFileHandle = async (data,name,file,temp,source,editable,done,error,cancel) => {
-      if (source?.id != null && /^\s*(?:<\?xml[^>]*>\s*)?<mxlibrary\b/.test(data)) {
+      if (source?.id != null && isLibrary(data)) {
         ui.spinner.stop()
         try {
           await ui.openDesktopLibrary(source,data)
@@ -302,7 +302,7 @@
         window.diagramImport.model(xml,name)
         ui.spinner.stop()
         // Converted XML must never autosave over a source file.
-        ui.openLocalFile(xml,name.replace(/\.[^.]+$/,'.drawio'),true,null,null,null,done,cancel)
+        ui.openLocalFile(xml,diagramFilename(name),true,null,null,null,done,cancel)
       } catch (e) {
         ui.spinner.stop()
         if (error) error(e)
@@ -384,7 +384,7 @@
     async function readSelection(source) {
       if (!pdfName(source.name) && foreign(source.name)) {
         const xml = await window.diagramImport.convert(ui,await source.getFile(),source.name)
-        return new LocalFile(ui,xml,source.name.replace(/\.[^.]+$/,'.drawio'),true)
+        return new LocalFile(ui,xml,diagramFilename(source.name),true)
       }
       return window.readDesktopFile(source)
     }
@@ -401,8 +401,7 @@
       if (!accepted) return
       if (single) {
         if (!single.lossy) return single
-        return new Promise(resolve => ui.confirm(mxResources.get('recoveryWarning'),
-          () => resolve(single),() => resolve(),null,null,null,() => setTimeout(resolve,0)))
+        return window.desktopConfirm(ui, mxResources.get('recoveryWarning'), single, undefined)
       }
       return new Promise(resolve => {
         // The chooser hides itself before opening the copy. Recheck the original revision first.
@@ -539,7 +538,7 @@
             open.retry = true
             return
           }
-          if (/^\s*(?:<\?xml[^>]*>\s*)?<mxlibrary\b/.test(data)) {
+          if (isLibrary(data)) {
             if (foreign(selected.name)) {
               ui.loadLibrary(new LocalLibrary(ui,data,next.getTitle()))
               ui.showSidebar()

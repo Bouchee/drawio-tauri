@@ -169,18 +169,40 @@ impl Draft {
         Ok(drafts)
     }
 }
+fn store_candidates(
+    map: &mut std::collections::HashMap<String, crate::Files>,
+    label: &str,
+    id: usize,
+    handle: &std::sync::Arc<std::sync::Mutex<super::Document>>,
+    locks: Vec<Draft>,
+) -> Result<(), String> {
+    let files = map.get_mut(label).ok_or_else(|| "Unknown editor".to_owned())?;
+    let current = files.document(id)?;
+    if !std::sync::Arc::ptr_eq(&current, handle) {
+        return Err("Unknown document".into());
+    }
+    files.candidates = locks;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn file_drafts(
     window: tauri::WebviewWindow,
     store: tauri::State<crate::Store>,
     id: usize,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let mut map = store.lock().unwrap();
-    let files = crate::editor(&mut map, &window)?;
-    files.candidates.clear();
-    let found = Draft::named(&files.document(id)?.lock().unwrap().path).map_err(|e| e.to_string())?;
+    let (handle, path) = {
+        let mut map = store.lock().unwrap();
+        let files = crate::editor(&mut map, &window)?;
+        files.candidates.clear();
+        let handle = files.document(id)?;
+        let path = handle.lock().unwrap().path.clone();
+        (handle, path)
+    };
+    let found = Draft::named(&path).map_err(|e| e.to_string())?;
     let (locks, values) = found.into_iter().unzip();
-    files.candidates = locks;
+    let mut map = store.lock().unwrap();
+    store_candidates(&mut map, window.label(), id, &handle, locks)?;
     Ok(values)
 }
 
@@ -308,5 +330,52 @@ fn unreadable_draft_does_not_block_recovery() -> io::Result<()> {
         fs::set_permissions(&broken, fs::Permissions::from_mode(0o600))?;
     }
     assert_eq!(fs::read(broken)?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn store_candidates_rejects_closed_window_or_replaced_document() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sample.drawio");
+    let insert_doc = |files: &mut crate::Files| {
+        files
+            .insert(
+                super::Prepared {
+                    path: path.clone(),
+                    stamp: None,
+                    baseline: None,
+                },
+                None,
+                false,
+                false,
+            )
+            .unwrap()
+            .id
+    };
+    let make_draft = |name: &str| -> io::Result<Draft> {
+        let file_path = dir.path().join(name);
+        let file = fs::File::create(&file_path)?;
+        Ok(Draft {
+            path: file_path,
+            file,
+        })
+    };
+    let mut map = std::collections::HashMap::new();
+    let mut files = crate::Files::default();
+    let id = insert_doc(&mut files);
+    let handle = files.document(id).unwrap();
+    map.insert("main".into(), files);
+
+    assert!(store_candidates(&mut map, "gone", id, &handle, vec![make_draft("a.json")?]).is_err());
+
+    store_candidates(&mut map, "main", id, &handle, vec![make_draft("b.json")?]).unwrap();
+    assert_eq!(map["main"].candidates.len(), 1);
+
+    let files = map.get_mut("main").unwrap();
+    let replacement_id = insert_doc(files);
+    let replacement = files.document(replacement_id).unwrap();
+    files.docs.insert(id, replacement);
+    assert!(store_candidates(&mut map, "main", id, &handle, vec![make_draft("c.json")?]).is_err());
+    assert_eq!(map["main"].candidates.len(), 1);
     Ok(())
 }

@@ -59,9 +59,8 @@ window.installDocumentSave = (ui, drafts) => {
         const permission = await file.fileHandle.queryPermission({mode:'readwrite'})
         if (!current()) return false
         if (!window.desktopCanEdit(ui,file) || permission !== 'granted') {
-          saveAs = await new Promise(resolve => ui.confirm(mxResources.get('errorSavingFileReadOnlyMode'),
-            () => resolve(true), () => resolve(false), mxResources.get('saveAs'), mxResources.get('cancel'),
-            null, () => setTimeout(() => resolve(false), 0)))
+          saveAs = await window.desktopConfirm(ui, mxResources.get('errorSavingFileReadOnlyMode'),
+            true, false, mxResources.get('saveAs'), mxResources.get('cancel'))
           if (!saveAs || !current()) return false
         }
       }

@@ -208,10 +208,11 @@ window.installExports = (ui,invoke) => {
     }
   }
 
-  async function previewPdf(drawings, {title, jobId, pdfBatch}) {
+  async function previewPdf(drawings, {title, jobId, capture}) {
+    const batch = capture.mode === 'batch' ? capture.batch : null
     const {graph, width, height} = drawings[0]
     const count = drawings.reduce((n, drawing) => n + drawing.count, 0)
-    if (count > (pdfBatch?.cliSheets ?? 12) || width * height * count > 16777216 ||
+    if (count > (batch?.cliSheets ?? 12) || width * height * count > 16777216 ||
         !drawings.every(d => d.width === width && d.height === height)) return
     const root = document.createElement('div')
     root.id = 'desktop-pdf'
@@ -287,7 +288,7 @@ window.installExports = (ui,invoke) => {
         return image.decode()
       }))
       await document.fonts.ready
-      return await encodePdf(sheets, null, title, pdfBatch, jobId)
+      return await encodePdf(sheets, null, title, batch, jobId)
     } finally {
       css.remove()
       root.remove()
@@ -390,8 +391,9 @@ window.installExports = (ui,invoke) => {
         if (label.getAttribute('height') === '100%') label.setAttribute('height', drawingHeight)
       }
     }
+    const batch = options.capture?.mode === 'batch' ? options.capture.batch : null
     // Capture consecutive rectangles of one bounded WebKit view for a single CLI drawing.
-    const tiled = window.desktopCli && options.jobId != null && !options.pdfBatch && window.mxClient?.IS_MAC &&
+    const tiled = window.desktopCli && options.jobId != null && !batch && window.mxClient?.IS_MAC &&
       !options.embed && options.to === 1 && !tight && !preview && !options.grid && cols * rows > 1 &&
       cols * rows <= 12 && Number.isInteger(width) && Number.isInteger(height) &&
       width * cols <= 16384 && height * rows <= 16384 && width * cols * height * rows <= 16777216
@@ -403,7 +405,7 @@ window.installExports = (ui,invoke) => {
     if (tiled) root.setAttribute('viewBox', [0, 0, width * cols, height * rows].join(' '))
     // WebView2 rasterizes each SVG separately. Keep uncertain or referenced groups on every sheet.
     const parts = []
-    if (window.desktopCli && options.jobId != null && options.pdfBatch?.cliSheets && options.to === 1 &&
+    if (window.desktopCli && options.jobId != null && batch?.cliSheets && options.to === 1 &&
         !options.embed && !tight && !preview && !options.grid && !graph.shadowVisible && !options.shadows &&
         cols * rows > 1 && cols * rows <= 12 && !root.querySelector('filter, mask, clipPath')) {
       const {scale, translate} = graph.view
@@ -514,7 +516,7 @@ window.installExports = (ui,invoke) => {
   // Freeze XML before asynchronous rendering so editing during autosave can't mix revisions.
   async function prepare(options, allowPreview = false) {
     // The CLI owns this graph until the job finishes. Avoid serializing and rebuilding it.
-    if (window.desktopCli && options.reusePage && !options.embed && !options.xml && !options.selection) {
+    if (window.desktopCli && (options.capture.reusePage ?? options.capture.preview) && !options.embed && !options.xml && !options.selection) {
       const graph = ui.editor.graph
       const tab = ui.currentPage
       if (tab && ui.pages?.length === 1 && ui.pages[0] === tab && tab.root === graph.model.root &&
@@ -596,20 +598,15 @@ window.installExports = (ui,invoke) => {
     if (!capture || !['series','batch','single'].includes(capture.mode)) {
       throw Error('Explicit PDF capture mode required')
     }
-    const callOptions = {
-      ...options,
-      pdfBatch: capture.mode === 'batch' ? capture.batch : null,
-      reusePage: !!(capture.reusePage ?? capture.preview)
-    }
-    let {sheets, xml} = await prepare(callOptions, !!capture.preview)
+    let {sheets, xml} = await prepare(options, !!capture.preview)
     if (capture.preview && sheets.some(s => s.graph)) {
       // Keep the same graph, job ID and deadline for the one SVG retry.
-      const bytes = sheets.every(s => s.graph) && await previewPdf(sheets, callOptions).catch(() => null)
+      const bytes = sheets.every(s => s.graph) && await previewPdf(sheets, options).catch(() => null)
       if (bytes) {
         if (window.cliProfile) window.cliProfile.preview = true
         return bytes
       }
-      sheets = (await prepare(callOptions)).sheets
+      sheets = (await prepare(options)).sheets
     }
     return encodePdf(sheets, options.embed ? xml : null, options.title,
       capture.mode === 'single' ? null : capture.batch, options.jobId)

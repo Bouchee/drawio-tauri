@@ -143,7 +143,7 @@ window.renderCli = async (ui, job, jobId) => {
       job.from == null && job.to == null && !layers && !job.allLayersBounds &&
       !job.normalize && !job.layout && size === 'diagram'
     const batch = job.pdfBatch && !job.pdfBatch.series ? job.pdfBatch : null
-    const capture = {mode: batch ? 'batch' : 'single', batch, reusePage, preview: !!(reusePage && !job.embed && (to - from + 1) <= 12)}
+    const capture = {mode: batch ? 'batch' : 'single', batch, reusePage, preview: !!(reusePage && (to - from + 1) <= 12)}
     return ui.desktopPdf({title, capture, excludedPages, from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
       width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null, jobId})
   }

@@ -7,6 +7,7 @@ globalThis.LocalFile = class {isEditable(){return this.editable !== false}}
 globalThis.Editor = {addRetryToError() {}}
 globalThis.App = {MODE_DEVICE:'device'}
 globalThis.mxResources = {get:key=>key}
+await import('../bridge/environment.js')
 await import('../bridge/document-save.js')
 
 test('Save As commits ownership only after writing, even with late callbacks',async () => {
