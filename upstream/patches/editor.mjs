@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict'
 import {readFileSync,writeFileSync} from 'node:fs'
+import {basename} from 'node:path'
+
+function replaceChecked(code, label, pattern, replacement, expected = 1) {
+  if (expected > 1) assert(pattern.global, `${label}: multi-match rule requires /g: ${pattern}`)
+  const counter = pattern.global ? pattern : new RegExp(pattern.source, pattern.flags + 'g')
+  const actual = code.match(counter)?.length ?? 0
+  assert.equal(actual, expected, `${label}: expected ${expected} match(es) for ${pattern}, got ${actual}`)
+  return code.replace(pattern, replacement)
+}
 
 // A second Fusion layout can move the edge after WebKit has already clamped the scroll.
-function patchScroll(code) {
+function patchScroll(code, label) {
   const [,page] = code.match(/null!=([\w$]+\.currentPage)/)
   const [,last] = code.match(/null!=([\w$]+)&&\1\.scale==this\.view\.scale/)
   const once = (pattern, replacement) => {
-    assert.equal(code.match(pattern)?.length,1,'Unexpected scroll code: '+pattern)
-    code = code.replace(pattern,replacement)
+    code = replaceChecked(code, label, pattern, replacement)
   }
   // Preserve the last scroll through ordinary size notifications, scoped to its page.
   once(/}}([\w$]+)=null;(?=[\w$]+\.apply\(this,arguments\))/g,(_, cache) => {
@@ -27,56 +35,43 @@ function patchScroll(code) {
 
 // Check each upstream assumption in memory before writing either large bundle.
 function patchBundle(path, patch) {
+  const name = basename(path)
   let code = readFileSync(path,'utf8')
-  patch((pattern,replacement,count) => {
-    if (count == null) assert.match(code,pattern,path)
-    else assert.equal(code.match(pattern)?.length,count,'Review '+path+' '+pattern)
-    code = code.replace(pattern,replacement)
-  })
+  patch((pattern,replacement,expected = 1) => {
+    code = replaceChecked(code,name,pattern,replacement,expected)
+  },name)
   writeFileSync(path,code)
 }
 
-function patchSharedMenus(replace, count) {
+function patchSharedMenus(replace, count, templates) {
   // These paired checks guard preferences and scratchpad. Never enable browser document storage.
   replace(/isLocalStorage\|\|mxClient\.IS_CHROMEAPP|mxClient\.IS_CHROMEAPP\|\|isLocalStorage/g,
     'Editor.isSettingsEnabled()',count)
   replace(/!\w+\.isOfflineApp\(\)&&isLocalStorage(?=&&this\.addMenuItems?\(\w+,\[?"plugins")/g,
     '!window.desktopCli',1)
-  replace(/(\w+)\.insertTemplateEnabled&&\s*!\1\.isOffline\(\)(?=&&\s*(?:\1\.menus|this)\.add(?:MenuItems|SimpleMenuHint)\()/g,'$1.insertTemplateEnabled')
+  replace(/(\w+)\.insertTemplateEnabled&&\s*!\1\.isOffline\(\)(?=&&\s*(?:\1\.menus|this)\.add(?:MenuItems|SimpleMenuHint)\()/g,'$1.insertTemplateEnabled',templates)
 }
 
-function patchApp(replace) {
+function patchApp(replace, path) {
   // Keep the original listener identity and order, including selection and text editing events.
-  let format = 0
   replace(/(Format\.prototype\.init=function\(\)\{var [^;]+,([\w$]+)=[\w$]+\.graph;this\.update=mxUtils\.bind\(this,function\(([\w$]+),([\w$]+)\)\{)this\.refresh\(\)/g,
-    (_, start, graph, sender, event) => {
-      assert.equal(++format,1,'Duplicate format update handler')
-      return start+'if ('+sender+'!=='+graph+'.model||!'+graph+'.desktopKeepFormat?.('+event+'))this.refresh()'
-    })
+    (_, start, graph, sender, event) =>
+      start+'if ('+sender+'!=='+graph+'.model||!'+graph+'.desktopKeepFormat?.('+event+'))this.refresh()')
   // Check the rendered labels before the upstream change listener hides the canvas.
-  let math = 0
   replace(/(function\(([\w$]+),([\w$]+)\)\{if\(null!=this\.graph\.container&&this\.graph\.mathEnabled\))(Editor\.mathOutputSize&&\(this\.graph\.container\.style\.visibility="hidden"\),Editor\.MathJaxRender\(this\.graph\.container\))/g,
-    (_, start, source, event, render) => {
-      assert.equal(++math,1,'Duplicate math refresh handler')
-      return start+'this.graph.desktopMathCurrent?.('+source+','+event+')||('+render+')'
-    })
+    (_, start, source, event, render) =>
+      start+'this.graph.desktopMathCurrent?.('+source+','+event+')||('+render+')')
   // exportImage receives the converted SVG alongside the canvas. Fail inside its save error handler.
   replace(/this\.editor\.exportToCanvas\(mxUtils\.bind\(this,function\([\w$]+\)\{if\(![\w$]+\)\{[\w$]+\|\|this\.spinner\.stop\(\);try\{/g,
-    '$&window.checkExportImages(arguments[1]);',1)
+    '$&window.checkExportImages(arguments[1]);')
   // Defer only App.start's default document while the native host opens a file.
   replace(/(?<=this\.loadFile\(\):)this\.createFile\(this\.defaultFilename,this\.getFileData\(\),null,null,null,null,null,!0\)(?=:this\.checkDrafts\(\))/g,
-    'window.desktopOpenPending?(window.desktopOpenPending=false,void(this.desktopBlank=()=>$&)):$&',1)
+    'window.desktopOpenPending?(window.desktopOpenPending=false,void(this.desktopBlank=()=>$&)):$&')
   // Keep the captured stencil paths and the upstream registration order.
-  let libraries = 0
-  replace(/this\.addAlibabaCloudPalette\(\);[\s\S]*?this\.addSignsPalette\([\w$]+,[\w$]+\);/g, factories => {
-    assert.equal(++libraries,1,'Duplicate specialist libraries')
-    return '{const register=()=>{'+factories+'};this.registerDesktopPalettes?this.registerDesktopPalettes(register):register()}'
-  })
-  let scrollSections = 0
-  replace(/\.getUnclampedScroll=function[\s\S]*?(?=,"undefined"!==typeof ResizeObserver)/g,code => {
-    assert.equal(++scrollSections,1,'Duplicate getUnclampedScroll')
-    return patchScroll(code)
-  })
+  replace(/this\.addAlibabaCloudPalette\(\);[\s\S]*?this\.addSignsPalette\([\w$]+,[\w$]+\);/g, factories =>
+    '{const register=()=>{'+factories+'};this.registerDesktopPalettes?this.registerDesktopPalettes(register):register()}')
+  replace(/\.getUnclampedScroll=function[\s\S]*?(?=,"undefined"!==typeof ResizeObserver)/g,code =>
+    patchScroll(code,path))
   // Initialize the upstream capability itself before redirecting its consumers.
   replace(/(Editor\.isSettingsEnabled=\s*function\(\)\{return"undefined"!==typeof window\.mxSettings&&)\(isLocalStorage\|\|mxClient\.IS_CHROMEAPP\)/,
     '$1(isLocalStorage||!window.desktopCli||mxClient.IS_CHROMEAPP)')
@@ -97,12 +92,12 @@ function patchApp(replace) {
     '$1this.isOffline(!0)&&!this.isStandaloneApp()')
   replace(/EditorUi\.isElectronApp(?=\?\w+\.openLink\("[^"]+drawio-desktop\/wiki\/Getting-Support")/,'!window.desktopCli')
   // Editor.js and Menus.js both expose the same math help link on desktop.
-  replace(/EditorUi\.isElectronApp(?=\)&&[^;]{0,80}\/faq\/math-typesetting")/g,'!window.desktopCli')
+  replace(/EditorUi\.isElectronApp(?=\)&&[^;]{0,80}\/faq\/math-typesetting")/g,'!window.desktopCli',2)
   // Match desktop defaults without resetting an explicit autosave preference.
-  replace(/(autosave[:=])!EditorUi\.isElectronApp/g,'$1false')
+  replace(/(autosave[:=])!EditorUi\.isElectronApp/g,'$1false',2)
   replace(/mxClient\.IS_CHROMEAPP\|\|\s*EditorUi\.isElectronApp(?=\)this\.editor\.addListener\("autosaveChanged")/,'!window.desktopCli')
   // Dialog help still goes through the native external-link confirmation.
-  replace(/\b\w+\.isOffline\(\)(?=\|\|\s*(?:null==\w+\|\|)?\w+\.appendChild\(\w+\.createHelpIcon\()/g,'window.desktopCli')
+  replace(/\b\w+\.isOffline\(\)(?=\|\|\s*(?:null==\w+\|\|)?\w+\.appendChild\(\w+\.createHelpIcon\()/g,'window.desktopCli',12)
   const settings = 'Editor.isSettingsEnabled()'
   replace(/var mxSettings=\{[\s\S]*?(?=;\("undefined"==typeof mxLoadSettings)/, block => {
     assert.equal(block.match(/\bisLocalStorage\b/g)?.length,3)
@@ -133,7 +128,7 @@ function patchApp(replace) {
       assert.match(menu,gate)
       assert.match(menu,callback)
       return menu.replace(gate,'$1.desktopUrlImport&&').replace(callback,'$1url=>$2.desktopUrlImport("'+mode+'",url)')
-    })
+    },3)
   assert.deepEqual(urlMenus,['importFrom','openFrom','openLibraryFrom'])
   replace(/EditorUi\.isElectronApp(?=\?\(\w+\.menus\.addMenuItems\(\w+,\["new","open"\])/,'!window.desktopCli')
   replace(/EditorUi\.isElectronApp(?=\|\|"atlassian"==(\w+)\.getServiceName\(\)\?\1\.menus\.addMenuItems\(\w+,\["import"\])/,'!window.desktopCli')
@@ -149,7 +144,7 @@ function patchApp(replace) {
     assert.equal(dialog.match(offline)?.length,2,'Review PrintDialog help')
     return dialog.replaceAll('EditorUi.isElectronApp','!window.desktopCli').replace(offline,'window.desktopCli')
   },1)
-  patchSharedMenus(replace,13)
+  patchSharedMenus(replace,13,3)
 }
 
 function patchFusion(replace) {
@@ -167,7 +162,7 @@ function patchFusion(replace) {
       const fields = [label,width,bold,lead].join(',')
       return start+'const widths=[];'+measure+'widths.push(['+fields+'])'+rest+'for(const ['+fields+'] of widths){'+write+'}'
     })
-  patchSharedMenus(replace,6)
+  patchSharedMenus(replace,6,1)
   replace(/(\.isSimpleOmnibox\(\)&&\(mxClient\.IS_CHROMEAPP\|\|!)this\.isOffline\(\)/,'$1window.desktopCli')
   replace(/\w+\.isOffline\(\)(?=\|\|\(this.simpleEmbedItem)/,'window.desktopCli')
 }
