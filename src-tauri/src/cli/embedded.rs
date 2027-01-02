@@ -83,119 +83,69 @@ const fn is_pdf_ws(b: u8) -> bool {
     matches!(b, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
 
-fn skip_pdf_ws(mut bytes: &[u8]) -> &[u8] {
-    while let Some((&b, rest)) = bytes.split_first() {
-        if is_pdf_ws(b) {
-            bytes = rest;
-        } else {
-            break;
-        }
-    }
-    bytes
-}
-
-fn trim_pdf_ws_end(mut bytes: &[u8]) -> &[u8] {
-    while let Some((&b, rest)) = bytes.split_last() {
-        if is_pdf_ws(b) {
-            bytes = rest;
-        } else {
-            break;
-        }
-    }
-    bytes
+fn trim_ws(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|&b| !is_pdf_ws(b))
+        .unwrap_or(bytes.len());
+    &bytes[start..]
 }
 
 fn key_values<'a, 'b>(
     bytes: &'a [u8],
     key: &'b [u8],
-    allow_delimiter: bool,
+    allow_delim: bool,
 ) -> impl Iterator<Item = &'a [u8]> + use<'a, 'b> {
     find_iter(bytes, key).filter_map(move |i| {
         let after = &bytes[i + key.len()..];
-        let &next = after.first()?;
-        (is_pdf_ws(next) || (allow_delimiter && matches!(next, b'(' | b'<')))
-            .then(|| skip_pdf_ws(after))
+        let &b = after.first()?;
+        (is_pdf_ws(b) || (allow_delim && matches!(b, b'(' | b'<'))).then(|| trim_ws(after))
     })
 }
 
 fn has_subject(bytes: &[u8]) -> bool {
     key_values(bytes, b"/Subject", true)
         .take(8)
-        .any(|value| subject(value) == Some(true))
-}
-
-fn find_object(bytes: &[u8], id: u32, generation: u32) -> Option<&[u8]> {
-    for pos in find_iter(bytes, b"obj") {
-        let after = &bytes[pos + 3..];
-        if !after
-            .first()
-            .is_none_or(|&b| is_pdf_ws(b) || matches!(b, b'<' | b'(' | b'[' | b'/' | b'%'))
-        {
-            continue;
-        }
-        let prefix = trim_pdf_ws_end(&bytes[..pos]);
-        if prefix.len() == pos {
-            continue;
-        }
-        let gen_start = prefix
-            .iter()
-            .rposition(|&b| !b.is_ascii_digit())
-            .map_or(0, |i| i + 1);
-        let gen_bytes = &prefix[gen_start..];
-        if gen_bytes.is_empty()
-            || std::str::from_utf8(gen_bytes).ok().and_then(|s| s.parse::<u32>().ok())
-                != Some(generation)
-        {
-            continue;
-        }
-        let before_gen = trim_pdf_ws_end(&prefix[..gen_start]);
-        if before_gen.len() == gen_start {
-            continue;
-        }
-        let id_start = before_gen
-            .iter()
-            .rposition(|&b| !b.is_ascii_digit())
-            .map_or(0, |i| i + 1);
-        let id_bytes = &before_gen[id_start..];
-        if id_bytes.is_empty()
-            || (id_start > 0 && !is_pdf_ws(before_gen[id_start - 1]))
-            || std::str::from_utf8(id_bytes).ok().and_then(|s| s.parse::<u32>().ok()) != Some(id)
-        {
-            continue;
-        }
-        let body = skip_pdf_ws(after);
-        return Some(&body[..find(body, b"endobj")?]);
-    }
-    None
+        .any(|v| subject(v) == Some(true))
 }
 
 fn referenced_subject(bytes: &[u8]) -> Option<bool> {
     let object = |dict: &[u8], key: &[u8]| {
-        key_values(dict, key, false).find_map(|reference| {
-            let mut tokens = reference[..reference.len().min(32)]
+        key_values(dict, key, false).find_map(|r| {
+            let mut toks = r[..r.len().min(32)]
                 .split(|&b| is_pdf_ws(b))
                 .filter(|t| !t.is_empty());
-            let id = std::str::from_utf8(tokens.next()?)
-                .ok()?
-                .parse::<u32>()
-                .ok()?;
-            let generation = std::str::from_utf8(tokens.next()?)
-                .ok()?
-                .parse::<u32>()
-                .ok()?;
-            let r = tokens.next()?;
-            if r != b"R"
-                && !(r.starts_with(b"R")
-                    && matches!(r[1], b'/' | b'>' | b']' | b')' | b'(' | b'<' | b'%'))
+            let (id, gen, tag) = (toks.next()?, toks.next()?, toks.next()?);
+            if !id.iter().all(u8::is_ascii_digit)
+                || !gen.iter().all(u8::is_ascii_digit)
+                || !matches!(
+                    tag,
+                    [b'R'] | [b'R', b'/' | b'>' | b']' | b')' | b'(' | b'<' | b'%', ..]
+                )
             {
                 return None;
             }
-            find_object(bytes, id, generation)
+            find_iter(bytes, b"obj").find_map(|pos| {
+                let after = &bytes[pos + 3..];
+                if pos == 0
+                    || !is_pdf_ws(bytes[pos - 1])
+                    || after.first().is_some_and(|&b| {
+                        !is_pdf_ws(b) && !matches!(b, b'<' | b'(' | b'[' | b'/' | b'%')
+                    })
+                {
+                    return None;
+                }
+                let mut before = bytes[..pos].rsplit(|&b| is_pdf_ws(b)).filter(|t| !t.is_empty());
+                if before.next()? != gen || before.next()? != id {
+                    return None;
+                }
+                let body = trim_ws(after);
+                Some(&body[..find(body, b"endobj")?])
+            })
         })
     };
     let trailer = &bytes[memchr::memmem::rfind(bytes, b"trailer")?..];
-    let info = object(trailer, b"/Info")?;
-    subject(object(info, b"/Subject")?)
+    subject(object(object(trailer, b"/Info")?, b"/Subject")?)
 }
 
 fn pdf(bytes: &[u8]) -> bool {

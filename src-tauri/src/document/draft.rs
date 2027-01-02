@@ -337,45 +337,24 @@ fn unreadable_draft_does_not_block_recovery() -> io::Result<()> {
 fn store_candidates_rejects_closed_window_or_replaced_document() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("sample.drawio");
-    let insert_doc = |files: &mut crate::Files| {
-        files
-            .insert(
-                super::Prepared {
-                    path: path.clone(),
-                    stamp: None,
-                    baseline: None,
-                },
-                None,
-                false,
-                false,
-            )
-            .unwrap()
-            .id
+    let draft = |name: &str| {
+        let p = dir.path().join(name);
+        fs::File::create(&p).map(|file| Draft { path: p, file })
     };
-    let make_draft = |name: &str| -> io::Result<Draft> {
-        let file_path = dir.path().join(name);
-        let file = fs::File::create(&file_path)?;
-        Ok(Draft {
-            path: file_path,
-            file,
-        })
-    };
-    let mut map = std::collections::HashMap::new();
     let mut files = crate::Files::default();
-    let id = insert_doc(&mut files);
+    let id = files.insert(super::Prepared { path: path.clone(), stamp: None, baseline: None }, None, false, false).unwrap().id;
     let handle = files.document(id).unwrap();
-    map.insert("main".into(), files);
+    let mut map = std::collections::HashMap::from([("main".into(), files)]);
 
-    assert!(store_candidates(&mut map, "gone", id, &handle, vec![make_draft("a.json")?]).is_err());
-
-    store_candidates(&mut map, "main", id, &handle, vec![make_draft("b.json")?]).unwrap();
+    assert!(store_candidates(&mut map, "gone", id, &handle, vec![draft("a.json")?]).is_err());
+    store_candidates(&mut map, "main", id, &handle, vec![draft("b.json")?]).unwrap();
     assert_eq!(map["main"].candidates.len(), 1);
 
     let files = map.get_mut("main").unwrap();
-    let replacement_id = insert_doc(files);
-    let replacement = files.document(replacement_id).unwrap();
+    let other = files.insert(super::Prepared { path, stamp: None, baseline: None }, None, false, false).unwrap().id;
+    let replacement = files.document(other).unwrap();
     files.docs.insert(id, replacement);
-    assert!(store_candidates(&mut map, "main", id, &handle, vec![make_draft("c.json")?]).is_err());
+    assert!(store_candidates(&mut map, "main", id, &handle, vec![draft("c.json")?]).is_err());
     assert_eq!(map["main"].candidates.len(), 1);
     Ok(())
 }
