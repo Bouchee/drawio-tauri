@@ -492,13 +492,7 @@ fn prepare_job(batch: &mut Batch, label: &str, job_id: usize) -> Result<Prepared
         value["pdfBatch"] = super::export::pdf_batch();
     }
     value["nativeDiagram"] = job.native_diagram().into();
-    value["name"] = job
-        .input
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .to_string()
-        .into();
+    value["name"] = serde_json::json!(job.input.file_name().unwrap().to_string_lossy());
     #[cfg(target_os = "macos")]
     let viewer_input = viewer.then(|| active.viewer_input.clone());
     #[cfg(target_os = "macos")]

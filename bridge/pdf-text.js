@@ -1,11 +1,10 @@
 // SVG image printing can lose the original character of a shared glyph.
 // Match complete visible labels, never infer a document-wide font substitution.
 function originalRuns(runs, labels) {
-  const compact = text => Array.from(text.replace(/\s/g, ''))
   const printed = []
   const boundaries = new Set([0])
   for (const run of runs) {
-    for (const c of compact(run)) printed.push(c)
+    for (const c of run.replace(/\s/g, '')) printed.push(c)
     boundaries.add(printed.length)
   }
   const uncertain = /[\p{Radical}\u31c0-\u31ef]/u

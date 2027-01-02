@@ -93,10 +93,7 @@ window.installLibraries = (ui,handle,invoke) => {
         replaced = file && hash === file.getHash() ? file : existing(hash)
         if (replaced !== file && replaced?.isModified()) {
           if (!noSpin) ui.hideDialog(true)
-          await target.release()
-          target = null
-          ui.handleError({message:mxResources.get('unsavedChanges')})
-          return
+          throw Error(mxResources.get('unsavedChanges'))
         }
         if (file && replaced !== file) await ui.closeLibrary(file)
         file = desktopLibrary(target,xml,() => hash)

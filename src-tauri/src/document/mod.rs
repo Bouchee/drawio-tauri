@@ -34,14 +34,12 @@ pub(crate) struct Document {
     pub(crate) listed: bool,
 }
 
+pub(super) fn unix_millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
 fn modified(version: &Option<Version>) -> u64 {
-    version
-        .as_ref()
-        .map(|v| v.modified)
-        .unwrap_or(UNIX_EPOCH)
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    version.as_ref().map_or(0, |v| unix_millis(v.modified))
 }
 
 pub(crate) fn prepare(path: PathBuf) -> Result<Prepared, String> {
@@ -132,18 +130,19 @@ fn reopen_prepared(doc: &Arc<Mutex<Document>>, backup: bool) -> Result<(Prepared
     let name = doc.path.file_name().unwrap().to_string_lossy().into_owned();
     let prepared = if backup {
         prepare(backup_path(&doc.path))?
-    } else if let Some((pending_stamp, pending_bytes)) = doc.pending.take() {
-        if stamp(&doc.path).map_err(|e| e.to_string())? == pending_stamp {
-            Prepared {
-                path: doc.path.clone(),
-                stamp: pending_stamp,
-                baseline: pending_bytes,
-            }
-        } else {
-            prepare(doc.path.clone())?
-        }
     } else {
-        prepare(doc.path.clone())?
+        match doc.pending.take() {
+            Some((pending_stamp, pending_bytes))
+                if stamp(&doc.path).map_err(|e| e.to_string())? == pending_stamp =>
+            {
+                Prepared {
+                    path: doc.path.clone(),
+                    stamp: pending_stamp,
+                    baseline: pending_bytes,
+                }
+            }
+            _ => prepare(doc.path.clone())?,
+        }
     };
     if prepared.stamp.is_none() {
         return Err("mx:fileNotFound".into());
@@ -438,7 +437,7 @@ mod tests {
         let mut files = Files::default();
         let id = files.register(path.clone()).unwrap().id;
         let handle = files.document(id).unwrap();
-        let (stamp_val, backup) = {
+        {
             let mut doc = handle.lock().unwrap();
             let stamp_val = doc.modified;
             fs::File::options()
@@ -458,9 +457,7 @@ mod tests {
             assert!(doc.save(b"DDD", true).is_err());
             assert_eq!(fs::read(&path)?, b"CCC");
             assert_eq!(fs::read(&backup)?, b"AAA");
-            (stamp_val, backup)
-        };
-        let _ = (stamp_val, backup);
+        }
         let fresh = files.reopen(id, false).unwrap();
         assert!(handle.lock().unwrap().pending.is_none());
         let fresh_handle = files.document(fresh.id).unwrap();

@@ -133,12 +133,7 @@ impl Draft {
                 continue;
             }
             let meta = file.metadata()?;
-            let millis = |t: io::Result<std::time::SystemTime>| {
-                t.ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .unwrap_or_default()
-                    .as_millis() as u64
-            };
+            let millis = |t: io::Result<std::time::SystemTime>| t.ok().map_or(0, super::unix_millis);
             result.push((Self{file,path},serde_json::json!({"data":data,"created":millis(meta.created()),"modified":millis(meta.modified())})));
         }
         result.sort_by_key(|(_, value)| std::cmp::Reverse(value["modified"].as_u64()));
