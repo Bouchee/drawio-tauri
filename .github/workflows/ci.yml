@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  checks:
+    # prepare:web, tests/assets.mjs, src-tauri builds, and desktop smoke require a signed draw.io release.
+    # shared/rust/ipc.rs uses macOS peer-PID APIs on Unix, so run native MCP tests on macOS.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check packaging scripts
+        run: bash -n scripts/package-dmg.sh scripts/package-windows.sh
+      - name: Run standalone bridge tests
+        run: node --test tests/drafts.mjs tests/document-save.mjs
+      - name: Run MCP JS tests
+        run: npm --prefix mcp test
+      - name: Run MCP native tests
+        run: cargo test --locked --manifest-path mcp/native/Cargo.toml

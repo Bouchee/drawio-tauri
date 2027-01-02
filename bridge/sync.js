@@ -5,15 +5,19 @@ window.installSync = (ui, handle,invoke) => {
   let busy = false
   let warned
 
-  let paths
+  let paths, recentRequest = 0
   // finishOpen starts the first read after the initial document or its fallback.
   const refresh = ui.refreshRecent = () => {
+    const request = ++recentRequest
     paths ??= []
     return invoke('recent_files').then(list => {
+      if (request !== recentRequest) return
       // App.addRecent displays ten items. Preserve the existing on-disk history.
       paths = list.slice(0,10)
       ui.scheduleAppMenuUpdate?.()
-    }).catch(fail)
+    }).catch(error => {
+      if (request === recentRequest) fail(error)
+    })
   }
   ui.editor.addListener('fileLoaded',() => {
     if (paths) refresh()

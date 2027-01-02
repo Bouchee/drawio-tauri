@@ -158,7 +158,7 @@ test('keep local links inside WebView2 and ignore late font results', async () =
   const Graph = {}
   runInNewContext(app.match(/Graph\.getUrlScheme=function[^}]+}/)[0],{Graph})
   runInNewContext(script('environment'),{window,document,location,URL,Editor,Graph,mxClient:{language:'en'},mxEvent:{}})
-  window.installMac({editor:{graph,addListener(){}}},(command,args) => {
+  window.installEnvironment({editor:{graph,addListener(){}}},(command,args) => {
     if (command === 'local_fonts') return new Promise(resolve=>reads.push(resolve))
     links.push(args.url)
   })
@@ -255,7 +255,7 @@ test('Fusion keeps the format panel only for a pure drag of the selected top-lev
     isEditing:()=>false,isContainer:()=>false
   }
   const ui = {editor:{graph,addListener:noop},addListener:noop}
-  window.installMac(ui,async()=>[])
+  window.installEnvironment(ui,async()=>[])
   const Format = {prototype:{}}
   runInNewContext(app.match(/Format\.prototype\.init=function\(\)\{[\s\S]*?this\.refresh\(\)\};/)[0],
     {Format,mxUtils:{bind:(self,fn)=>fn.bind(self)},mxEvent})
@@ -473,4 +473,106 @@ test('desktop menus and consumers agree on defaults, overrides and locks', () =>
       check(!initial)
     }
   }
+})
+
+test('desktop settings merge per-key changes across windows without clobbering concurrent edits', async () => {
+  const key = '.drawio-config'
+  const desktop = script('desktop')
+  const noop = () => {}
+  let stored = JSON.stringify({language:'en',draftSaveDelay:5})
+  const localStorage = {
+    getItem:k => k === key ? stored : null,
+    setItem:(k,value) => { assert.equal(k,key); stored = value }
+  }
+  function openWindow() {
+    let scheduled = 0, listener
+    const mxSettings = {
+      key, currentVersion:1,
+      settings:JSON.parse(stored),
+      getDraftSaveDelay() { return this.settings.draftSaveDelay },
+      setDraftSaveDelay(v) { this.settings.draftSaveDelay = v },
+      setLanguage(v) { this.settings.language = v },
+      load() { this.settings = JSON.parse(stored) },
+      save() { stored = JSON.stringify(this.settings) }
+    }
+    const ui = {
+      editor:{graph:{model:{addListener:noop}}},
+      getCurrentFile:()=>null,
+      openFileHandle:noop
+    }
+    const EditorUi = {draftSaveDelay:5000}
+    const window = {
+      __TAURI__:{core:{invoke:async cmd => cmd === 'ready' ? {} : undefined}},
+      addEventListener:(name,fn) => { if (name === 'storage') listener = fn },
+      installEnvironment:noop,installSaveFilters:noop,createDrafts:()=>({clear:noop}),
+      installDocumentSave:()=>noop,installExports:noop,installMenu:noop,
+      installUrlImport:noop,installSync:()=>{ui.refreshRecent=noop;return noop},
+      installLive:noop,installLibraries:noop,diagramImport:{foreign:()=>false}
+    }
+    runInNewContext(desktop,{window,queueMicrotask,clearInterval,setInterval:()=>{scheduled++;return scheduled},EditorUi,mxSettings,
+      mxClient:{},mxResources:{get:k=>k},mxEvent:{CHANGE:'change'},Editor:{isSettingsEnabled:()=>true},
+      document:{addEventListener:noop,querySelector:noop},MutationObserver:class {observe(){}},localStorage})
+    window.desktopReady(ui)
+    return {mxSettings,ui,EditorUi,scheduled:()=>scheduled,notify:newValue => listener({key,newValue})}
+  }
+  const a = openWindow(), b = openWindow()
+  a.mxSettings.setLanguage('fr')
+  a.mxSettings.save()
+  b.notify(stored)
+  assert.equal(b.mxSettings.settings.language,'fr')
+  b.mxSettings.setDraftSaveDelay(9)
+  b.mxSettings.save()
+  assert.deepEqual(JSON.parse(stored),{language:'fr',draftSaveDelay:9,version:1})
+  // Even without a storage event, A's next save keeps B's draftSaveDelay.
+  a.mxSettings.setLanguage('de')
+  a.mxSettings.save()
+  assert.deepEqual(JSON.parse(stored),{language:'de',draftSaveDelay:9,version:1})
+  // Reloading via mxSettings.load refreshes the diff baseline.
+  a.mxSettings.load()
+  b.notify(stored)
+  assert.equal(b.EditorUi.draftSaveDelay,9000)
+  b.mxSettings.setDraftSaveDelay(12)
+  b.mxSettings.save()
+  a.mxSettings.setLanguage('ja')
+  a.mxSettings.save()
+  assert.deepEqual(JSON.parse(stored),{language:'ja',draftSaveDelay:12,version:1})
+  // Remote draftSaveDelay updates reschedule drafts on the receiver.
+  const before = a.scheduled()
+  a.notify(stored)
+  assert.equal(a.EditorUi.draftSaveDelay,12000)
+  assert.equal(a.scheduled(),before+1)
+})
+
+test('recent_files ignores stale out-of-order replies and stale failures', async () => {
+  const queued = [], errors = []
+  let recent, updates = 0
+  const window = {
+    installRecentMenu(ui) { recent = ui.getRecent },
+    installRecovery(){}, recentEntry:value=>value, addEventListener(){}
+  }
+  const ui = {
+    editor:{graph:{},addListener(){}}, menus:{}, actions:{get:()=>({})},
+    scheduleAppMenuUpdate() { updates++ },
+    handleError:error => errors.push(error.message)
+  }
+  runInNewContext(script('sync'),{window,setInterval:()=>0})
+  window.installSync(ui,null,name => {
+    assert.equal(name,'recent_files')
+    return new Promise((resolve,reject) => queued.push({resolve,reject}))
+  })
+  const first = ui.refreshRecent(), second = ui.refreshRecent()
+  queued[1].resolve(['new.drawio'])
+  await second
+  assert.deepEqual(recent(),['new.drawio'])
+  queued[0].resolve(['old.drawio'])
+  await first
+  assert.deepEqual(recent(),['new.drawio'])
+  assert.equal(updates,1)
+  const third = ui.refreshRecent(), fourth = ui.refreshRecent()
+  queued[3].resolve(['latest.drawio'])
+  await fourth
+  queued[2].reject(Error('stale failure'))
+  await third
+  assert.deepEqual(recent(),['latest.drawio'])
+  assert.deepEqual(errors,[])
 })

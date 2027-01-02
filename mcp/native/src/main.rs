@@ -1,16 +1,18 @@
 use rmcp::{model::*, service::RequestContext, ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
+#[path = "../../../shared/rust/codec.rs"]
 mod codec;
+#[path = "../../../shared/rust/embedded.rs"]
 mod embedded;
 mod pages;
 mod tools;
 use std::{env, io::Write, path::PathBuf, process::Stdio};
-#[path = "../../../src-tauri/src/document/storage.rs"]
+#[path = "../../../shared/rust/storage.rs"]
 mod document;
-#[path = "../../../src-tauri/src/format.rs"]
+#[path = "../../../shared/rust/format.rs"]
 mod format;
 mod live;
-#[path = "../../../src-tauri/src/live/ipc.rs"]
+#[path = "../../../shared/rust/ipc.rs"]
 mod live_ipc;
 mod worker;
 use tokio::{process::Command, sync::Mutex};
@@ -92,10 +94,14 @@ impl Host {
             })
             .await?;
         }
-        let mut session = self.jobs.lock().await;
         let name = request.name.to_string();
-        let mermaid = name == "open_drawio_mermaid";
         let mut args = Value::Object(request.arguments.unwrap_or_default());
+        if name == "get_drawio_reference" {
+            let reference = tools::reference(args["format"].as_str())?;
+            return Ok(CallToolResult::success(vec![ContentBlock::text(reference)]));
+        }
+        let mut session = self.jobs.lock().await;
+        let mermaid = name == "open_drawio_mermaid";
         let create = name == "create_drawio_file";
         let mut file = None;
         if matches!(
@@ -118,10 +124,6 @@ impl Host {
                 return Err("File already exists".into());
             }
             file = Some(path);
-        }
-        if name == "get_drawio_reference" {
-            let reference = tools::reference(args["format"].as_str())?;
-            return Ok(CallToolResult::success(vec![ContentBlock::text(reference)]));
         }
         if create || name == "open_drawio_xml" {
             let xml = args["content"].as_str().ok_or("Expected XML content")?;
@@ -286,4 +288,25 @@ async fn main() -> Result<()> {
         .waiting()
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn reference_query_bypasses_session_lock() {
+    let host = Host {
+        bin: PathBuf::new(),
+        tools: Vec::new(),
+        jobs: Mutex::new(Session {
+            worker: None,
+            seen: pages::Reads::default(),
+        }),
+    };
+    let _held = host.jobs.lock().await;
+    let request = CallToolRequestParams::new("get_drawio_reference")
+        .with_arguments(serde_json::json!({"format":"xml"}).as_object().unwrap().clone());
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), host.run(request))
+        .await
+        .expect("reference query blocked on session lock")
+        .unwrap();
+    assert!(!result.content.is_empty());
 }

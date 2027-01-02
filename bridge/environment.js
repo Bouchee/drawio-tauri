@@ -1,4 +1,4 @@
-window.installMac = (ui,invoke) => {
+window.installEnvironment = (ui,invoke) => {
   window.installDesktopMath(ui)
   const fail = error => ui.handleError({message:String(error?.message ?? error)})
   let fontRequest = 0

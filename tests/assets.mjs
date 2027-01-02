@@ -1,9 +1,41 @@
 import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
 import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs'
-import {join} from 'node:path'
+import {join, resolve} from 'node:path'
+import {webSourceDigest} from '../upstream/extract.mjs'
 
 const [, , dir = 'dist', app] = process.argv
+const root = resolve(import.meta.dirname,'..')
+const target = resolve(dir)
+const readSource = rel => readFileSync(join(root,rel),'utf8')
+for (const [name,file] of [
+  ['preferences.js','preferences.js'],['environment.js','environment.js'],['pdf-text.js','pdf-text.js'],
+  ['import.js','import.js'],['drafts.js','drafts.js'],['document-save.js','document-save.js'],
+  ['sync.js','sync.js'],['library.js','library.js'],['desktop.js','desktop.js']
+]) {
+  assert.equal(readFileSync(join(dir,name),'utf8'),readSource('bridge/'+file),
+    'Stale web asset '+name+'; run npm run prepare:web')
+}
+const liveExpected = readSource('bridge/live.js').replace('/* live edits */ {}',
+  ()=>JSON.stringify(JSON.parse(readSource('src-tauri/src/live/edits.json'))))
+assert.equal(readFileSync(join(dir,'live.js'),'utf8'),liveExpected,
+  'Stale web asset live.js; run npm run prepare:web')
+for (const name of ['menu.js','export.js','cli.js']) {
+  assert(readFileSync(join(dir,name),'utf8').endsWith('\n'+readSource('bridge/'+name)),
+    'Stale web asset '+name+'; run npm run prepare:web')
+}
+const [companyPrefix,companySuffix] = readSource('bridge/company.js').split('/* company-storage.js */')
+const companyOut = readFileSync(join(dir,'company.js'),'utf8')
+assert(companyOut.startsWith(companyPrefix) && companyOut.endsWith(companySuffix.trimEnd()),
+  'Stale web asset company.js; run npm run prepare:web')
+const stampKey = target === join(root,'dist') ? 'dist'
+  : target === join(root,'src-tauri/target/smoke-web') ? 'smoke-web' : null
+if (stampKey) {
+  const stampPath = join(root,'src-tauri/gen/web-stamp.json')
+  assert(existsSync(stampPath),'Missing build stamp; run npm run prepare:web')
+  const stamps = JSON.parse(readFileSync(stampPath,'utf8'))
+  assert.equal(stamps[stampKey],webSourceDigest(root),'Stale web assets in '+dir+'; run npm run prepare:web')
+}
 const index = readFileSync(join(dir, 'index.html'),'utf8')
 const bootstrap = readFileSync(join(dir, 'js/bootstrap.js'),'utf8')
 assert.match(bootstrap, /App\.main\(window\.desktopReady\)/)
@@ -35,13 +67,14 @@ for (const [saved,expected] of [['','pt'],['zh-tw','zh-tw']]) {
     localStorage:{getItem:key => key === '.drawio-config' ? JSON.stringify({language:saved}) : 'fr'}})
   assert.equal(host.mxLanguage,expected)
 }
+const filesScript = readFileSync(join(dir,'files.js'),'utf8')
 const menu = readFileSync(join(dir,'menu.js'),'utf8')
 const window = {}
 class Menus {
   addMenuItem() { return {} }
   addSubmenu() { return {} }
 }
-runInNewContext(menu,{window, Menus, mxClient:{IS_MAC:true}})
+runInNewContext(filesScript+'\n'+menu,{window, Menus, mxClient:{IS_MAC:true}})
 assert.deepEqual(Array.from(window.desktopOpenFilters,f=>f.name),['draw.io Diagrams','VSDX Documents','Mermaid','All Files'])
 assert.deepEqual(Array.from(window.desktopExportFilters('jpeg')[0].extensions),['jpg','jpeg'])
 assert.equal(window.desktopExportFilters('pdf')[0].name,'PDF Documents')
@@ -129,7 +162,7 @@ const csp = index.match(/<meta http-equiv="Content-Security-Policy"[^>]+>/)?.[0]
 assert(csp?.includes("script-src 'self'"))
 required.push('cli.html','pdf-lib.min.js','pdf-lib.LICENSE.md')
 for (const [html,desktopCli,scripts] of [
-  [index,false,['company.js','preferences.js','mac.js','menu.js',...formats,'drafts.js','document-save.js','sync.js','library.js','live.js','desktop.js']],
+  [index,false,['company.js','preferences.js','environment.js','files.js','menu.js',...formats,'drafts.js','document-save.js','sync.js','library.js','live.js','desktop.js']],
   [headless,true,['preferences.js',...formats,'cli.js','desktop.js']]
 ]) {
   assert(html.includes(csp) && html.indexOf(csp) < html.indexOf('<script'))
@@ -137,10 +170,14 @@ for (const [html,desktopCli,scripts] of [
   assert.deepEqual(sources,[...scripts,'js/bootstrap.js','js/main.js'])
   const host = {desktopCli,__TAURI__:{core:{}},addEventListener(){}}
   const context = {window:host,Editor:{},location:{hostname:'localhost'},localStorage:{getItem(){}},
-    document:{head:{appendChild(){}},createElement(){return {}}}}
+    mxEvent:{CHANGE:'change'},document:{head:{appendChild(){}},createElement(){return {}}}}
   for (const name of scripts) {
     if (!required.includes(name)) required.push(name)
     runInNewContext(readFileSync(join(dir,name),'utf8'),context)
+  }
+  if (!desktopCli) {
+    host.installLive({editor:{graph:{model:{addListener(){}}},undoManager:{history:[],indexOfNextAdd:0}}},()=>false,()=>false)
+    assert.equal(typeof host.desktopLive,'function')
   }
   host.installDesktopPdfReader()
   assert.equal(typeof context.Editor.extractGraphModelFromPdf,'function')

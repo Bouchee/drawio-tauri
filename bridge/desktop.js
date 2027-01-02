@@ -57,7 +57,7 @@
               if (editorUi.getCurrentFile()?.fileHandle?.id !== id || !/^\s*<(mxfile|mxGraphModel)\b/.test(value)) {
                 throw new Error(mxResources.get('didYouMeanToExportToPdf'))
               }
-              value = await editorUi.desktopPdf({embed:true,xml:value,restore:true})
+              value = await editorUi.desktopPdf({embed:true,xml:value,restore:true,capture:editorUi.desktopPdfMode(true)})
             }
             content = value
             payload = typeof value === 'string' ? {text:value}
@@ -115,7 +115,7 @@
       run().catch(e=>invoke('cli_done',{jobId,error:String(e?.message || e)})).catch(report)
       return
     }
-    window.installMac(ui,invoke)
+    window.installEnvironment(ui,invoke)
     editorUi = ui
     window.installSaveFilters(ui)
     if (mxClient.IS_WIN && Editor.isSimpleModern()) {
@@ -167,13 +167,75 @@
       if (seconds > 0) draftTimer = setInterval(tick, EditorUi.draftSaveDelay)
     }
     ui.scheduleDrafts()
-    window.addEventListener('storage', event => {
-      if (event.key === mxSettings.key && event.newValue) {
-        const seconds = JSON.parse(event.newValue).draftSaveDelay ?? 5
-        if (seconds * 1000 === EditorUi.draftSaveDelay) return
-        mxSettings.setDraftSaveDelay(seconds)
-        ui.scheduleDrafts()
+    const readSettings = raw => {
+      try {
+        const parsed = raw ? JSON.parse(raw) : null
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+      } catch { return null }
+    }
+    const readDiskSettings = () => {
+      try { return readSettings(localStorage.getItem(mxSettings.key)) }
+      catch { return null }
+    }
+    const snapshotSettings = value => {
+      const out = Object.create(null)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return out
+      for (const key of Object.keys(value)) {
+        const json = JSON.stringify(value[key])
+        if (json !== undefined) out[key] = json
       }
+      return out
+    }
+    let settingsBase = snapshotSettings(mxSettings.settings)
+    if (typeof mxSettings.load === 'function') {
+      const loadSettings = mxSettings.load.bind(mxSettings)
+      mxSettings.load = () => {
+        loadSettings()
+        settingsBase = snapshotSettings(mxSettings.settings)
+      }
+    }
+    if (typeof mxSettings.save === 'function') {
+      const saveSettings = mxSettings.save.bind(mxSettings)
+      mxSettings.save = () => {
+        if (!Editor.isSettingsEnabled() || !mxSettings.settings || typeof mxSettings.settings !== 'object') {
+          return saveSettings()
+        }
+        delete mxSettings.settings.isNew
+        mxSettings.settings.version = mxSettings.currentVersion
+        const current = snapshotSettings(mxSettings.settings)
+        const disk = readDiskSettings()
+        if (disk && disk.configVersion == Editor.configVersion) {
+          const merged = {...disk}
+          for (const key of new Set([...Object.keys(settingsBase), ...Object.keys(current)])) {
+            if (current[key] === settingsBase[key]) continue
+            if (key in current) merged[key] = JSON.parse(current[key])
+            else delete merged[key]
+          }
+          for (const key of Object.keys(mxSettings.settings)) {
+            if (!Object.hasOwn(merged, key)) delete mxSettings.settings[key]
+          }
+          Object.assign(mxSettings.settings, merged)
+        }
+        saveSettings()
+        const saved = readDiskSettings()
+        if (saved) settingsBase = snapshotSettings(saved)
+      }
+    }
+    window.addEventListener('storage', event => {
+      if (event.key !== mxSettings.key || !event.newValue) return
+      const incoming = readSettings(event.newValue)
+      if (!incoming || incoming.configVersion != Editor.configVersion ||
+          !mxSettings.settings || typeof mxSettings.settings !== 'object') return
+      const next = snapshotSettings(incoming)
+      const current = snapshotSettings(mxSettings.settings)
+      for (const key of new Set([...Object.keys(settingsBase), ...Object.keys(next)])) {
+        if (current[key] !== settingsBase[key]) continue
+        if (key in next) mxSettings.settings[key] = JSON.parse(next[key])
+        else delete mxSettings.settings[key]
+      }
+      settingsBase = next
+      const seconds = mxSettings.getDraftSaveDelay() ?? 5
+      if (seconds * 1000 !== EditorUi.draftSaveDelay) ui.scheduleDrafts()
     })
     const savePending = window.installDocumentSave(ui,drafts)
     ui.saveLocalFile = async (data, filename, mime, encoded) => {
@@ -377,14 +439,14 @@
         const open = {canReuse:available,retry:false}
         try {
           if (closing || !available()) open.retry = true
-          else await window.desktopClose(true,null,open)
+          else await window.desktopOpenInPlace(open,null)
         } finally {
           invalidate()
           await invoke('finish_initial',{retry:open.retry}).catch(report)
         }
       }
     }
-    window.desktopClose = async (keepWindow = false, confirmDiscard = null, open = null) => {
+    async function replaceDocument(keepWindow = false, confirmDiscard = null, open = null) {
       if (closing || savePending()) return
       closing = true
       let paused, selected, draftChoice, recovery
@@ -521,6 +583,10 @@
         }
       }
     }
+    window.desktopClose = (keepWindow = false, confirmDiscard = null) =>
+      replaceDocument(keepWindow, confirmDiscard, null)
+    window.desktopOpenInPlace = (open = {}, confirmDiscard = null) =>
+      replaceDocument(true, confirmDiscard, open)
     window.installExports(ui,invoke)
     window.installMenu(ui,invoke)
     window.installUrlImport(ui,asUrl,invoke)

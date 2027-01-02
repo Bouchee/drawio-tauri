@@ -13,7 +13,7 @@ draw.io 编辑器在系统 WebView 里运行，默认采用 Fusion 主题。它�
 
 `npm run prepare:web` 从同版本的官方安装包提取资源。可以用 `DRAWIO_FUSION_APP` 指定安装位置。[校验脚本](../upstream/verify.mjs)检查签名、版本和归档条目。[提取脚本](../upstream/extract.mjs)与 Git 子模块中的源码一起生成桌面资源。应用启动后直接读取打包的本地资源。
 
-查找生成代码时，注意三个文件的对应关系。`environment.js` 复制为 `mac.js`。`bridge/menu.js` 与上游片段合成 `menu.js`。`viewer.js` 写入 `js/bootstrap.js`。
+查找生成代码时，注意三个文件的对应关系。`upstream/patches/files.mjs` 生成 `files.js`。`bridge/menu.js` 与上游菜单片段合成 `menu.js`。`viewer.js` 写入 `js/bootstrap.js`。
 
 ```text
 构建   官方安装包 + drawio/ + upstream/ + bridge/ → dist/ 和 src-tauri/gen/
@@ -31,7 +31,7 @@ draw.io 编辑器在系统 WebView 里运行，默认采用 Fusion 主题。它�
 
 从 Finder 或资源管理器打开单个受支持的文件时，[宿主](../src-tauri/src/initial.rs)优先检查启动时创建的空白窗口。只有这一个窗口且它已就绪、可见、未最小化时，宿主才会尝试复用一次。编辑器会再次确认画布未被改动。已有图纸或用户已经开始编辑时，另开窗口。
 
-保存时，[document-save.js](../bridge/document-save.js)协调编辑状态和另存为。[文件模块](../src-tauri/src/document/mod.rs)核对窗口和句柄。[storage.rs](../src-tauri/src/document/storage.rs)比较磁盘内容与原快照，按设置保留上一版，再提交新文件。若磁盘内容已变，用户可以选择[同步](../bridge/sync.js)或另存为。
+保存时，[document-save.js](../bridge/document-save.js)协调编辑状态和另存为。[文件模块](../src-tauri/src/document/mod.rs)核对窗口和句柄。[storage.rs](../shared/rust/storage.rs)比较磁盘内容与原快照，按设置保留上一版，再提交新文件。若磁盘内容已变，用户可以选择[同步](../bridge/sync.js)或另存为。
 
 [已保存文件的草稿](../bridge/desktop.js)通过文件句柄恢复，保留与原文件的关联。[未命名草稿](../bridge/drafts.js)恢复成独立图纸，第一次保存时再指定位置。
 
@@ -50,7 +50,7 @@ draw.io 编辑器在系统 WebView 里运行，默认采用 Fusion 主题。它�
 
 [environment.js](../bridge/environment.js)在模型变化时判断能否保留已有的公式和格式面板。移动单个普通图形时，可以保留格式面板。修改公式或切换图页时，需要重新判断哪些内容可以复用。[library.js](../bridge/library.js)负责内置图库的延迟加载和本地图库的打开、保存、恢复。
 
-[menu.js](../bridge/menu.js)把用户动作交给当前编辑器。[platform/](../src-tauri/src/platform)负责系统窗口、位置恢复和平台差异。两个系统都加载 `mac.js`。macOS 的滚轮识别在 [macos/mod.rs](../src-tauri/src/platform/macos/mod.rs)。
+[menu.js](../bridge/menu.js)把用户动作交给当前编辑器。[platform/](../src-tauri/src/platform)负责系统窗口、位置恢复和平台差异。两个系统都加载 `environment.js`。macOS 的滚轮识别在 [macos/mod.rs](../src-tauri/src/platform/macos/mod.rs)。
 
 ### 导出与打印
 
@@ -70,7 +70,7 @@ draw.io 编辑器在系统 WebView 里运行，默认采用 Fusion 主题。它�
 
 磁盘工具直接处理指定文件。实时工具通过[本地通信](../src-tauri/src/live/mod.rs)找到最近聚焦的编辑器，再调用 [desktopLive](../bridge/live.js)。编辑器会在模型变化时使旧修订号失效。首次写入使用查询返回的修订号。连续操作可使用上一次成功写入返回的新修订号。撤销只作用于仍在撤销栈顶的最近一次 MCP 编辑。
 
-MCP 与宿主共享 [storage.rs](../src-tauri/src/document/storage.rs) 和 [ipc.rs](../src-tauri/src/live/ipc.rs)。修改这两个文件时要检查两个 Rust 工程。绘图算法按 [MCP 说明](../mcp/README.md)独立更新。
+MCP 与宿主共享 [shared/rust/](../shared/rust) 中的 `storage.rs`、`format.rs`、`ipc.rs`、`codec.rs` 和 `embedded.rs`。修改这些文件时要检查两个 Rust 工程。绘图算法按 [MCP 说明](../mcp/README.md)独立更新。
 
 ## 跟进上游
 

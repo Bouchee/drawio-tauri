@@ -315,7 +315,7 @@ test('only an untouched startup document accepts a system open', async () => {
       if (command==='finish_initial') retry=args.retry
     }
     const window = {
-      __TAURI__:{core:{invoke}},addEventListener:noop,installMac:noop,installSaveFilters:noop,
+      __TAURI__:{core:{invoke}},addEventListener:noop,installEnvironment:noop,installSaveFilters:noop,
       createDrafts:()=>({clear:noop}),installDocumentSave:()=>noop,installSync:ui=>{ui.refreshRecent=noop;return noop},
       installExports:noop,installMenu:noop,installUrlImport:noop,installLive:noop,installLibraries:noop,
       desktopIsUnsaved:()=>false,diagramImport:{foreign:()=>false}
@@ -560,7 +560,7 @@ test('Windows CLI keeps uncertain and crossing cells and restores the drawing af
   runInNewContext(readFileSync(new URL('../dist/export.js',import.meta.url),'utf8'),
     {window,Editor:{webpSupported:true},EditorUi:{getSvgPixelSize:()=>[100,100]},document:{fonts:{}},mxUtils,mxscript(){throw Error('end of test')}})
   window.installExports(ui,assert.fail)
-  await assert.rejects(ui.desktopPdf({jobId:0,pdfBatch:{cliSheets:12},to:1,reusePage:true}),/end of test/)
+  await assert.rejects(ui.desktopPdf({jobId:0,to:1,capture:{mode:'batch',batch:{cliSheets:12},preview:true}}),/end of test/)
   const all = cells.map(c=>c.id)
   assert.deepEqual(pages,[all.filter(id=>id!=='right'),all.slice(1,8)])
   assert.deepEqual(nodes.map(c=>c.id),all)
@@ -613,4 +613,55 @@ for (const bundle of ['app','viewer-static']) test('CLI SVG reports errors and e
   assert.equal(serializations,5)
   graph.getSvg=()=>{throw Error('controlled SVG failure')}
   await assert.rejects(run({}),/controlled SVG failure/)
+})
+
+test('library save blocks dirty target conflicts before close and never clobbers edits made during close', async () => {
+  const {runInNewContext} = await import('node:vm')
+  const {readFileSync} = await import('node:fs')
+  const source = readFileSync(new URL('../bridge/library.js',import.meta.url),'utf8')
+  for (const when of ['before-write','during-write','during-close']) {
+    let modified = when === 'before-write', content = 'previous', aborted = false, closed = false
+    let writes = 0, loads = 0, released = false, done = false, hidden = false
+    const errors = []
+    const target = {
+      path:'/test/shapes.xml', id:4,
+      async createWritable() {
+        let value
+        return {
+          async write(xml) { writes++; value = xml; if (when === 'during-write') modified = true },
+          async abort() { aborted = true },
+          async close() { closed = true; if (when === 'during-close') modified = true; content = value }
+        }
+      },
+      async release() { released = true }
+    }
+    class LocalLibrary {}
+    const other = Object.assign(new LocalLibrary(),{
+      desktopSource:{path:target.path}, getHash:()=>'existing', isModified:()=>modified
+    })
+    const ui = {
+      pickLibrary(){}, saveLibrary(){}, closeLibrary(){ assert.fail('must not close other library') },
+      openLibraries:[{file:other}], libraryLoaded(){ loads++ }, hideDialog(){ hidden = true },
+      createLibraryDataFromImages:()=>'new XML', getModeForNewFile:()=>1,
+      handleError(error,title) { errors.push({message:error.message,title}) }
+    }
+    const window = {showSaveFilePicker:async()=>target}
+    runInNewContext(source,{window,LocalLibrary,App:{MODE_DEVICE:1},mxResources:{get:id=>id}})
+    await window.installLibraries(ui,null,async command => command === 'restore_libraries' ? [] : 'existing')
+    await ui.saveLibrary('shapes.xml',[],null,1,false,false,()=>{ done = true })
+    assert.equal(done,true)
+    assert.equal(released,true)
+    assert.equal(loads,0)
+    if (when === 'during-close') {
+      assert.equal(content,'new XML')
+      assert.equal(hidden,true)
+      assert.deepEqual(errors,[{message:'unsavedChanges',title:undefined}])
+    } else {
+      assert.equal(content,'previous')
+      assert.equal(closed,false)
+      assert.equal(writes,when === 'before-write' ? 0 : 1)
+      assert.equal(aborted,when === 'during-write')
+      assert.deepEqual(errors,[{message:'unsavedChanges',title:'errorSavingFile'}])
+    }
+  }
 })

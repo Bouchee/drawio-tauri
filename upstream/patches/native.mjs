@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import {readFileSync, writeFileSync} from 'node:fs'
+import {join} from 'node:path'
 import {section} from './helpers.mjs'
 import {runInNewContext} from 'node:vm'
 
-export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStorage}) {
+export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStorage}, genDir = 'src-tauri/gen') {
   // The native close alert belongs to the signed main process, not to the
   // renderer's localized File > Close action. Extract data only, never run IPC.
   const close = section(mainProcess,'let saveBtn = 0, cancelBtn, discardBtn, buttons;', 'if (response === saveBtn)')
@@ -50,7 +51,7 @@ export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStor
     assert(Number.isInteger(value) && Math.abs(value) <= 0x7fffffff && (position || value > 0),key)
     return 'const '+key+': '+(position ? 'i32' : 'u32')+' = '+value+';\n'
   })
-  writeFileSync('src-tauri/gen/window-bounds.rs',defaults.join(''))
+  writeFileSync(join(genDir,'window-bounds.rs'),defaults.join(''))
 
   // Compare native placement with the signed, standalone geometry functions in logical pixels.
   const {parseLastWinSize,placeWindowOnDisplays} = runInNewContext(
@@ -64,6 +65,6 @@ export function prepareNative(out, {mainProcess,windowBounds,desktop,companyStor
       const saved = parseLastWinSize([w,h,x,y,false,false].join(','))
       return [areas.map(rect),[x,y,w,h],rect(placeWindowOnDisplays(saved,areas,primary))]
     }))
-  writeFileSync('src-tauri/gen/window-placement.json',JSON.stringify(cases))
+  writeFileSync(join(genDir,'window-placement.json'),JSON.stringify(cases))
   return newWindow[0]
 }

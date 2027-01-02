@@ -1,4 +1,4 @@
-use crate::{editor, Store};
+use crate::Store;
 use std::{collections::VecDeque, path::Path, sync::Mutex};
 use tauri::{Manager, State, WebviewWindow};
 
@@ -99,12 +99,8 @@ pub fn picker(
     let mut dialog = rfd::AsyncFileDialog::new().set_parent(window);
     let mut dir = None;
     if let Some(id) = source.filter(|_| matches!(purpose, Purpose::Save | Purpose::Export)) {
-        let mut map = store.lock().unwrap();
-        dir = editor(&mut map, window)?
-            .document(id)?
-            .path
-            .parent()
-            .map(Path::to_owned);
+        let handle = super::doc_handle(store, window, id)?;
+        dir = handle.lock().unwrap().path.parent().map(Path::to_owned);
     }
     if let Some(dir) = dir
         .filter(|d| d.is_dir())
@@ -170,6 +166,7 @@ fn releases_dialog_on_cancel() {
 
 #[tauri::command]
 pub fn writable(window: WebviewWindow, store: State<Store>, id: usize) -> Result<bool, String> {
-    let mut map = store.lock().unwrap();
-    Ok(editor(&mut map, &window)?.document(id)?.writable())
+    let handle = super::doc_handle(&store, &window, id)?;
+    let value = handle.lock().unwrap().writable();
+    Ok(value)
 }

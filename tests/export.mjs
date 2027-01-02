@@ -225,7 +225,7 @@ export async function testExports(ui, invoke) {
     submit(selected)
     const selection = await PDFLib.PDFDocument.load(await (await output()).arrayBuffer())
     check(selection.getPageCount() === 1 && selection.getPage(0).getWidth() < 150, 'cropped selection')
-    const copyBytes = await ui.desktopPdf({selection:true,embed:true,crop:true})
+    const copyBytes = await ui.desktopPdf({selection:true,embed:true,crop:true,capture:ui.desktopPdfMode(true)})
     const copyXml = Editor.extractGraphModelFromPdf(await url(new Blob([copyBytes])))
     const copyPages = ui.getPagesForNode(mxUtils.parseXml(copyXml).documentElement)
     check(copyPages.length === 1 && copyPages[0].root.getChildAt(0).getChildCount() === 1 &&
@@ -247,9 +247,9 @@ export async function testExports(ui, invoke) {
       obj instanceof PDFLib.PDFDict && obj.get(PDFLib.PDFName.of('Type'))?.toString() === '/Font')
     check(fonts.length, 'PDF has no text fonts')
     let rejected = false
-    try { await ui.desktopPdf({from:2, to:1}) } catch { rejected = true }
+    try { await ui.desktopPdf({from:2, to:1, capture:ui.desktopPdfMode(false)}) } catch { rejected = true }
     check(rejected, 'invalid PDF range accepted')
-    const partial = await ui.desktopPdf({from:2, to:2, crop:true, embed:true})
+    const partial = await ui.desktopPdf({from:2, to:2, crop:true, embed:true, capture:ui.desktopPdfMode(true)})
     const partDoc = await PDFLib.PDFDocument.load(partial)
     check(partDoc.getPageCount() === 1 && partDoc.getPage(0).getWidth() < 150, 'PDF range and crop')
     const partXml = Editor.extractGraphModelFromPdf(await url(new Blob([partial])))
@@ -281,7 +281,7 @@ export async function testExports(ui, invoke) {
     const metadata = mxUtils.parseXml(saved).documentElement
     check(metadata.getAttribute('pdfPercent') === '125' && metadata.getAttribute('pdfBorder') === '12'
       && metadata.getAttribute('pdfGrid') === 'true' && metadata.getAttribute('notes') === 'true', 'PDF options')
-    const restored = await PDFLib.PDFDocument.load(await ui.desktopPdf({embed:true, xml:saved, restore:true}))
+    const restored = await PDFLib.PDFDocument.load(await ui.desktopPdf({embed:true, xml:saved, restore:true, capture:ui.desktopPdfMode(true)}))
     check(restored.getPage(1).getWidth() === doc.getPage(1).getWidth() &&
       restored.getPage(1).node.Annots()?.size() > 0, 'PDF options on save')
     await invoke('report', {message:'PASS PDF fit, selection, scale, grid, border, notes and resave'})

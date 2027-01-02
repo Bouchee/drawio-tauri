@@ -3,6 +3,7 @@ mod cli;
 mod company;
 mod document;
 mod export;
+#[path = "../../shared/rust/format.rs"]
 mod format;
 mod initial;
 mod live;
@@ -20,7 +21,7 @@ use std::collections::HashMap;
 use std::{fs, time::UNIX_EPOCH};
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tauri::{Manager, State, WebviewWindow};
 
@@ -33,7 +34,7 @@ struct Entry {
 #[derive(Default)]
 struct Files {
     initial: initial::Initial,
-    docs: HashMap<usize, Document>,
+    docs: HashMap<usize, Arc<Mutex<Document>>>,
     next_id: usize,
     pending: Option<Entry>,
     copy: Option<Snapshot>,
@@ -159,7 +160,7 @@ fn snapshot(
     let files = editor(&mut map, &window)?;
     if let Some(data) = data {
         if let Some(id) = source {
-            let path = files.document(id)?.path.clone();
+            let path = files.document(id)?.lock().unwrap().path.clone();
             Draft::write_named(&path, &mut files.draft, &data.xml)
         } else {
             Draft::write(&drafts(window.app_handle()), &mut files.draft, data)
@@ -587,7 +588,8 @@ mod tests {
         let path = dir.path().join("中文.drawio");
         let mut files = Files::default();
         let entry = files.register(path.clone()).unwrap();
-        let doc = files.document(entry.id).unwrap();
+        let handle = files.document(entry.id).unwrap();
+        let mut doc = handle.lock().unwrap();
         doc.save(b"first", true).unwrap();
         doc.save(b"second", true).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"second");
@@ -624,6 +626,8 @@ mod tests {
         assert!(files
             .document(0)
             .unwrap()
+            .lock()
+            .unwrap()
             .save(b"replacement", true)
             .is_err());
         assert_eq!(fs::read(path).unwrap(), b"original");
@@ -639,6 +643,8 @@ mod tests {
         fs::write(&path, b"existing").unwrap();
         assert!(files
             .document(entry.id)
+            .unwrap()
+            .lock()
             .unwrap()
             .save(b"new", true)
             .is_err());

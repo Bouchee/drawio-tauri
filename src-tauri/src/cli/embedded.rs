@@ -6,10 +6,10 @@ use std::io::Read;
 // Use the same container decoders as the disk page tools, without their filename policy.
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[allow(dead_code)]
-#[path = "../../../mcp/native/src/codec.rs"]
+#[path = "../../../shared/rust/codec.rs"]
 mod codec;
 #[allow(dead_code)]
-#[path = "../../../mcp/native/src/embedded.rs"]
+#[path = "../../../shared/rust/embedded.rs"]
 mod image;
 
 pub(super) fn contains_diagram(ext: &str, bytes: &[u8]) -> bool {

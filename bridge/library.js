@@ -72,22 +72,32 @@ window.installLibraries = (ui,handle,invoke) => {
       return save(name,images,file,mode,noSpin,noReload,done)
     }
     const previous = file?.desktopSource
-    let target, replaced
+    let target, replaced, written = false
     try {
       const xml = ui.createLibraryDataFromImages(images)
       target = previous && name === file.getTitle() ? previous :
         await window.showSaveFilePicker({purpose:'saveLibrary',suggestedName:name || ui.defaultLibraryName + '.xml'})
-      if (target !== previous && target.path && ui.openLibraries?.some(({file:other}) =>
-        other !== file && other.desktopSource?.path === target.path && other.isModified())) {
-        throw Error(mxResources.get('unsavedChanges'))
-      }
+      const hasConflict = () => target !== previous && target.path && ui.openLibraries?.some(({file:other}) =>
+        other !== file && other.desktopSource?.path === target.path && other.isModified())
+      if (hasConflict()) throw Error(mxResources.get('unsavedChanges'))
       const writer = await target.createWritable()
       await writer.write(xml)
+      if (hasConflict()) {
+        await writer.abort?.().catch(() => {})
+        throw Error(mxResources.get('unsavedChanges'))
+      }
       await writer.close()
+      written = true
       if (target !== previous) {
         const hash = await invoke('remember_library',{id:target.id})
         replaced = file && hash === file.getHash() ? file : existing(hash)
-        if (replaced !== file && replaced?.isModified()) throw Error(mxResources.get('unsavedChanges'))
+        if (replaced !== file && replaced?.isModified()) {
+          if (!noSpin) ui.hideDialog(true)
+          await target.release()
+          target = null
+          ui.handleError({message:mxResources.get('unsavedChanges')})
+          return
+        }
         if (file && replaced !== file) await ui.closeLibrary(file)
         file = desktopLibrary(target,xml,() => hash)
         noReload = false
@@ -100,7 +110,7 @@ window.installLibraries = (ui,handle,invoke) => {
       if (replaced?.desktopSource && replaced.desktopSource !== target) await replaced.desktopSource.release()
     } catch (e) {
       if (target && target !== previous) await target.release()
-      fail(e,mxResources.get('errorSavingFile'))
+      fail(e,written ? undefined : mxResources.get('errorSavingFile'))
     } finally { done?.() }
   }
 

@@ -16,20 +16,29 @@ try {
   const file = dir+'/回读.drawio'
   writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
   const web = resolve('src-tauri/target/smoke-web')
-  // Exercise the actual print dialog and sheets without opening a system printer.
+  // Explicit smoke stub boundary: replace only print preview, file/close dialogs, and IPC hooks.
+  const replaceOnce = (text, target, replacement, label) => {
+    const index = text.indexOf(target)
+    assert(index >= 0, 'Missing smoke hook target: '+label)
+    assert.equal(text.indexOf(target, index + 1), -1, 'Ambiguous smoke hook target: '+label)
+    return text.slice(0, index) + replacement + text.slice(index + target.length)
+  }
   const exports = web+'/export.js'
-  const source = readFileSync(exports,'utf8')
+  let exportSource = readFileSync(exports,'utf8')
   const printCall = "await invoke('print_preview')"
   const macPrint = "return invoke('print_preview', bytes, {headers:{paper:JSON.stringify([pageSize, landscape])}})"
-  assert(source.includes(macPrint))
-  assert(source.includes(printCall))
-  writeFileSync(exports,source.replace(macPrint, 'window.printPages = (await PDFLib.PDFDocument.load(bytes)).getPageCount()')
-    .replace(printCall, 'window.printRequested = {pageSize, landscape}'))
+  exportSource = replaceOnce(exportSource, macPrint,
+    'window.printPages = (await PDFLib.PDFDocument.load(bytes)).getPageCount()', 'mac print_preview')
+  exportSource = replaceOnce(exportSource, printCall,
+    'window.printRequested = {pageSize, landscape}', 'windows print_preview')
+  writeFileSync(exports, exportSource + '\nwindow.smokeHooks = {...window.smokeHooks, print:true}\n')
   const bridge = web+'/desktop.js'
-  writeFileSync(bridge,readFileSync(bridge,'utf8')
-    .replace('dlg.init()', "dlg.init(); dlg.container.querySelector('.gePrimaryBtn').click()")
-    .replace('const rawInvoke = window.__TAURI__.core.invoke',
-    `const rawInvoke = (cmd,data,options) => {
+  let bridgeSource = readFileSync(bridge,'utf8')
+  bridgeSource = replaceOnce(bridgeSource, 'dlg.init()',
+    "dlg.init(); dlg.container.querySelector('.gePrimaryBtn').click()", 'draft confirm button')
+  bridgeSource = replaceOnce(bridgeSource, 'const rawInvoke = window.__TAURI__.core.invoke',
+    `window.smokeHooks = {...window.smokeHooks, invoke:true, draftConfirm:true}
+    const rawInvoke = (cmd,data,options) => {
       if (cmd === 'write_document' && window.testBeforeWrite)
         return window.testBeforeWrite().then(()=>window.__TAURI__.core.invoke(cmd,data,options))
       if (cmd === 'recent_files') window.recentReads = (window.recentReads || 0) + 1
@@ -40,7 +49,8 @@ try {
       const pending = window.__TAURI__.core.invoke(cmd,data,options)
       if (cmd === 'snapshot' && data.data === null) window.testDuringClear?.()
       return pending
-    }`))
+    }`, 'rawInvoke')
+  writeFileSync(bridge, bridgeSource)
   appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+','+testSync.toString()+','+testLibrary.toString()+','+exercise.toString()+')')
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({identifier:'io.github.bouchee.drawio.smoke',build:{frontendDist:'target/smoke-web'}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
@@ -210,6 +220,9 @@ try {
 } finally {rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200})}
 
 function test(testExports,testMenu,testSync,testLibrary,exercise) {
+  if (!window.smokeHooks?.print || !window.smokeHooks?.invoke || !window.smokeHooks?.draftConfirm) {
+    throw Error('Missing smoke hooks: '+JSON.stringify(window.smokeHooks))
+  }
   window.checkLiveBusy = stage => {
     const {revision} = window.desktopLive('get_active_document',{})
     const response = window.desktopLive('insert_cells',{

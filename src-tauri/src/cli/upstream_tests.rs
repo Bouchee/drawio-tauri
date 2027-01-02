@@ -1,5 +1,5 @@
-use super::{Args, ALL_PAGE_FORMATS, FORMATS, UPSTREAM_OPTIONS};
-use clap::CommandFactory;
+use super::{Args, Batch, ALL_PAGE_FORMATS, FORMATS, UPSTREAM_OPTIONS};
+use clap::{CommandFactory, Parser};
 
 #[test]
 fn review_changes_to_supported_export_formats() {
@@ -11,7 +11,7 @@ fn review_changes_to_supported_export_formats() {
 }
 
 #[test]
-fn desktop_export_arguments_match_the_official_parser() {
+fn desktop_export_argument_metadata_matches_upstream() {
     let command = Args::command();
     let mut flags: std::collections::BTreeMap<_, _> = command
         .get_arguments()
@@ -40,4 +40,34 @@ fn desktop_export_arguments_match_the_official_parser() {
         }
     }
     assert!(flags.is_empty(), "Unexpected flags: {:?}", flags.keys());
+}
+
+#[test]
+fn cli_options_match_documented_precedence_and_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.drawio");
+    std::fs::write(&input, "test").unwrap();
+    let path = input.to_str().unwrap();
+    let parse = |extra: &[&str]| {
+        Args::try_parse_from(
+            ["app", "-x"]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .chain([path]),
+        )
+    };
+    let legacy = Batch::plan(parse(&["--svg-theme", "dark"]).unwrap()).unwrap();
+    assert_eq!(legacy.args.options.theme.as_deref(), Some("dark"));
+    let explicit =
+        Batch::plan(parse(&["--svg-theme", "dark", "--theme", "light"]).unwrap()).unwrap();
+    assert_eq!(explicit.args.options.theme.as_deref(), Some("light"));
+    let jpeg = Batch::plan(parse(&["-f", "jpeg", "-a", "--crop"]).unwrap()).unwrap();
+    assert!(!jpeg.args.options.all_pages && !jpeg.args.options.crop);
+    assert!(parse(&["-a", "-p", "1"]).is_err());
+    assert!(parse(&["-a", "-g", "1..2"]).is_err());
+    assert!(parse(&["-p", "1", "-g", "1..2"]).is_err());
+    assert!(Batch::plan(parse(&["-g", "3..1"]).unwrap()).is_err());
+    assert!(Batch::plan(parse(&["--scale", "0"]).unwrap()).is_err());
+    assert!(Batch::plan(parse(&["--scale", "NaN"]).unwrap()).is_err());
+    assert!(Batch::plan(parse(&["--layers", "0,x"]).unwrap()).is_err());
 }

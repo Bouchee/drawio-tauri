@@ -1,3 +1,4 @@
+#[path = "../../../shared/rust/ipc.rs"]
 mod ipc;
 
 use ipc::{address, check, QUERIES};

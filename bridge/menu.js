@@ -26,9 +26,9 @@ window.installMenu = (ui,invoke) => {
     mxResources.get('allChangesLost'), () => resolve('cancel'), () => resolve('discard'),
     mxResources.get('cancel'), mxResources.get('discardChanges'), null,
     () => setTimeout(() => resolve('cancel'), 0)))
-  ui.pickFile = () => window.desktopClose(true,confirmDiscard,{})
+  ui.pickFile = () => window.desktopOpenInPlace({},confirmDiscard)
   ui.actions.get('open').funct = ui.pickFile
-  ui.openRecent = path => window.desktopClose(true,confirmDiscard,{path})
+  ui.openRecent = path => window.desktopOpenInPlace({path},confirmDiscard)
   ui.actions.get('close').funct = () => window.desktopClose(true, windows ? confirmDiscard : null)
   ui.actions.addAction('exit', () => openWindow('quit_editors'))
   ui.openDevTools = () => openWindow('developer_tools')

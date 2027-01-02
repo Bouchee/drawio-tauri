@@ -5,8 +5,11 @@ use std::{
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 use tauri::{Manager, State, WebviewWindow};
+
+static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
 
 fn registry(window: &WebviewWindow) -> PathBuf {
     drafts(window.app_handle()).with_file_name("libraries.json")
@@ -20,8 +23,8 @@ fn read(path: &Path) -> io::Result<Vec<PathBuf>> {
     }
 }
 
-// Serialize registry changes with the same lock as document registration.
 fn update(path: &Path, library: &Path, keep: bool) -> io::Result<()> {
+    let _guard = REGISTRY_LOCK.lock().unwrap();
     let mut list = read(path)?;
     if list.iter().any(|p| p == library) == keep {
         return Ok(());
@@ -47,8 +50,8 @@ pub(crate) fn remember_library(
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<String, String> {
-    let mut map = store.lock().unwrap();
-    let doc = editor(&mut map, &window)?.document(id)?;
+    let handle = super::doc_handle(&store, &window, id)?;
+    let mut doc = handle.lock().unwrap();
     update(&registry(&window), &doc.path, true).map_err(|e| e.to_string())?;
     doc.listed = true;
     Ok(key(&doc.path))
@@ -60,8 +63,8 @@ pub(crate) fn forget_library(
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<(), String> {
-    let mut map = store.lock().unwrap();
-    let doc = editor(&mut map, &window)?.document(id)?;
+    let handle = super::doc_handle(&store, &window, id)?;
+    let doc = handle.lock().unwrap();
     update(&registry(&window), &doc.path, false).map_err(|e| e.to_string())
 }
 
@@ -70,17 +73,26 @@ pub(crate) fn restore_libraries(
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<Vec<(Entry, String)>, String> {
-    let mut map = store.lock().unwrap();
-    let files = editor(&mut map, &window)?;
-    let mut result = Vec::new();
-    for path in read(&registry(&window)).map_err(|e| e.to_string())? {
+    let paths = {
+        let _guard = REGISTRY_LOCK.lock().unwrap();
+        read(&registry(&window)).map_err(|e| e.to_string())?
+    };
+    let mut prepared = Vec::new();
+    for path in paths {
         // Missing cloud documents may come back. Never create them during restoration.
         if path.is_file() {
             let hash = key(&path);
-            if let Ok(entry) = files.register(path) {
-                files.document(entry.id).unwrap().listed = true;
-                result.push((entry, hash));
+            if let Ok(doc) = super::prepare(path) {
+                prepared.push((doc, hash));
             }
+        }
+    }
+    let mut map = store.lock().unwrap();
+    let files = editor(&mut map, &window)?;
+    let mut result = Vec::new();
+    for (doc, hash) in prepared {
+        if let Ok(entry) = files.insert(doc, None, false, true) {
+            result.push((entry, hash));
         }
     }
     Ok(result)

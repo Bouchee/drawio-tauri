@@ -14,7 +14,7 @@ use std::{
 };
 use tauri::{Manager, WebviewWindow};
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(
     version,
     about = "Open local diagrams or export them in a separate WebKit session"
@@ -178,6 +178,7 @@ fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> i
     }
     Ok(())
 }
+#[derive(Clone)]
 struct Job {
     input: PathBuf,
     output: PathBuf,
@@ -217,7 +218,7 @@ struct Active {
     id: usize,
     job: Job,
     #[cfg(target_os = "macos")]
-    viewer_input: std::cell::OnceCell<io::Result<Vec<u8>>>,
+    viewer_input: std::sync::Arc<std::sync::OnceLock<Result<Vec<u8>, String>>>,
     #[cfg(target_os = "macos")]
     pdf: Option<super::export::PdfSession>,
 }
@@ -226,6 +227,7 @@ struct Batch {
     args: Args,
     queue: VecDeque<Job>,
     active: HashMap<String, Active>,
+    in_flight: usize,
     next_id: usize,
     failed: bool,
 }
@@ -394,6 +396,7 @@ impl Batch {
             args,
             queue,
             active: HashMap::new(),
+            in_flight: 0,
             next_id: 0,
             failed: false,
         })
@@ -434,16 +437,46 @@ pub(super) fn allows_pdf_capture(window: &WebviewWindow, job_id: Option<usize>) 
     batch.current_pdf(window.label(), job_id)
 }
 
+struct PreparedJob {
+    job: Job,
+    value: serde_json::Value,
+    check: bool,
+    #[cfg(target_os = "macos")]
+    viewer_input: Option<std::sync::Arc<std::sync::OnceLock<Result<Vec<u8>, String>>>>,
+}
+
+impl PreparedJob {
+    fn into_payload(mut self) -> Result<serde_json::Value, String> {
+        let output = self.job.output_path(self.check).map_err(|e| e.to_string())?;
+        self.value["outputName"] =
+            serde_json::json!(output.file_name().unwrap().to_string_lossy());
+        let read = || fs::read(&self.job.input).map_err(|e| e.to_string());
+        // A viewer can request the same job again after navigating to the full editor.
+        #[cfg(target_os = "macos")]
+        let bytes = if let Some(cache) = &self.viewer_input {
+            cache.get_or_init(read).clone()
+        } else {
+            read()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let bytes = read();
+        self.value["data"] = STANDARD.encode(bytes?).into();
+        mark("read");
+        Ok(self.value)
+    }
+}
+
 #[tauri::command]
 fn cli_job(
     window: WebviewWindow,
     job_id: usize,
     state: tauri::State<Work>,
 ) -> Result<serde_json::Value, String> {
-    job_payload(&mut state.lock().unwrap(), window.label(), job_id)
+    let prepared = prepare_job(&mut state.lock().unwrap(), window.label(), job_id)?;
+    prepared.into_payload()
 }
 
-fn job_payload(batch: &mut Batch, label: &str, job_id: usize) -> Result<serde_json::Value, String> {
+fn prepare_job(batch: &mut Batch, label: &str, job_id: usize) -> Result<PreparedJob, String> {
     #[cfg(target_os = "macos")]
     let viewer = batch.use_viewer(label);
     let active = batch
@@ -452,7 +485,7 @@ fn job_payload(batch: &mut Batch, label: &str, job_id: usize) -> Result<serde_js
         .filter(|active| active.id == job_id)
         .ok_or("Expired job")?;
     mark("job");
-    let job = &active.job;
+    let job = active.job.clone();
     let mut value = serde_json::to_value(&batch.args.options).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if batch.args.options.format == "pdf" {
@@ -466,29 +499,24 @@ fn job_payload(batch: &mut Batch, label: &str, job_id: usize) -> Result<serde_js
         .to_string_lossy()
         .to_string()
         .into();
-    let output = job
-        .output_path(batch.args.check)
-        .map_err(|e| e.to_string())?;
-    value["outputName"] = serde_json::json!(output.file_name().unwrap().to_string_lossy());
-    let read = || fs::read(&job.input);
-    // A viewer can request the same job again after navigating to the full editor.
     #[cfg(target_os = "macos")]
-    let input = if viewer {
-        active.viewer_input.get_or_init(read)
-    } else {
-        &read()
-    };
-    #[cfg(not(target_os = "macos"))]
-    let input = read();
-    value["data"] = STANDARD
-        .encode(input.as_ref().map_err(|e| e.to_string())?)
-        .into();
+    let viewer_input = viewer.then(|| active.viewer_input.clone());
     #[cfg(target_os = "macos")]
     if batch.args.options.format == "pdf" {
         active.pdf.get_or_insert_default();
     }
-    mark("read");
-    Ok(value)
+    Ok(PreparedJob {
+        job,
+        value,
+        check: batch.args.check,
+        #[cfg(target_os = "macos")]
+        viewer_input,
+    })
+}
+
+#[cfg(test)]
+fn job_payload(batch: &mut Batch, label: &str, job_id: usize) -> Result<serde_json::Value, String> {
+    prepare_job(batch, label, job_id)?.into_payload()
 }
 fn write(job: &Job, data: String, args: &Args) -> io::Result<PathBuf> {
     mark("ipc");
@@ -631,26 +659,21 @@ impl Batch {
     }
 
     fn current_pdf(&self, label: &str, job_id: Option<usize>) -> bool {
-        // A legacy bridge without a job id can only capture the first file in this window.
-        self.args.options.format == "pdf"
-            && self.active.get(label).is_some_and(|job| match job_id {
-                Some(id) => id == job.id,
-                None => label == format!("cli-{}", job.id),
-            })
+        self.args.options.format == "pdf" && job_id.is_some_and(|id| self.current(label, id))
     }
 
-    fn complete(
+    fn take_job(
         &mut self,
         label: &str,
         id: usize,
         result: Result<String, String>,
-        reuse: Option<bool>,
-    ) -> Option<(Advance, Active)> {
+    ) -> Option<(Job, Result<String, String>, Active)> {
         // Both delayed IPC and timers can outlive a job in a reused window.
         if !self.current(label, id) {
             return None;
         }
         let retired = self.active.remove(label).unwrap();
+        self.in_flight += 1;
         #[cfg(target_os = "macos")]
         let result = if retired
             .pdf
@@ -661,9 +684,19 @@ impl Batch {
         } else {
             result
         };
-        let job = &retired.job;
-        let reuse = match result.and_then(|s| write(job, s, &self.args).map_err(|e| e.to_string()))
-        {
+        let job = retired.job.clone();
+        Some((job, result, retired))
+    }
+
+    fn finalize(
+        &mut self,
+        label: &str,
+        job: &Job,
+        result: Result<PathBuf, String>,
+        reuse: Option<bool>,
+    ) -> (Advance, u64) {
+        self.in_flight -= 1;
+        let reuse = match result {
             Ok(output) => {
                 println!("{} -> {}", job.input.display(), output.display());
                 reuse.unwrap_or(self.args.options.format == "svg")
@@ -681,11 +714,25 @@ impl Batch {
             Advance::Reuse(self.assign(Some(label)))
         } else if !self.queue.is_empty() {
             Advance::Restart(self.assign(None))
-        } else if self.active.is_empty() {
+        } else if self.active.is_empty() && self.in_flight == 0 {
             Advance::Exit(self.failed as i32)
         } else {
             Advance::Retire
         };
+        (advance, self.args.timeout)
+    }
+
+    #[cfg(test)]
+    fn complete(
+        &mut self,
+        label: &str,
+        id: usize,
+        result: Result<String, String>,
+        reuse: Option<bool>,
+    ) -> Option<(Advance, Active)> {
+        let (job, result, retired) = self.take_job(label, id, result)?;
+        let written = result.and_then(|s| write(&job, s, &self.args).map_err(|e| e.to_string()));
+        let (advance, _) = self.finalize(label, &job, written, reuse);
         Some((advance, retired))
     }
 }
@@ -698,12 +745,15 @@ fn finish(
     reuse: Option<bool>,
 ) -> Option<usize> {
     let state = app.state::<Work>();
-    let mut batch = state.lock().unwrap();
-    let (advance, retired) = batch.complete(label, job_id, result, reuse)?;
-    let timeout = batch.args.timeout;
-    drop(batch);
+    let (job, result, retired, args) = {
+        let mut batch = state.lock().unwrap();
+        let (job, result, retired) = batch.take_job(label, job_id, result)?;
+        (job, result, retired, batch.args.clone())
+    };
     // Releasing a cached WKWebView can synchronously wait for the main thread.
     drop(retired);
+    let written = result.and_then(|s| write(&job, s, &args).map_err(|e| e.to_string()));
+    let (advance, timeout) = state.lock().unwrap().finalize(label, &job, written, reuse);
     match advance {
         Advance::Reuse(next) => {
             arm_timeout(app, label, next, timeout);

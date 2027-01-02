@@ -46,7 +46,7 @@ export function menuCode(out, upstream, source, newWindowCall) {
   assert.deepEqual(imageSection.match(/contents\.\w+\([^)]*\)/g),
     ['contents.downloadURL(params.srcURL)','contents.copyImageAt(params.x, params.y)'])
   // Only extract the upstream editable image commands. WebView2 names the two image actions differently.
-  const editableImage = section(contextTemplate,'if (params.isEditable)','if (showInspect)')
+  const editableImage = section(contextTemplate,"if (params.isEditable)\n\t{\n\t\titems.push({label: 'Cu&t'",'if (showInspect)')
   const imageActions = [...editableImage.matchAll(/contents\.(\w+)\(|\bseparator\b/g)].map(([,name]) =>
     ({downloadURL:'saveImageAs', copyImageAt:'copyImage'})[name] ?? name ?? '')
   assert(imageActions.includes('saveImageAs') && imageActions.includes('copyImage'))

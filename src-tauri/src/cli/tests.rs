@@ -86,7 +86,8 @@ fn callbacks_cannot_complete_another_job_in_a_reused_window() {
     let mut batch = plan("pdf");
     batch.assign(None);
     let pdf = || Ok(STANDARD.encode(b"%PDF-1.7"));
-    assert!(batch.current_pdf("cli-0", None));
+    assert!(!batch.current_pdf("cli-0", None));
+    assert!(batch.current_pdf("cli-0", Some(0)));
     assert!(!batch.current_pdf("cli-1", Some(0)));
     assert_eq!(
         batch.complete("cli-0", 0, pdf(), Some(true)).unwrap().0,
@@ -100,6 +101,25 @@ fn callbacks_cannot_complete_another_job_in_a_reused_window() {
         Advance::Restart(2)
     );
     assert!(!batch.failed);
+
+    // Concurrent writers outside the lock must finish before the process exits.
+    let mut batch = plan("svg");
+    batch.begin();
+    let first = batch.take_job("cli-0", 0, Ok("a".into())).unwrap();
+    let second = batch.take_job("cli-1", 1, Ok("b".into())).unwrap();
+    assert_eq!(
+        batch.finalize("cli-1", &second.0, Ok(output.join("b.svg")), Some(false)).0,
+        Advance::Restart(2)
+    );
+    let third = batch.take_job("cli-2", 2, Ok("c".into())).unwrap();
+    assert_eq!(
+        batch.finalize("cli-2", &third.0, Ok(output.join("c.svg")), Some(false)).0,
+        Advance::Retire
+    );
+    assert_eq!(
+        batch.finalize("cli-0", &first.0, Ok(output.join("a.svg")), Some(false)).0,
+        Advance::Exit(0)
+    );
 }
 
 #[cfg(target_os = "macos")]

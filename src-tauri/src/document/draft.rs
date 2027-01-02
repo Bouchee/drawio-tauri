@@ -178,7 +178,7 @@ pub fn file_drafts(
     let mut map = store.lock().unwrap();
     let files = crate::editor(&mut map, &window)?;
     files.candidates.clear();
-    let found = Draft::named(&files.document(id)?.path).map_err(|e| e.to_string())?;
+    let found = Draft::named(&files.document(id)?.lock().unwrap().path).map_err(|e| e.to_string())?;
     let (locks, values) = found.into_iter().unzip();
     files.candidates = locks;
     Ok(values)

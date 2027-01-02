@@ -585,22 +585,34 @@ window.installExports = (ui,invoke) => {
     return {sheets, xml}
   }
 
+  ui.desktopPdfMode = embed => {
+    if (embed && ui.desktopPdfSeries) return {mode:'series', batch:ui.desktopPdfSeries, preview:false}
+    if (ui.desktopPdfBatch && !ui.desktopPdfBatch.series) return {mode:'batch', batch:ui.desktopPdfBatch, preview:false}
+    return {mode:'single', batch:null, preview:false}
+  }
+
   ui.desktopPdf = async (options = {}) => {
-    const series = !window.desktopCli && options.embed && ui.desktopPdfSeries
-    const direct = window.desktopCli && options.reusePage && !options.embed && options.to <= 12
-    let {sheets, xml} = await prepare(options, direct)
-    if (direct && sheets.some(s => s.graph)) {
+    const capture = options.capture
+    if (!capture || !['series','batch','single'].includes(capture.mode)) {
+      throw Error('Explicit PDF capture mode required')
+    }
+    const callOptions = {
+      ...options,
+      pdfBatch: capture.mode === 'batch' ? capture.batch : null,
+      reusePage: !!(capture.reusePage ?? capture.preview)
+    }
+    let {sheets, xml} = await prepare(callOptions, !!capture.preview)
+    if (capture.preview && sheets.some(s => s.graph)) {
       // Keep the same graph, job ID and deadline for the one SVG retry.
-      const bytes = sheets.every(s => s.graph) && await previewPdf(sheets, options).catch(() => null)
+      const bytes = sheets.every(s => s.graph) && await previewPdf(sheets, callOptions).catch(() => null)
       if (bytes) {
         if (window.cliProfile) window.cliProfile.preview = true
         return bytes
       }
-      sheets = (await prepare(options)).sheets
+      sheets = (await prepare(callOptions)).sheets
     }
-    const batch = window.desktopCli ? options.pdfBatch : ui.desktopPdfBatch
     return encodePdf(sheets, options.embed ? xml : null, options.title,
-      series || (batch?.series ? null : batch), options.jobId)
+      capture.mode === 'single' ? null : capture.batch, options.jobId)
   }
 
   if (window.desktopCli) return
@@ -637,7 +649,7 @@ window.installExports = (ui,invoke) => {
     }
     options.extras = window.desktopExportViewState(ui,args,pdf)
     if (pdf) {
-      const bytes = await ui.desktopPdf({...options, embed:args.includeCopy})
+      const bytes = await ui.desktopPdf({...options, embed:args.includeCopy, capture:ui.desktopPdfMode(args.includeCopy)})
       return ui.saveLocalFile(bytes, name + (args.includeCopy ? '.drawio.pdf' : '.pdf'), 'application/pdf', false)
     }
     // The editor paginates using pageScale. The printer needs the unscaled paper.

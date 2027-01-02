@@ -1,6 +1,7 @@
 pub(crate) mod dialogs;
 pub(crate) mod draft;
 pub(crate) mod library;
+#[path = "../../../shared/rust/storage.rs"]
 pub(crate) mod storage;
 
 use super::{drafts, editor, Entry, Files, Store};
@@ -9,17 +10,24 @@ use std::time::UNIX_EPOCH;
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 #[cfg(test)]
 use std::{io::Write, time::SystemTime};
 use storage::{backup_path, commit, snapshot, stamp, Version};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
+pub(crate) struct Prepared {
+    path: PathBuf,
+    stamp: Option<Version>,
+    baseline: Option<Vec<u8>>,
+}
+
 pub(crate) struct Document {
     pub(crate) path: PathBuf,
     stamp: Option<Version>,
     baseline: Option<Vec<u8>>,
+    pending: Option<(Option<Version>, Option<Vec<u8>>)>,
     // Keep the File API descriptor stable across metadata-only cloud replacements.
     modified: u64,
     backup: bool,
@@ -36,34 +44,68 @@ fn modified(version: &Option<Version>) -> u64 {
         .as_millis() as u64
 }
 
+pub(crate) fn prepare(path: PathBuf) -> Result<Prepared, String> {
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let (stamp, baseline) = snapshot(&path).map_err(|e| e.to_string())?;
+    Ok(Prepared {
+        path,
+        stamp,
+        baseline,
+    })
+}
+
+pub(crate) fn doc_handle(
+    store: &Store,
+    window: &WebviewWindow,
+    id: usize,
+) -> Result<Arc<Mutex<Document>>, String> {
+    let mut map = store.lock().unwrap();
+    editor(&mut map, window)?.document(id)
+}
+
 impl Files {
-    pub(crate) fn register(&mut self, path: PathBuf) -> Result<Entry, String> {
-        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
-        let (stamp, baseline) = snapshot(&path).map_err(|e| e.to_string())?;
-        let name = path
-            .file_name()
-            .ok_or("Missing filename")?
-            .to_string_lossy()
-            .into_owned();
+    pub(crate) fn insert(
+        &mut self,
+        prepared: Prepared,
+        name: Option<String>,
+        backup: bool,
+        listed: bool,
+    ) -> Result<Entry, String> {
+        let name = match name {
+            Some(name) => name,
+            None => prepared
+                .path
+                .file_name()
+                .ok_or("Missing filename")?
+                .to_string_lossy()
+                .into_owned(),
+        };
         let id = self.next_id;
         self.next_id += 1;
+        let path = prepared.path;
         self.docs.insert(
             id,
-            Document {
+            Arc::new(Mutex::new(Document {
                 path: path.clone(),
-                modified: modified(&stamp),
-                stamp,
-                baseline,
-                backup: false,
-                listed: false,
-            },
+                modified: modified(&prepared.stamp),
+                stamp: prepared.stamp,
+                baseline: prepared.baseline,
+                pending: None,
+                backup,
+                listed,
+            })),
         );
         Ok(Entry { id, name, path })
     }
 
-    pub(crate) fn document(&mut self, id: usize) -> Result<&mut Document, String> {
+    pub(crate) fn register(&mut self, path: PathBuf) -> Result<Entry, String> {
+        self.insert(prepare(path)?, None, false, false)
+    }
+
+    pub(crate) fn document(&self, id: usize) -> Result<Arc<Mutex<Document>>, String> {
         self.docs
-            .get_mut(&id)
+            .get(&id)
+            .cloned()
             .ok_or_else(|| "Unknown document".into())
     }
 
@@ -74,39 +116,54 @@ impl Files {
             .ok_or_else(|| "Unknown document".into())
     }
 
+    #[cfg(test)]
     fn reopen(&mut self, id: usize, backup: bool) -> Result<Entry, String> {
-        let doc = self.document(id)?;
-        if doc.backup {
-            return Err("mx:readOnly".into());
-        }
-        let path = if backup {
-            backup_path(&doc.path)
-        } else {
-            doc.path.clone()
-        };
-        let name = doc.path.file_name().unwrap().to_string_lossy().into_owned();
-        let entry = self.register(path)?;
-        let fresh = self.document(entry.id)?;
-        if fresh.stamp.is_none() {
-            self.docs.remove(&entry.id);
-            return Err("mx:fileNotFound".into());
-        }
-        fresh.backup = backup;
-        fresh.listed = true;
-        Ok(Entry { name, ..entry })
+        let handle = self.document(id)?;
+        let (prepared, name) = reopen_prepared(&handle, backup)?;
+        self.insert(prepared, Some(name), backup, true)
     }
+}
+
+fn reopen_prepared(doc: &Arc<Mutex<Document>>, backup: bool) -> Result<(Prepared, String), String> {
+    let mut doc = doc.lock().unwrap();
+    if doc.backup {
+        return Err("mx:readOnly".into());
+    }
+    let name = doc.path.file_name().unwrap().to_string_lossy().into_owned();
+    let prepared = if backup {
+        prepare(backup_path(&doc.path))?
+    } else if let Some((pending_stamp, pending_bytes)) = doc.pending.take() {
+        if stamp(&doc.path).map_err(|e| e.to_string())? == pending_stamp {
+            Prepared {
+                path: doc.path.clone(),
+                stamp: pending_stamp,
+                baseline: pending_bytes,
+            }
+        } else {
+            prepare(doc.path.clone())?
+        }
+    } else {
+        prepare(doc.path.clone())?
+    };
+    if prepared.stamp.is_none() {
+        return Err("mx:fileNotFound".into());
+    }
+    Ok((prepared, name))
 }
 
 impl Document {
     fn changed(&mut self) -> io::Result<bool> {
         if stamp(&self.path)? == self.stamp {
+            self.pending = None;
             return Ok(false);
         }
         let (stamp, bytes) = snapshot(&self.path)?;
         if bytes != self.baseline {
+            self.pending = Some((stamp, bytes));
             return Ok(true);
         }
         self.stamp = stamp;
+        self.pending = None;
         Ok(false)
     }
 
@@ -137,6 +194,7 @@ impl Document {
         let written = commit(&self.path, self.baseline.as_deref(), bytes, keep_backup)?;
         self.baseline = Some(bytes.to_owned());
         self.stamp = Some(written);
+        self.pending = None;
         self.modified = modified(&self.stamp);
         Ok(())
     }
@@ -203,7 +261,8 @@ pub(crate) fn open_recent(
     {
         return Err("mx:fileNotFoundOrDenied".into());
     }
-    editor(&mut store.lock().unwrap(), &window)?.register(path)
+    let prepared = prepare(path)?;
+    editor(&mut store.lock().unwrap(), &window)?.insert(prepared, None, false, false)
 }
 
 #[tauri::command]
@@ -213,10 +272,10 @@ pub(crate) fn read_document(
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<serde_json::Value, String> {
-    let mut map = store.lock().unwrap();
-    let doc = editor(&mut map, &window)?.document(id)?;
+    let handle = doc_handle(&store, &window, id)?;
+    let mut doc = handle.lock().unwrap();
     if skip_recent != Some(true) {
-        remember(&window, doc);
+        remember(&window, &mut doc);
     }
     // Each handle reads its own snapshot. Only explicit refresh can adopt external edits.
     Ok(
@@ -238,22 +297,22 @@ pub(crate) fn write_document(
         (Some(data), None) => STANDARD.decode(data).map_err(|e| e.to_string())?,
         _ => return Err("Expected exactly one document payload".into()),
     };
-    let mut map = store.lock().unwrap();
-    let doc = editor(&mut map, &window)?.document(id)?;
+    let handle = doc_handle(&store, &window, id)?;
     let launch = window.state::<crate::platform::Launch>();
-    if launch.settings.protects(&doc.path) {
-        return Err("mx:readOnly".into());
-    }
     let policy = &launch.settings.desktop["desktop.backup"];
     let backup = if policy["locked"] == true {
         policy["value"].as_bool()
     } else {
         backup
     };
+    let mut doc = handle.lock().unwrap();
+    if launch.settings.protects(&doc.path) {
+        return Err("mx:readOnly".into());
+    }
     doc.save(&bytes, backup.unwrap_or(true))
         .map_err(|e| e.to_string())?;
     if save_as == Some(true) {
-        remember(&window, doc);
+        remember(&window, &mut doc);
     }
     Ok(doc.modified)
 }
@@ -263,10 +322,9 @@ pub(crate) fn changed(
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<bool, String> {
-    editor(&mut store.lock().unwrap(), &window)?
-        .document(id)?
-        .changed()
-        .map_err(|e| e.to_string())
+    let handle = doc_handle(&store, &window, id)?;
+    let result = handle.lock().unwrap().changed().map_err(|e| e.to_string());
+    result
 }
 #[tauri::command]
 pub(crate) fn refresh_document(
@@ -274,7 +332,9 @@ pub(crate) fn refresh_document(
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<Entry, String> {
-    editor(&mut store.lock().unwrap(), &window)?.reopen(id, false)
+    let handle = doc_handle(&store, &window, id)?;
+    let (prepared, name) = reopen_prepared(&handle, false)?;
+    editor(&mut store.lock().unwrap(), &window)?.insert(prepared, Some(name), false, true)
 }
 #[tauri::command]
 pub(crate) fn backup_document(
@@ -282,7 +342,9 @@ pub(crate) fn backup_document(
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<Entry, String> {
-    editor(&mut store.lock().unwrap(), &window)?.reopen(id, true)
+    let handle = doc_handle(&store, &window, id)?;
+    let (prepared, name) = reopen_prepared(&handle, true)?;
+    editor(&mut store.lock().unwrap(), &window)?.insert(prepared, Some(name), true, true)
 }
 #[tauri::command]
 pub(crate) fn release_document(
@@ -325,7 +387,8 @@ mod tests {
         let path = dir.path().join("saved.drawio");
         let mut files = Files::default();
         let id = files.register(path.clone()).unwrap().id;
-        let doc = files.document(id).unwrap();
+        let handle = files.document(id).unwrap();
+        let mut doc = handle.lock().unwrap();
         doc.save(b"first", false)?;
         assert_eq!(doc.modified, modified(&stamp(&path)?));
         assert!(!doc.changed()?);
@@ -346,7 +409,8 @@ mod tests {
         fs::write(&path, b"original")?;
         let mut files = Files::default();
         let id = files.register(path.clone()).unwrap().id;
-        let doc = files.document(id).unwrap();
+        let handle = files.document(id).unwrap();
+        let mut doc = handle.lock().unwrap();
         assert!(doc.writable());
         let original = fs::metadata(&path)?.permissions();
         let mut locked = original.clone();
@@ -373,61 +437,52 @@ mod tests {
         replace(b"AAA")?;
         let mut files = Files::default();
         let id = files.register(path.clone()).unwrap().id;
-        let doc = files.document(id).unwrap();
-        let stamp = doc.modified;
-        fs::File::options()
-            .write(true)
-            .open(&path)?
-            .set_modified(SystemTime::now())?;
-        assert!(!doc.changed()?);
-        assert_eq!(doc.modified, stamp);
-        replace(b"AAA")?;
-        assert!(!doc.changed()?);
-        doc.save(b"BBB", true)?;
-        let backup = backup_path(&doc.path);
-        assert_eq!(fs::read(&backup)?, b"AAA");
-        replace(b"CCC")?;
-        assert!(doc.changed()?);
-        assert!(doc.save(b"DDD", true).is_err());
-        assert_eq!(fs::read(&path)?, b"CCC");
-        assert_eq!(fs::read(backup)?, b"AAA");
+        let handle = files.document(id).unwrap();
+        let (stamp_val, backup) = {
+            let mut doc = handle.lock().unwrap();
+            let stamp_val = doc.modified;
+            fs::File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(SystemTime::now())?;
+            assert!(!doc.changed()?);
+            assert_eq!(doc.modified, stamp_val);
+            replace(b"AAA")?;
+            assert!(!doc.changed()?);
+            doc.save(b"BBB", true)?;
+            let backup = backup_path(&doc.path);
+            assert_eq!(fs::read(&backup)?, b"AAA");
+            replace(b"CCC")?;
+            assert!(doc.changed()?);
+            assert!(doc.pending.is_some());
+            assert!(doc.save(b"DDD", true).is_err());
+            assert_eq!(fs::read(&path)?, b"CCC");
+            assert_eq!(fs::read(&backup)?, b"AAA");
+            (stamp_val, backup)
+        };
+        let _ = (stamp_val, backup);
         let fresh = files.reopen(id, false).unwrap();
+        assert!(handle.lock().unwrap().pending.is_none());
+        let fresh_handle = files.document(fresh.id).unwrap();
         assert_eq!(
-            files
-                .document(fresh.id)
-                .unwrap()
-                .baseline
-                .as_deref()
-                .unwrap(),
+            fresh_handle.lock().unwrap().baseline.as_deref().unwrap(),
             b"CCC"
         );
         replace(b"DDD")?;
-        assert!(files.document(fresh.id).unwrap().changed()?);
-        assert!(files
-            .document(fresh.id)
-            .unwrap()
-            .save(b"EEE", true)
-            .is_err());
+        assert!(fresh_handle.lock().unwrap().changed()?);
+        assert!(fresh_handle.lock().unwrap().save(b"EEE", true).is_err());
         let previous = files.reopen(id, true).unwrap();
         assert_eq!(previous.name, "云端.drawio");
+        let prev_handle = files.document(previous.id).unwrap();
         assert_eq!(
-            files
-                .document(previous.id)
-                .unwrap()
-                .baseline
-                .as_deref()
-                .unwrap(),
+            prev_handle.lock().unwrap().baseline.as_deref().unwrap(),
             b"AAA"
         );
-        assert!(files
-            .document(previous.id)
-            .unwrap()
-            .save(b"BBB", true)
-            .is_err());
+        assert!(prev_handle.lock().unwrap().save(b"BBB", true).is_err());
         assert!(files.reopen(previous.id, false).is_err());
         fs::remove_file(&path)?;
-        assert!(files.document(id).unwrap().changed()?);
-        assert!(files.document(id).unwrap().save(b"BBB", true).is_err());
+        assert!(handle.lock().unwrap().changed()?);
+        assert!(handle.lock().unwrap().save(b"BBB", true).is_err());
         assert!(files.reopen(id, false).is_err());
         Ok(())
     }

@@ -191,7 +191,14 @@ async function exportSheets(items, invoke, pdfBatch, editor, options, viewer = {
       foldingEnabled:true,cellRenderer:{},selectionCellsHandler:{}}
   }
   window.installExports(ui,invokeBytes)
-  return ui.desktopPdf({crop:true,notes:true,embed:editor?.embed ?? true,pdfBatch,jobId:desktopCli ? 0 : undefined,...options})
+  const embed = options?.embed ?? editor?.embed ?? true
+  const jobId = options && 'jobId' in options ? options.jobId : (desktopCli ? 0 : undefined)
+  const preview = !!(desktopCli && jobId != null && options?.reusePage && !embed && options?.to <= 12)
+  const batch = desktopCli && pdfBatch && !pdfBatch.series ? pdfBatch : null
+  const capture = desktopCli
+    ? {mode: batch ? 'batch' : 'single', batch, reusePage: !!options?.reusePage, preview}
+    : ui.desktopPdfMode(embed)
+  return ui.desktopPdf({crop:true,notes:true,embed,capture,jobId,...options})
 }
 
 async function sharedFontPages(count, lastWidth = 100, height = 200) {
